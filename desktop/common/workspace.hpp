@@ -6,12 +6,13 @@ namespace tn::ui {
 enum class Page { Home, Network, Shares, Settings };
 constexpr int pageWidthLimit(Page p){return p==Page::Shares?1000:maxPageWidth;}
 inline constexpr Label sections[]={{TN_TEXT("主页"),TN_TEXT("Home")},{TN_TEXT("网络"),TN_TEXT("Network")},{TN_TEXT("共享"),TN_TEXT("Shares")},{TN_TEXT("设置"),TN_TEXT("Settings")}};
-inline constexpr int homeConnectionHeight=132,homeDeviceHeight=54,homeQuickHeight=44,homeFolderHeight=66;
+inline constexpr int homeDeviceHeight=56,homeQuickHeight=44,homeFolderHeight=66;
+constexpr int homeConnectionHeight(bool compact){return compact?76:64;}
 constexpr int homeActionsHeight(bool compact){return (compact?2:1)*homeQuickHeight+(compact?8:0);}
 constexpr int homeShortcutHeight(bool compact){return compact?96:60;}
 constexpr int homeModeHeight(bool compact){return compact?76:52;}
 constexpr int homeHeight(bool compact,int count){
-    return 12+homeConnectionHeight+16+groupTitleHeight+homeActionsHeight(compact)+16+homeFolderHeight+homeShortcutHeight(compact)+16+groupTitleHeight+homeModeHeight(compact)+8+22+std::max(1,count)*homeDeviceHeight+16;
+    return 12+homeConnectionHeight(compact)+16+groupTitleHeight+homeActionsHeight(compact)+16+homeFolderHeight+homeShortcutHeight(compact)+16+groupTitleHeight+homeModeHeight(compact)+8+22+std::max(1,count)*homeDeviceHeight+16;
 }
 
 // Shared information architecture. System pickers remain native.

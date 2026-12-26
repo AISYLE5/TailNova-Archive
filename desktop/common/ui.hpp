@@ -26,7 +26,6 @@ inline constexpr Label sendModeLabel{TN_TEXT("发送方式"),TN_TEXT("Send mode"
 inline constexpr Label sendChooseEachTime{TN_TEXT("每次选择"),TN_TEXT("Choose each time")};
 inline constexpr Label sendChecked{TN_TEXT("按勾选"),TN_TEXT("Use selected")};
 inline constexpr Label noCheckedRecipients{TN_TEXT("请先在主页设备列表选择至少一台接收设备，或改为每次选择。"),TN_TEXT("Select at least one recipient on Home, or choose recipients each time.")};
-inline constexpr Label thisDevice{TN_TEXT("本机"),TN_TEXT("This device")};
 inline constexpr Label quickActions{TN_TEXT("快捷操作"),TN_TEXT("Quick actions")};
 
 inline constexpr Label noDevices{TN_TEXT("没有可用的在线设备。"), TN_TEXT("No online devices available.")};

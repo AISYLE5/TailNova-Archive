@@ -18,16 +18,22 @@ string paletteCss(bool dark){
     const auto& p=dark?ui::dark:ui::light;
     string css;auto add=[&](const char* label,unsigned color){char text[96];std::snprintf(text,sizeof text,"@define-color %s #%06x;\n",label,color);css+=text;};
     add("tn_bg",p.bg);add("tn_panel",p.panel);add("tn_sidebar",p.sidebar);
-    add("tn_progress_panel",p.panel);add("tn_text",p.ink);add("tn_muted",p.muted);add("tn_edge",p.line);
+    add("tn_text",p.ink);add("tn_muted",p.muted);add("tn_edge",p.line);
     add("tn_control",p.tint);add("tn_hover",p.line);add("tn_active",p.tint);add("tn_accent",p.accent);
     add("tn_primary_fill",p.button);add("tn_primary_hover",p.hoverButton);add("tn_inverse",p.onButton);
     add("tn_online",p.good);add("tn_error",p.bad);return css;
 }
 constexpr auto styleSheet = R"CSS(
-.tn-window .tn-progress-card {background-color:@tn_panel;border-radius:12px;border:1px solid @tn_edge;box-shadow:none;}
-.tn-window progressbar trough {background-color:@tn_edge;border:none;box-shadow:none;min-height:6px;}
-.tn-window progressbar progress {background-image:none;background-color:@tn_accent;border:none;box-shadow:none;min-height:6px;}
-.tn-window progressbar.tn-progress-success progress {background-color:@tn_online;}
+.tn-window.tn-progress {background-color:@tn_panel;}
+.tn-window.tn-progress label.tn-meta {color:@tn_muted;font-size:13px;}
+.tn-window.tn-progress label.tn-meta.success {color:@tn_online;}
+.tn-window.tn-progress label.tn-meta.error {color:@tn_error;}
+.tn-window.tn-progress button {background:transparent;border:none;box-shadow:none;color:@tn_muted;font-size:13px;font-weight:normal;min-width:24px;min-height:24px;padding:0 4px;}
+.tn-window.tn-progress button:hover {background:@tn_control;}
+.tn-window.tn-progress button:active {background:@tn_edge;}
+.tn-progress progressbar trough,.tn-progress progressbar progress {background:@tn_edge;border:none;box-shadow:none;min-height:3px;}
+.tn-progress progressbar progress {background:@tn_accent;}
+.tn-progress progressbar.tn-progress-success progress {background:@tn_online;}
 .tn-window label.tn-policy-address link { color: @tn_text; text-decoration-line: underline; }
 .tn-window .tn-empty {padding:16px 14px; background:@tn_panel; border-radius:10px; border:1px solid @tn_edge;}
 .tn-window button.tn-action {padding:5px 12px; border-radius:7px;}
@@ -39,7 +45,7 @@ constexpr auto styleSheet = R"CSS(
 }
 .tn-window .boxed-list > row { background-color: transparent; color: @tn_text; }
 .tn-window .boxed-list > row.activatable:hover, .tn-window modelbutton:hover { background-color: @tn_control; }
-.tn-window .subtitle, .tn-hero-subtitle { color: @tn_muted; }
+.tn-window .subtitle { color: @tn_muted; }
 .tn-window button, .tn-window button.suggested-action, .tn-window button.destructive-action {
   background-image: none; background-color: @tn_control; color: @tn_text;
   border-color: @tn_edge; box-shadow: none;
@@ -54,13 +60,13 @@ constexpr auto styleSheet = R"CSS(
 .tn-window switch:checked slider { background-color: @tn_inverse; }
 .tn-window :focus-visible { outline-color: @tn_accent; }
 .tn-window selection { background-color: @tn_accent; color: @tn_inverse; }
-.tn-hero { padding: 2px 0 4px; }
-.tn-hero-title { font-size: 25px; font-weight: bold; }
-.tn-hero-subtitle { font-size: 13px; color:@tn_text; }
-.tn-status-strip {padding:4px 0;border-radius:9px;background-color:@tn_panel;}
-.tn-hero-count {font-size:12px; color:@tn_muted;}
+.tn-window .tn-identity-icon {color:@tn_accent;background:@tn_control;border-radius:12px;padding:10px;}
+.tn-window .tn-identity-meta {border-left:1px solid @tn_edge;padding-left:16px;}
+.tn-window .tn-page button, .tn-window button.tn-nav-button, .tn-window button.tn-global-refresh {
+  transition:background-color 140ms ease-out,color 140ms ease-out,border-color 140ms ease-out;
+}
 .tn-group-title {font-size:14px; font-weight:600; color:@tn_muted;}
-.tn-window list.tn-section-card {background-color:@tn_panel; border-radius:12px; border:1px solid @tn_edge; box-shadow:none;}
+.tn-window list.tn-section-card {background-color:@tn_panel; border-radius:14px; border:1px solid @tn_edge; box-shadow:none;}
 .tn-window list.tn-section-card .subtitle {color:@tn_muted; opacity:1;}
 .tn-window list.tn-section-card button {background-color:@tn_bg; border-radius:9px; border-color:@tn_edge;}
 .tn-window list.tn-section-card button:hover {background-color:@tn_hover;}
@@ -69,38 +75,37 @@ constexpr auto styleSheet = R"CSS(
 .tn-window list.tn-section-card button.tn-primary:hover {background-color:@tn_primary_hover;}
 .tn-window list.tn-section-card button.tn-share-danger {color:@tn_error;}
 .tn-window list.tn-section-card button.tn-share-danger:disabled {color:@tn_muted;}
-.tn-window .tn-share-form {background:@tn_bg;border-radius:9px;padding:8px;}
+.tn-window .tn-share-form {background:@tn_bg;border-radius:9px;padding:8px;font-weight:400;}
 .tn-window .tn-share-form entry {background:@tn_panel;color:@tn_text;border-color:@tn_edge;}
 .tn-window .tn-address-slot {background:@tn_bg;color:@tn_text;border:1px solid @tn_edge;border-radius:8px;padding:8px;font-family:monospace;}
- .tn-window switch.tn-peer-switch slider { background-color: #ffffff; }
+.tn-window list.tn-section-card .title {font-weight:600;}
 .tn-window .tn-device-options {padding:8px 12px;}
 .tn-window .tn-send-mode {background:transparent;padding:0;}
-.tn-window list.tn-section-card button.tn-mode-choice {background:@tn_bg;color:@tn_text;border:1px solid @tn_edge;padding:5px 8px;font-size:12px;}
-.tn-window list.tn-section-card button.tn-mode-choice:first-child {border-radius:8px 0 0 8px;}
-.tn-window list.tn-section-card button.tn-mode-choice:last-child {border-radius:0 8px 8px 0;}
-.tn-window list.tn-section-card button.tn-mode-choice:checked {background:@tn_primary_fill;color:@tn_inverse;border-color:@tn_primary_fill;}
- .tn-window .tn-sidebar {background-color:@tn_sidebar;border-right:1px solid @tn_edge;padding:8px 6px;}
+.tn-window list.tn-section-card button.tn-mode-choice {background:@tn_panel;color:@tn_muted;border:none;border-radius:8px;box-shadow:none;padding:5px 8px;font-size:13px;font-weight:400;}
+.tn-window list.tn-section-card button.tn-mode-choice:hover {background:@tn_bg;}
+.tn-window list.tn-section-card button.tn-mode-choice:checked {background:@tn_control;color:@tn_accent;box-shadow:inset 0 -2px @tn_accent;}
+.tn-window .tn-sidebar {background-color:@tn_sidebar;border-right:1px solid @tn_edge;padding:8px 6px;}
 .tn-sidebar .tn-brand {font-size:16px;font-weight:700;}
 .tn-sidebar .tn-nav-version {font-size:12px;color:@tn_muted;}
-.tn-window button.tn-nav-button {background:@tn_sidebar;border:none;border-left:3px solid transparent;box-shadow:none;border-radius:9px;padding:8px;}
-.tn-window button.tn-nav-button:hover {background:@tn_control;}
+.tn-window button.tn-nav-button {background:@tn_sidebar;border:none;border-left:3px solid transparent;box-shadow:none;border-radius:9px;padding:8px;font-weight:400;}
+.tn-window button.tn-nav-button:hover {background:@tn_bg;}
+.tn-window button.tn-nav-button:not(.tn-nav-selected) image {color:@tn_muted;}
 .tn-window button.tn-nav-button.tn-nav-selected {background:@tn_control;color:@tn_accent;font-weight:700;border-left-color:@tn_accent;}
 .tn-window headerbar windowcontrols button {background:transparent;border:none;}
 .tn-window headerbar windowcontrols button:hover {background:@tn_control;}
 .tn-window button.tn-home-action {background:@tn_panel;color:@tn_text;border:1px solid @tn_edge;border-radius:9px;padding:8px 10px;}
 .tn-window button.tn-home-action:hover {background:@tn_control;}
-.tn-window button.tn-home-primary {background:@tn_primary_fill;color:@tn_inverse;border-color:@tn_primary_fill;}
-.tn-window button.tn-home-primary:hover {background:@tn_primary_hover;}
 .tn-window button.tn-home-action:disabled {background:@tn_control;color:@tn_muted;border-color:@tn_edge;}
-.tn-window .tn-home-card {background:@tn_panel;border:1px solid @tn_edge;border-radius:12px;padding:12px;}
-.tn-window .tn-home-title {font-size:17px;font-weight:600;}
+.tn-window .tn-home-card {background:@tn_panel;border:1px solid @tn_edge;border-radius:14px;padding:12px 16px;}
+.tn-window .tn-home-title {font-size:16px;font-weight:600;}
 .tn-window .tn-page-title {font-size:21px;font-weight:700;}
-.tn-window .tn-online-device {background:@tn_panel;}
+.tn-window .tn-row-icon {color:@tn_accent;background:@tn_control;padding:8px;border-radius:10px;}
 .tn-window .tn-peer-icon {color:@tn_accent;background:@tn_control;padding:8px;border-radius:9px;}
 .tn-window .tn-send-picker {padding:14px;}
 .tn-window .tn-send-picker-title {font-size:20px;font-weight:650;}
 
-.tn-window .tn-global-refresh {border-radius:9px; padding:5px 9px;}
+.tn-window button.tn-global-refresh {background:transparent;color:@tn_muted;border:none;border-radius:9px;padding:5px 9px;font-weight:400;}
+.tn-window button.tn-global-refresh:hover {background:@tn_control;color:@tn_accent;}
 .tn-dot { font-size: 11px; }
 .tn-dot-online { color: @tn_online; }
 .tn-dot-offline { color: @tn_muted; }
@@ -301,20 +306,38 @@ GtkWidget* textLabel(const char* value,const char* css=nullptr){
     if(css)gtk_widget_add_css_class(label,css);
     return label;
 }
+void addRowIcon(Core& core,GtkWidget* row,const char* name){
+    auto icon=gtk_image_new_from_icon_name(name);
+    gtk_image_set_pixel_size(GTK_IMAGE(icon),18);
+    gtk_widget_add_css_class(icon,"tn-row-icon");
+    gtk_widget_set_valign(icon,GTK_ALIGN_CENTER);
+    adw_action_row_add_prefix(ADW_ACTION_ROW(row),icon);
+    core.rowIcons.push_back(icon);
+}
 GtkWidget* makeHome(Core& core,GtkWidget* page){
     auto* card=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
     gtk_widget_add_css_class(card,"tn-home-card");
-    gtk_box_append(GTK_BOX(card),textLabel(ui::thisDevice.get(),"tn-home-title"));
+    auto* identity=core.homeIdentity=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,12);
+    gtk_box_append(GTK_BOX(card),identity);
+    auto* icon=core.homeIcon=gtk_image_new_from_icon_name("computer-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(icon),20);
+    gtk_widget_add_css_class(icon,"tn-identity-icon");
+    gtk_widget_set_valign(icon,GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(identity),icon);
     auto* status=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
-    gtk_widget_add_css_class(status,"tn-status-strip");
     auto* dot=gtk_label_new("●");gtk_widget_add_css_class(dot,"tn-dot");
     gtk_widget_add_css_class(dot,"tn-dot-offline");
     gtk_box_append(GTK_BOX(status),dot);
     auto* subtitle=textLabel(core.model.subtitle.c_str(),"tn-home-title");
-    gtk_widget_set_hexpand(subtitle,TRUE);gtk_box_append(GTK_BOX(status),subtitle);
-    gtk_box_append(GTK_BOX(card),status);
-    core.homeAccount=textLabel(core.model.accountLabel(),"dim-label");gtk_box_append(GTK_BOX(card),core.homeAccount);
-    core.homeInfo=textLabel(core.model.coreVersionLabel(),"dim-label");gtk_box_append(GTK_BOX(card),core.homeInfo);
+    gtk_box_append(GTK_BOX(status),subtitle);
+    gtk_widget_set_hexpand(status,TRUE);
+    gtk_widget_set_valign(status,GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(identity),status);
+    core.homeAccount=textLabel(core.model.accountLabel());
+    gtk_widget_set_valign(core.homeAccount,GTK_ALIGN_CENTER);
+    gtk_widget_set_hexpand(core.homeAccount,TRUE);
+    gtk_widget_add_css_class(core.homeAccount,"tn-identity-meta");
+    gtk_box_append(GTK_BOX(identity),core.homeAccount);
     auto* warning=textLabel(ui::conflictWarning.get(),"tn-dot-error");
     gtk_label_set_ellipsize(GTK_LABEL(warning),PANGO_ELLIPSIZE_NONE);gtk_label_set_wrap(GTK_LABEL(warning),TRUE);
     gtk_label_set_wrap_mode(GTK_LABEL(warning),PANGO_WRAP_WORD_CHAR);gtk_label_set_selectable(GTK_LABEL(warning),TRUE);
@@ -336,12 +359,12 @@ GtkWidget* makeHome(Core& core,GtkWidget* page){
     gtk_widget_set_visible(core.commandActions,FALSE);gtk_box_append(GTK_BOX(card),core.commandActions);
     core.heroDot=dot;core.heroSubtitle=subtitle;core.heroDots.push_back(dot);core.heroSubtitles.push_back(subtitle);core.heroWarnings.push_back(warning);
     gtk_box_append(GTK_BOX(page),card);
-    gtk_box_append(GTK_BOX(page),textLabel(ui::quickActions.get(),"tn-group-title"));
+    auto* quickTitle=textLabel(ui::quickActions.get(),"tn-group-title");
+    gtk_widget_set_margin_top(quickTitle,8);gtk_box_append(GTK_BOX(page),quickTitle);
     auto* actions=core.homeActions=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
     gtk_box_set_homogeneous(GTK_BOX(actions),TRUE);
-    auto quick=[&](const ui::Label& label,const char* icon,GCallback callback,bool primary){
+    auto quick=[&](const ui::Label& label,const char* icon,GCallback callback){
         auto b=gtk_button_new();gtk_widget_add_css_class(b,"tn-home-action");
-        if(primary)gtk_widget_add_css_class(b,"tn-home-primary");
         auto contents=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);gtk_widget_set_halign(contents,GTK_ALIGN_START);
         gtk_box_append(GTK_BOX(contents),gtk_image_new_from_icon_name(icon));
         gtk_box_append(GTK_BOX(contents),textLabel(label.get()));gtk_button_set_child(GTK_BUTTON(b),contents);
@@ -349,11 +372,12 @@ GtkWidget* makeHome(Core& core,GtkWidget* page){
         gtk_widget_set_tooltip_text(b,label.get());gtk_accessible_update_property(GTK_ACCESSIBLE(b),GTK_ACCESSIBLE_PROPERTY_LABEL,label.get(),-1);
         g_signal_connect(b,"clicked",callback,&core);gtk_box_append(GTK_BOX(actions),b);return b;
     };
-    core.homeSend=quick(ui::send,"mail-send-symbolic",G_CALLBACK(+[](GtkButton*,gpointer p){static_cast<Core*>(p)->requestSend();}),true);
-    core.homeProgress=quick(ui::progressLabel,"view-list-symbolic",G_CALLBACK(+[](GtkButton*,gpointer p){static_cast<Core*>(p)->progress.show();}),false);
+    core.homeSend=quick(ui::send,"mail-send-symbolic",G_CALLBACK(+[](GtkButton*,gpointer p){static_cast<Core*>(p)->requestSend();}));
+    core.homeProgress=quick(ui::progressLabel,"view-list-symbolic",G_CALLBACK(+[](GtkButton*,gpointer p){static_cast<Core*>(p)->progress.toggle();}));
     gtk_box_append(GTK_BOX(page),actions);
-    auto* folderCard=addCard(page);
+    auto* folderCard=addCard(page);gtk_widget_set_margin_top(folderCard,8);
     auto* folder=core.homeFolder=core.receiveDirRow=adw_action_row_new();
+    addRowIcon(core,folder,"folder-symbolic");
     adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(folder),FALSE);
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(folder),ui::receiveFolderLabel.get());
     adw_action_row_set_subtitle(ADW_ACTION_ROW(folder),core.settings.receiveDir.c_str());
@@ -366,6 +390,7 @@ GtkWidget* makeHome(Core& core,GtkWidget* page){
     core.adaptiveActions.push_back({change,ui::change.get(),"document-edit-symbolic",ui::receiveFolderLabel.get()});
     gtk_widget_set_size_request(folder,-1,ui::homeFolderHeight);gtk_list_box_append(GTK_LIST_BOX(folderCard),folder);
     auto* shortcut=core.shortcutRow=adw_action_row_new();
+    addRowIcon(core,shortcut,"input-keyboard-symbolic");
     adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(shortcut),FALSE);
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(shortcut),tr("设置快捷键","Set shortcut"));
     adw_action_row_set_title_lines(ADW_ACTION_ROW(shortcut),1);adw_action_row_set_subtitle_lines(ADW_ACTION_ROW(shortcut),2);
@@ -375,12 +400,9 @@ GtkWidget* makeHome(Core& core,GtkWidget* page){
     core.adaptiveActions.push_back({keyAction,ui::setKey.get(),"input-keyboard-symbolic",tr("设置快捷键","Set shortcut")});
     gtk_widget_set_size_request(shortcut,-1,ui::homeShortcutHeight(false));gtk_list_box_append(GTK_LIST_BOX(folderCard),shortcut);
 
-    auto* devicesHead=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
+    auto* devicesHead=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);gtk_widget_set_margin_top(devicesHead,8);
     auto* label=textLabel(ui::devicesLabel.get(),"tn-group-title");gtk_widget_set_hexpand(label,TRUE);gtk_box_append(GTK_BOX(devicesHead),label);
     auto* count=textLabel("0","dim-label");gtk_box_append(GTK_BOX(devicesHead),count);
-    core.homeClear=button(tr("清空","Clear"),G_CALLBACK(+[](GtkButton*,gpointer p){static_cast<Core*>(p)->clearPeerSelection();}),&core);
-    gtk_widget_set_tooltip_text(core.homeClear,tr("清空所有已勾选设备","Clear all checked devices"));
-    gtk_widget_add_css_class(core.homeClear,"flat");gtk_widget_set_valign(core.homeClear,GTK_ALIGN_CENTER);
     core.heroCounts.push_back(count);gtk_box_append(GTK_BOX(page),devicesHead);
     core.homeDevices=addCard(page);
     auto* modeRow=gtk_list_box_row_new();
@@ -393,9 +415,9 @@ GtkWidget* makeHome(Core& core,GtkWidget* page){
     gtk_widget_set_size_request(mode,-1,ui::homeModeHeight(false));
     auto* modeLabel=textLabel(ui::sendModeLabel.get());gtk_widget_set_hexpand(modeLabel,TRUE);
     gtk_widget_set_valign(modeLabel,GTK_ALIGN_CENTER);gtk_box_append(GTK_BOX(mode),modeLabel);
-    auto* choices=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,0);gtk_box_set_homogeneous(GTK_BOX(choices),TRUE);
+    auto* choices=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);gtk_box_set_homogeneous(GTK_BOX(choices),TRUE);
     gtk_widget_set_size_request(choices,260,-1);
-    gtk_widget_add_css_class(choices,"linked");gtk_box_append(GTK_BOX(mode),choices);
+    gtk_widget_set_valign(choices,GTK_ALIGN_CENTER);gtk_box_append(GTK_BOX(mode),choices);
     auto makeMode=[&](const ui::Label& caption,SendMode value){
         auto* b=gtk_toggle_button_new_with_label(caption.get());
         gtk_widget_add_css_class(b,"tn-mode-choice");gtk_widget_set_tooltip_text(b,caption.get());
@@ -421,18 +443,15 @@ GtkWidget* makeHome(Core& core,GtkWidget* page){
     auto* hint=gtk_label_new(ui::selectDevicesHint.get());gtk_label_set_xalign(GTK_LABEL(hint),0);
     gtk_label_set_wrap(GTK_LABEL(hint),TRUE);gtk_label_set_wrap_mode(GTK_LABEL(hint),PANGO_WRAP_WORD_CHAR);
     gtk_widget_add_css_class(hint,"dim-label");gtk_widget_set_hexpand(hint,TRUE);
-    auto* hintLine=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);gtk_box_append(GTK_BOX(hintLine),hint);
-    gtk_box_append(GTK_BOX(hintLine),core.homeClear);gtk_box_append(GTK_BOX(options),hintLine);
+    gtk_box_append(GTK_BOX(options),hint);
     return page;
 }
 void updateHome(Core& c){
     if(!c.homeDevices)return;
     gtk_label_set_text(GTK_LABEL(c.homeAccount),c.model.accountLabel());
-    gtk_label_set_text(GTK_LABEL(c.homeInfo),c.model.ipv6.empty()?c.model.coreVersionLabel():c.model.ipv6.c_str());
     const bool checked=c.settings.sendMode==SendMode::Checked;
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(checked?c.checkedMode:c.chooseMode),TRUE);
     gtk_widget_set_sensitive(c.homeSend,checked?c.model.state==ui::State::Connected:c.model.available());
-    gtk_widget_set_visible(c.homeClear,!c.settings.selectedPeers.empty());
     auto totals=std::to_string(c.settings.selectedPeers.size())+tr(" 已勾选"," selected");
     gtk_label_set_text(GTK_LABEL(c.heroCounts.front()),totals.c_str());
     vector<std::pair<string,string>> next;
@@ -522,6 +541,12 @@ void setCompact(Core& c,bool small,GtkWidget* page){
     c.compactLayout=small;
     for(auto pane:c.pageBodies){gtk_widget_set_margin_start(pane,small?ui::compactInset:ui::inset);gtk_widget_set_margin_end(pane,small?ui::compactInset:ui::inset);}
     for(auto icon:c.rowIcons)gtk_widget_set_visible(icon,!small);
+    if(c.homeIdentity){
+        gtk_orientable_set_orientation(GTK_ORIENTABLE(c.homeIdentity),small?GTK_ORIENTATION_VERTICAL:GTK_ORIENTATION_HORIZONTAL);
+        gtk_widget_set_visible(c.homeIcon,!small);
+        if(small)gtk_widget_remove_css_class(c.homeAccount,"tn-identity-meta");
+        else gtk_widget_add_css_class(c.homeAccount,"tn-identity-meta");
+    }
     if(c.homeActions)gtk_orientable_set_orientation(GTK_ORIENTABLE(c.homeActions),small?GTK_ORIENTATION_VERTICAL:GTK_ORIENTATION_HORIZONTAL);
     if(c.commandActions)gtk_orientable_set_orientation(GTK_ORIENTABLE(c.commandActions),small?GTK_ORIENTATION_VERTICAL:GTK_ORIENTATION_HORIZONTAL);
     if(auto drive=static_cast<DrivePane*>(g_object_get_data(G_OBJECT(c.window),"tn-sharing-pane")))drive->setCompact(small);
@@ -749,12 +774,7 @@ struct GtkView {
             auto name=ui::networkControl(spec.control)?networkIcons[int(spec.control)-ui::networkFirst]:
                 spec.control==ui::Control::Account?"avatar-default-symbolic":spec.control==ui::Control::Autostart?"system-shutdown-symbolic":
                 spec.control==ui::Control::AppUpdate?"view-refresh-symbolic":"emblem-system-symbolic";
-            auto icon=gtk_image_new_from_icon_name(name);
-            gtk_image_set_pixel_size(GTK_IMAGE(icon),18);
-            gtk_widget_add_css_class(icon,"dim-label");
-            gtk_widget_set_valign(icon,GTK_ALIGN_CENTER);
-            adw_action_row_add_prefix(ADW_ACTION_ROW(widget),icon);
-            core.rowIcons.push_back(icon);
+            addRowIcon(core,widget,name);
             adw_action_row_set_title_lines(ADW_ACTION_ROW(widget),ui::networkControl(spec.control)?2:1);
             adw_action_row_set_subtitle_lines(ADW_ACTION_ROW(widget),2);
         }
@@ -831,13 +851,20 @@ void Core::toast(const string& body, bool error) {
 void Core::syncRefreshUi(){
     if(!refreshButton)return;
     gtk_widget_set_sensitive(refreshButton,canGlobalRefresh());
-    // Keep the toolbar width stable; the status strip and sensitivity show work.
-    gtk_widget_set_tooltip_text(refreshButton,refreshing?ui::refreshing.get():ui::refreshAll.get());
-    gtk_accessible_update_property(GTK_ACCESSIBLE(refreshButton),GTK_ACCESSIBLE_PROPERTY_LABEL,
-        refreshing?ui::refreshing.get():ui::refreshAll.get(),-1);
+    const bool busy=(refreshing&&!quietRefreshing)||refreshAllQueued;
+    auto label=busy?ui::refreshing.get():ui::refreshAll.get();
+    if(g_strcmp0(gtk_widget_get_tooltip_text(refreshButton),label)==0)return;
+    gtk_widget_set_tooltip_text(refreshButton,label);
+    gtk_accessible_update_property(GTK_ACCESSIBLE(refreshButton),GTK_ACCESSIBLE_PROPERTY_LABEL,label,-1);
 }
 void Core::refreshAll(){
     if(!canGlobalRefresh())return;
+    // A click during an automatic read requests one full refresh after it finishes.
+    if(quietRefreshing){
+        refreshAllQueued=true;
+        syncRefreshUi();
+        return;
+    }
     if(exitButton)gtk_menu_button_popdown(GTK_MENU_BUTTON(exitButton));
     try{
         applySettingsUi();updateBackend();refresh(false,true);
@@ -948,7 +975,7 @@ void Core::destroyWindow(){
     if(picker.window()==old)picker.close();
     stopStatusWatch();
     if(refreshTimer){g_source_remove(refreshTimer);refreshTimer=0;}
-    refreshAgain=false;
+    refreshAgain=refreshAllQueued=false;
     g_object_set_data(G_OBJECT(old),"tn-account-core",nullptr);
     g_signal_handlers_disconnect_by_data(old,this);
     if(windowSurface){g_signal_handlers_disconnect_by_data(windowSurface,this);g_clear_object(&windowSurface);}
@@ -963,7 +990,8 @@ void Core::destroyWindow(){
     for(auto& action:networkActions)action=nullptr;
     pageBodies.clear();heroDots.clear();heroSubtitles.clear();heroCounts.clear();heroWarnings.clear();rowIcons.clear();
     commandActions=copyStop=copyStart=nullptr;
-    homePeerRows.clear();homeActions=homeSend=homeProgress=homeAccount=homeInfo=homeDevices=homeFolder=homeClear=nullptr;
+    homeIdentity=homeIcon=nullptr;
+    homePeerRows.clear();homeActions=homeSend=homeProgress=homeAccount=homeDevices=homeFolder=nullptr;
     homeMode=chooseMode=checkedMode=nullptr;
     sidebar=sidebarScroll=brandLabel=navVersion=pageTitle=nullptr;for(auto& n:navButtons)n=nullptr;for(auto& n:navLabels)n=nullptr;
     adaptiveActions.clear();exitChoices.clear();
@@ -1039,7 +1067,6 @@ void buildWindow(Core& core,const char* driveHelper) {
     gtk_widget_set_hexpand(toolbar,TRUE);
     gtk_box_append(GTK_BOX(shell),toolbar);
     auto* stack=GTK_STACK(gtk_stack_new());gtk_stack_set_hhomogeneous(stack,FALSE);gtk_stack_set_vhomogeneous(stack,FALSE);
-    gtk_stack_set_transition_type(stack,GTK_STACK_TRANSITION_TYPE_CROSSFADE);
     constexpr const char* navIcons[]={"go-home-symbolic","network-workgroup-symbolic","folder-remote-symbolic","emblem-system-symbolic"};
     for(int i=0;i<ui::pageCount;++i){
         auto nav=core.navButtons[i]=gtk_button_new();gtk_widget_add_css_class(nav,"tn-nav-button");
@@ -1072,7 +1099,7 @@ void buildWindow(Core& core,const char* driveHelper) {
     auto group=[&](ui::Page which){
         auto box=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);gtk_widget_add_css_class(box,"tn-page");
         gtk_widget_set_margin_start(box,ui::inset);gtk_widget_set_margin_end(box,ui::inset);
-        gtk_widget_set_margin_top(box,10);gtk_widget_set_margin_bottom(box,ui::inset);
+        gtk_widget_set_margin_top(box,ui::sectionTop);gtk_widget_set_margin_bottom(box,ui::inset);
         GtkView view{core,box};
         core.pageBodies.push_back(box);
         if(which==ui::Page::Settings)page=box;

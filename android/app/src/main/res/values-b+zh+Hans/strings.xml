@@ -81,6 +81,8 @@
 	<string name="no_picker">找不到文件选择器</string>
 
 	<!-- home -->
+	<string name="device_info">设备信息</string>
+	<string name="device_name">设备名称</string>
 	<string name="this_device">本机</string>
 	<string name="ipv4">IPv4 地址</string>
 	<string name="ipv6">IPv6 地址</string>
@@ -188,7 +190,6 @@
 	<string name="amoled_needs_dark">仅在深色主题下可用</string>
 
 	<!-- ── send ────────────────────────────────────────────────── -->
-	<string name="send_online">%1$d 台在线</string>
 	<string name="no_peers_body">请将其他设备加入此 Tailscale 网络，或检查设备是否处于唤醒状态。只有在线设备才能接收文件。</string>
 
 	<string name="t_accept_routes_sub">访问其他设备发布的子网</string>
@@ -270,7 +271,6 @@
 	<string name="bypass_invalid">请检查目标地址、接口、网段、协议和端口格式</string>
 	<string name="bypass_failed">规则未保存</string>
 	<string name="bypass_enabled">启用此规则</string>
-	<string name="bypass_disabled">已停用</string>
 	<string name="bypass_paused">已暂停</string>
 	<string name="bypass_pause_hint">已暂停，保留各条规则的开关状态</string>
 	<string name="bypass_delete_rule">删除此规则</string>

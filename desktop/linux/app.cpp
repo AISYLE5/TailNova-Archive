@@ -167,8 +167,8 @@ void sendClipboardFromUi() {
 
 void sendFilesFromUi(){if(instance&&instance->core&&!instance->core->quitting)instance->core->selectSendFiles();}
 void openReceiveFolderFromUi(){if(instance&&instance->core&&!instance->core->quitting)instance->core->openReceiveFolder();}
-void showSendProgress(){
-    if(instance&&instance->core&&!instance->core->quitting)instance->core->progress.show();
+void toggleSendProgress(){
+    if(instance&&instance->core&&!instance->core->quitting)instance->core->progress.toggle();
 }
 void showMessage(const string& body, const string& heading, bool error) {
     if (instance && instance->core) instance->core->notify(body, heading, error);

@@ -226,7 +226,7 @@ void trayMenu(HWND hwnd) {
     try{
         ui::activate(choice,launchGui,[&]{sendClipboardInteractive(hwnd);},
             [&]{chooseFilesAndSend(nullptr);},[&]{openReceiveFolder(nullptr);},
-            []{if(receiverProgress)receiverProgress->show();},[]{cancelFileDialog();quitDesktop();});
+            []{if(receiverProgress)receiverProgress->toggle();},[]{cancelFileDialog();quitDesktop();});
     }catch(...){notify(tr(L"无法完成操作。",L"Could not complete the action."));}
 }
 LRESULT CALLBACK messages(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
@@ -255,7 +255,7 @@ LRESULT CALLBACK messages(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     }
     case WM_APP+8: return sendClipboardInteractive(hwnd,DWORD(wp));
-    case WM_APP+9: if(receiverProgress)receiverProgress->show();return 0;
+    case WM_APP+9: if(receiverProgress)receiverProgress->toggle();return 0;
     case WM_APP+10:
         try{chooseFilesAndSend(nullptr);}catch(const Error& e){notify(e.why);}catch(...){notify(nullptr);}
         return 0;

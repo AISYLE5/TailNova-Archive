@@ -38,6 +38,7 @@ struct SendInfo {
     }
 };
 NativeString sendPhaseLabel(const SendInfo&);
+NativeString sendStatus(const SendInfo&);
 NativeString sendDetail(const SendInfo&);
 NativeString sendSpeed(const SendInfo&);
 NativeString sendItemLabel(const Payload&);
@@ -91,6 +92,8 @@ struct ProgressListing {
     vector<SendInfo> rows;
     size_t active=0,queued=0,hidden=0;
     bool failed=false;
+    bool single()const{return rows.size()==1&&!hidden;}
+    NativeString caption()const;
     bool operator==(const ProgressListing&)const=default;
 };
 // One short in-memory history per existing desktop process, no extra daemon.

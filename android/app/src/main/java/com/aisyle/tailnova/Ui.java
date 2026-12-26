@@ -65,10 +65,6 @@ final class Ui {
 		return rounded(c, Theme.surfaceContainer, 14f);
 	}
 
-	static Drawable hero(Context c) {
-		return rounded(c, Theme.surfaceContainer, 18f);
-	}
-
 	static Drawable inset(Context c) {
 		return rounded(c, Theme.surfaceContainerHigh, 10f);
 	}
@@ -188,14 +184,6 @@ final class Ui {
 		return l;
 	}
 
-	static LinearLayout heroCard(Context c) {
-		LinearLayout l = new LinearLayout(c);
-		l.setOrientation(LinearLayout.VERTICAL);
-		l.setBackground(hero(c));
-		l.setClipToOutline(true);
-		return l;
-	}
-
 	static TextView label(Context c, CharSequence s, float sp, int color) {
 		TextView t = new TextView(c);
 		t.setText(s);
@@ -205,19 +193,10 @@ final class Ui {
 		return t;
 	}
 
-	static TextView pageTitle(Context c, int res) {
-		TextView title = label(c, c.getString(res), 32f, Theme.text);
-		title.setTypeface(null, android.graphics.Typeface.BOLD);
-		title.setLetterSpacing(-0.025f);
-		title.setPaddingRelative(dp(c, 2), dp(c, 6), 0, 0);
-		if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
-		return title;
-	}
-
-	static LinearLayout section(Context c, CharSequence s) {
+	static LinearLayout section(Context c, CharSequence s, boolean first) {
 		LinearLayout row = new LinearLayout(c);
 		row.setGravity(Gravity.CENTER_VERTICAL);
-		row.setPaddingRelative(dp(c, 14), dp(c, 22), dp(c, 14), dp(c, 8));
+		row.setPaddingRelative(dp(c, 14), dp(c, first ? 10 : 22), dp(c, 14), dp(c, 8));
 		TextView title = label(c, s, 13f, Theme.text2);
 		if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
 		row.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));

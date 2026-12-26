@@ -3,7 +3,6 @@
 
 package com.aisyle.tailnova;
 
-import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.res.ColorStateList;
@@ -19,7 +18,6 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
-import android.view.animation.DecelerateInterpolator;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -41,9 +39,8 @@ import android.widget.TextView;
 public final class Sheet {
 
 	private final Activity a;
-	private final MotionDialog d;
+	private final Dialog d;
 	private final boolean bottom;
-	private final LinearLayout card;
 	private final LinearLayout head;
 	private final TextView title;
 	private final TextView subtitle;
@@ -51,25 +48,14 @@ public final class Sheet {
 	private final LinearLayout footer;
 	private final Handler ui = new Handler(Looper.getMainLooper());
 
-	private boolean closing;
-
-	private final class MotionDialog extends Dialog {
-		MotionDialog(Activity activity) { super(activity); }
-		@Override public void cancel() { close(true); }
-		void finishClose(boolean canceled) {
-			if (canceled) super.cancel();
-			else super.dismiss();
-		}
-	}
-
 	Sheet(Activity a, boolean bottom) {
 		this.a = a;
 		this.bottom = bottom;
-		d = new MotionDialog(a);
+		d = new Dialog(a);
 		d.requestWindowFeature(Window.FEATURE_NO_TITLE);
 		d.setCanceledOnTouchOutside(true);
 
-		card = new LinearLayout(a);
+		LinearLayout card = new LinearLayout(a);
 		card.setOrientation(LinearLayout.VERTICAL);
 		card.setPadding(dp(a, 24), dp(a, 24), dp(a, 24), dp(a, 22));
 		card.setBackground(cardBackground(dp(a, bottom ? 28 : 26), bottom));
@@ -114,22 +100,15 @@ public final class Sheet {
 		Window w = d.getWindow();
 		if (w != null) {
 			w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-			w.setDimAmount(0.68f);
-			w.setWindowAnimations(0);
+			// Animate the window and its dim layer together, including back and outside taps.
+			w.setDimAmount(0.48f);
+			w.setWindowAnimations(R.style.SheetMotion);
 			w.setGravity(bottom ? Gravity.BOTTOM : Gravity.CENTER);
 			// A number field inside a card must not end up under the
 			// keyboard with its Save button out of reach.
 			resizeForKeyboard(w);
 		}
 		d.setContentView(card);
-		d.setOnShowListener(x -> {
-			if (!closing && d.isShowing() && ValueAnimator.areAnimatorsEnabled()) {
-				card.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
-						.setDuration(220).setInterpolator(Ui.EMPHASIZED).start();
-			} else if (!closing) {
-				setEntryPose(false);
-			}
-		});
 	}
 
 	@SuppressWarnings("deprecation")
@@ -258,7 +237,7 @@ public final class Sheet {
 		b.setFocusable(true);
 
 		b.setOnClickListener(v -> {
-			if (closing) return;
+			if (!d.isShowing()) return;
 			if (keepOpen) {
 				if (after != null) {
 					after.run();
@@ -284,36 +263,8 @@ public final class Sheet {
 		return this;
 	}
 
-	public boolean isShowing() {
-		return !closing && d.isShowing();
-	}
-
 	public void dismiss() {
-		close(false);
-	}
-
-	private void close(boolean canceled) {
-		if (closing || !d.isShowing()) return;
-		closing = true;
-		card.animate().cancel();
-		if (a.isFinishing() || a.isDestroyed() || !ValueAnimator.areAnimatorsEnabled()) {
-			d.finishClose(canceled);
-			return;
-		}
-		card.animate().alpha(0f)
-				.translationY(dp(a, bottom ? 18 : 4))
-				.scaleX(bottom ? 1f : 0.985f).scaleY(bottom ? 1f : 0.985f)
-				.setDuration(120).setInterpolator(Ui.STANDARD)
-				.withEndAction(() -> d.finishClose(canceled))
-				.start();
-	}
-
-	private void setEntryPose(boolean animate) {
-		float scale = animate && !bottom ? 0.985f : 1f;
-		card.setScaleX(scale);
-		card.setScaleY(scale);
-		card.setTranslationY(animate ? dp(a, bottom ? 24 : 5) : 0f);
-		card.setAlpha(animate ? 0f : 1f);
+		d.dismiss();
 	}
 
 	public Sheet show() {
@@ -327,7 +278,7 @@ public final class Sheet {
 		// frame must have the final width, body spacing and animation origin.
 		boolean separated = head.getVisibility() == View.VISIBLE && body.getChildCount() > 0;
 		body.setPadding(0, separated ? dp(a, 18) : 0, 0, 0);
-		if (!closing && !d.isShowing()) {
+		if (!d.isShowing()) {
 			Window window = d.getWindow();
 			if (window != null) {
 				int screen = a.getResources().getDisplayMetrics().widthPixels;
@@ -335,8 +286,6 @@ public final class Sheet {
 						: Math.max(1, Math.min(screen - dp(a, 48), dp(a, 430)));
 				window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
 			}
-			// Only animate the card; never animate or resize its window on first draw.
-			setEntryPose(ValueAnimator.areAnimatorsEnabled());
 			try {
 				d.show();
 			} catch (Exception ignored) {

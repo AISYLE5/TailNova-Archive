@@ -282,6 +282,8 @@ inline void testSendProgress(){
     ProgressBook book;int wakes=0;book.onChange([&](bool,bool){++wakes;});
     auto task=book.add(p);require(book.listing().queued==1&&task->snapshot().items==2);
     task->preparing();task->target(TN_TEXT("Fixture device"));
+    auto single=book.listing();
+    require(single.single()&&single.caption()==sendPhaseLabel(task->snapshot())+TN_TEXT(" · Fixture device"));
     OutgoingMatch observer("peer",task);
     auto initial=parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"old","PeerID":"peer","Name":"a%20b.txt","DeclaredSize":1000,"Sent":1000,"Finished":true}]})");
     require(initial&&initial->size()==1);observer.observe(initial);
@@ -297,6 +299,9 @@ inline void testSendProgress(){
     auto v=task->snapshot();require(v.measured&&v.sent==500&&v.total==1000&&v.fraction()==0.5&&v.confirmed==0);
     observer.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"new","PeerID":"peer","Name":"a%20b.txt","Started":"2026-12-24T10:00:01.001+08:00","DeclaredSize":1000,"Sent":400}]})"));
     require(task->snapshot().sent==500);
+    require(sendDetail(v)==TN_TEXT("1/2 · 500 / 1000 B · 50%"));
+    v.total=2048;
+    require(sendDetail(v)==TN_TEXT("1/2 · 500 B / 2.0 KiB · 24%"));
     observer.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"new","PeerID":"peer","Name":"a%20b.txt","Started":"2026-12-24T10:00:01.001+08:00","DeclaredSize":1000,"Sent":1000,"Finished":true}]})"));
     require(task->snapshot().phase==SendPhase::Confirming&&!task->snapshot().terminal());
     observer.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"new","PeerID":"peer","Name":"a%20b.txt","Started":"2026-12-24T10:00:01.001+08:00","DeclaredSize":1000,"Sent":1000,"Finished":true},{"ID":"folder","PeerID":"peer","Name":"folder.zip","Started":"2026-12-24T02:00:03Z","DeclaredSize":-1,"Sent":4096}]})"));
@@ -346,6 +351,8 @@ inline void testSendProgress(){
 
     // Cancel affects exactly the selected ID, including a task waiting in line.
     auto queued=book.add(p),next=book.add(p);
+    auto limited=book.listing(1,false);
+    require(!limited.single()&&limited.hidden&&limited.caption().find(TN_TEXT("+"))!=NativeString::npos);
     Jobs jobs; rejects([&]{jobs.push(Job{p,{}});});
     jobs.push(Job{p,{{"peer",queued}}});jobs.push(Job{p,{{"peer",next}}});
     book.cancel(queued->snapshot().id);

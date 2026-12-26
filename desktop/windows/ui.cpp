@@ -27,7 +27,7 @@ SIZE windowSize(int width,int height,UINT dpi) {
 
 enum {
     receiveDirId=4,autostartId=5,
-    recordId=6,accountId=9,coreUpdateId=10,appUpdateId=11,driveId=12,clipboardId=14,progressId=16,openFolderId=17,clearSelectionId=18,networkId=20,modeChooseId=40,modeCheckedId=41,copyStopId=42,copyStartId=43,firstId=100
+    recordId=6,accountId=9,coreUpdateId=10,appUpdateId=11,driveId=12,clipboardId=14,progressId=16,openFolderId=17,networkId=20,modeChooseId=40,modeCheckedId=41,copyStopId=42,copyStartId=43,firstId=100
 };
 constexpr UINT statusFeedMessage=WM_APP+96;
 constexpr UINT_PTR statusDebounceTimer=47;
@@ -138,21 +138,21 @@ struct Window:Canvas {
         side=ui::sidebarWidth(MulDiv(r.right,96,dpi));
         int sx=MulDiv(side,dpi,96),margin=MulDiv(10,dpi,96);
         int refreshWidth=MulDiv(side==ui::navNarrow?38:96,dpi,96);
-        MoveWindow(refreshButton,std::max(sx+margin,w-margin-refreshWidth),MulDiv(5,dpi,96),refreshWidth,MulDiv(38,dpi,96),TRUE);
-        int logicalH=MulDiv(r.bottom,96,dpi);
-        int navTop=std::min(62,std::max(38,logicalH-4*36-4));
-        int step=std::clamp((logicalH-navTop-4)/ui::pageCount,29,46);
-        for(int i=0;i<ui::pageCount;++i)
-            MoveWindow(tabs[i],MulDiv(6,dpi,96),MulDiv(navTop+step*i,dpi,96),sx-MulDiv(12,dpi,96),MulDiv(step-4,dpi,96),TRUE);
-        int head=guideOnly?0:ui::sectionTop;
-        int header=std::max(0,MulDiv(head-scroll,dpi,96));
-        int content=std::max(1,w-sx),col=std::min(content,MulDiv(ui::pageWidthLimit(page),dpi,96));
         auto movePane=[](HWND child,int x,int y,int width,int height){
             RECT old{};GetWindowRect(child,&old);MapWindowPoints(nullptr,GetParent(child),(POINT*)&old,2);
             RECT next{x,y,x+width,y+height};
             if(EqualRect(&old,&next))return;
             SetWindowPos(child,nullptr,x,y,width,height,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS);
         };
+        movePane(refreshButton,std::max(sx+margin,w-margin-refreshWidth),MulDiv(5,dpi,96),refreshWidth,MulDiv(38,dpi,96));
+        int logicalH=MulDiv(r.bottom,96,dpi);
+        int navTop=std::min(62,std::max(38,logicalH-4*36-4));
+        int step=std::clamp((logicalH-navTop-4)/ui::pageCount,29,46);
+        for(int i=0;i<ui::pageCount;++i)
+            movePane(tabs[i],MulDiv(6,dpi,96),MulDiv(navTop+step*i,dpi,96),sx-MulDiv(12,dpi,96),MulDiv(step-4,dpi,96));
+        int head=guideOnly?0:ui::sectionTop;
+        int header=std::max(0,MulDiv(head-scroll,dpi,96));
+        int content=std::max(1,w-sx),col=std::min(content,MulDiv(ui::pageWidthLimit(page),dpi,96));
         movePane(clip,sx+(content-col)/2,top+header,col,std::max(1,h-header));
         if(drive && page==ui::Page::Shares){
             int dh=std::max(h-MulDiv(head,dpi,96),MulDiv(driveHeight,dpi,96));
@@ -166,12 +166,40 @@ struct Window:Canvas {
             driveViewHeight=h;
         }
     }
+    // Only run a frame timer during a user-visible transition. A new gesture
+    // supersedes the previous one without queuing animations or network work.
+    static constexpr UINT_PTR motionTimer=48;
+    int moving=-1;
+    ULONGLONG motionStart=0;
+    float progress=1;
+    void finishMotion(){
+        if(moving<0)return;
+        KillTimer(hwnd,motionTimer);
+        moving=-1;progress=1;
+    }
+    void animate(int id){
+        finishMotion();
+        BOOL enabled=FALSE;
+        if(!visibleStatus()||contrastMode()||
+           !SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0)||!enabled)return;
+        if(!SetTimer(hwnd,motionTimer,16,nullptr))return;
+        moving=id;motionStart=GetTickCount64();progress=0;
+    }
+    void frame(){
+        if(moving<0)return;
+        float t=std::min(1.f,float(GetTickCount64()-motionStart)/140.f);
+        progress=1-(1-t)*(1-t)*(1-t);
+        if(t>=1)finishMotion();
+        if(page!=ui::Page::Shares)InvalidateRect(hwnd,nullptr,FALSE);
+    }
     void switchPage(ui::Page next){
         if(next==page)return;
         if(next==ui::Page::Shares && !drive){
             drive=createDrivePage(clip,driveState,fixture,fixtureResources);if(!drive)return;
             ShowWindow(drive,SW_SHOWNOACTIVATE);
         }
+        finishMotion();
+        auto previous=page;
         confirmLogout=false;cancelEdit();focus=hover=pressed=0;scroll=0;page=next;
         if(page!=ui::Page::Shares){if(drive)SendMessageW(drive,TN_DRIVE_VISIBILITY,FALSE,0);ShowWindow(clip,SW_HIDE);}
         if(page==ui::Page::Network&&!fixture)reload(true);
@@ -180,8 +208,8 @@ struct Window:Canvas {
         // Complete the page's layout before exposing child controls.
         if(page==ui::Page::Shares){ShowWindow(clip,SW_SHOWNOACTIVATE);SendMessageW(drive,TN_DRIVE_VISIBILITY,TRUE,0);if(!fixture)PostMessageW(drive,TN_DRIVE_CHECK,0,0);}
         SetFocus(hwnd);
-        for(auto t:tabs)InvalidateRect(t,nullptr,TRUE);
-        repaint();
+        InvalidateRect(tabs[int(previous)],nullptr,FALSE);
+        InvalidateRect(tabs[int(page)],nullptr,FALSE);
     }
     bool navDraw(DRAWITEMSTRUCT* a){
         if(!a||(a->CtlID!=refreshId&&(a->CtlID<80||a->CtlID>=80+ui::pageCount)))return false;
@@ -190,9 +218,9 @@ struct Window:Canvas {
         bool refresh=a->CtlID==refreshId,selected=!refresh&&int(page)==int(a->CtlID)-80;
         bool down=a->itemState&ODS_SELECTED,disabled=a->itemState&ODS_DISABLED;
         dc->Clear(D2D1::ColorF(refresh?c.bg:c.sidebar));
-        unsigned bg=selected?c.tint:down?c.line:refresh?c.panel:c.sidebar;
-        unsigned fg=disabled?c.muted:selected?c.accent:c.ink;
-        box({1,1,w-1,h-1},9,bg,refresh||contrastMode()?c.line:0);
+        unsigned bg=down?c.line:selected?c.tint:refresh?c.bg:c.sidebar;
+        unsigned fg=disabled?c.muted:selected?c.accent:refresh?c.muted:c.ink;
+        box({1,1,w-1,h-1},9,bg,contrastMode()?c.line:0);
         if(desktopFocusCue(a->hwndItem,a->itemState))
             dc->DrawRoundedRectangle(D2D1::RoundedRect({2,2,w-2,h-2},9,9),paint(c.accent),1.5f);
         if(refresh){
@@ -202,8 +230,11 @@ struct Window:Canvas {
         }else{
             constexpr const wchar_t* symbols[]={L"\uE80F",L"\uE774",L"\uE72D",L"\uE713"};
             int index=a->CtlID-80;bool wide=w>90;
-            if(selected)box({2,9,5,h-9},1.5f,c.accent);
-            text(symbols[index],{wide?10.f:0.f,0,wide?38.f:w,h},fg,Symbol,true);
+            if(selected){
+                float half=std::max(3.f,(h-20)/2);
+                box({1,h/2-half,4,h/2+half},1.5f,c.accent);
+            }
+            text(symbols[index],{wide?10.f:0.f,0,wide?38.f:w,h},selected?c.accent:c.muted,Symbol,true);
             if(wide)text(ui::sections[index].get(),{44,0,w-6,h},fg,selected?Medium:Body);
         }
         if(FAILED(dc->EndDraw()))dc.Reset();
@@ -248,14 +279,15 @@ struct Window:Canvas {
         if(conflictAdviceVisible())return width<340?82:42;
         return coreStartAdviceVisible()?42:0;
     }
+    int warningTop()const{return ui::homeConnectionHeight(compact)-4;}
     int connectionHeight() const {
-        if(!serviceConflict&&!coreStartAdviceVisible())return ui::homeConnectionHeight;
+        if(!serviceConflict&&!coreStartAdviceVisible())return ui::homeConnectionHeight(compact);
         auto layout=conflictLayout(conflictAvailableWidth());
         DWRITE_TEXT_METRICS m{};check(layout->GetMetrics(&m));
-        return std::max(ui::homeConnectionHeight,108+int(std::ceil(m.height))+12+commandButtonsHeight(conflictAvailableWidth()));
+        return std::max(ui::homeConnectionHeight(compact),warningTop()+int(std::ceil(m.height))+16+commandButtonsHeight(conflictAvailableWidth()));
     }
     int bodyHeight() const {
-        return page==ui::Page::Home?ui::homeHeight(compact,model.totalCount())+connectionHeight()-ui::homeConnectionHeight:
+        return page==ui::Page::Home?ui::homeHeight(compact,model.totalCount())+connectionHeight()-ui::homeConnectionHeight(compact):
             ui::sectionHeight(page,compact);
     }
     void syncHomeLayout(){
@@ -360,6 +392,7 @@ struct Window:Canvas {
         model=std::move(query->model);
         if(query->conflict.has_value()&&query->conflictEpoch==conflictEpoch){serviceConflict=*query->conflict;conflictKnown=true;}
         if(!model.signedIn||model.accountEmail!=logoutAccount)confirmLogout=false;
+        if(moving>=firstId)finishMotion();
         // A refresh can reorder peers. Retire stale positional hit/focus IDs.
         hits.clear();pressed=hover=0;if(focus>=firstId)focus=0;
         query.reset();
@@ -388,6 +421,14 @@ struct Window:Canvas {
         if(!netEdit||!netEdit->ready)return;
         auto result=std::move(netEdit);
         if(result->error.empty()){
+            if(page==ui::Page::Network&&model.prefs&&result->model.prefs){
+                for(int i=0;i<ui::networkCount;++i){
+                    auto control=ui::Control(ui::networkFirst+i);
+                    if(ui::networkToggle(control)&&model.prefs->enabled(ui::setting(control))!=result->model.prefs->enabled(ui::setting(control))){
+                        animate(networkId+i);break;
+                    }
+                }
+            }
             model=std::move(result->model);hits.clear();pressed=hover=0;if(focus>=firstId)focus=0;
         }else{
             notify(result->error.c_str());reload();
@@ -461,9 +502,10 @@ struct Window:Canvas {
         box(r,9,fill,enabled&&focus==id?c.accent:contrastMode()?c.line:0);
         text(s,r,ink,style,true);
     }
-    void toggle(Rect r,bool on) {
+    void toggle(int id,Rect r,bool on) {
         box(r,11,on?c.accent:c.line);
-        float cx=on?r.right-11:r.left+11;
+        float travel=moving==id?progress:1.f;
+        float cx=r.left+11+(r.right-r.left-22)*(on?travel:1-travel);
         box({cx-8,r.top+3,cx+8,r.bottom-3},8,on?c.onButton:c.panel,on?0:c.muted);
     }
     bool clipboardActionAvailable() const {
@@ -476,9 +518,14 @@ struct Window:Canvas {
         const float height=ui::homeModeHeight(compact);
         auto option=[&](int id,SendMode candidate,const wchar_t* label,Rect r){
             hits.push_back({id,r});bool active=mode==candidate,hot=hover==id||pressed==id;
-            box(r,8,active?(hot?c.hoverButton:c.button):(hot?c.tint:c.bg),
+            box(r,8,active?c.tint:(hot?c.bg:c.panel),
                 focus==id?c.accent:contrastMode()?c.line:0);
-            text(label,r,active?c.onButton:c.ink,Small,true);
+            if(active){
+                float half=(moving==id?progress:1.f)*12;
+                float middle=(r.left+r.right)/2;
+                box({middle-half,r.bottom-3,middle+half,r.bottom-1},1,c.accent);
+            }
+            text(label,r,active?c.accent:c.muted,Small,true);
         };
         if(compact){
             text(ui::sendModeLabel.get(),{pad+12,y+2,right-10,y+22},c.ink,Medium);
@@ -500,18 +547,27 @@ struct Window:Canvas {
     void home(){
         float y=12;
         const float end=y+connectionHeight();
-        box({pad,y,right,end},12,c.panel,c.line);
-        text(ui::thisDevice.get(),{pad+14,y+5,right-14,y+33},c.ink,Heading);
-        auto dot=model.state==ui::State::Connected?c.good:model.state==ui::State::Failed?c.bad:c.muted;
-        box({pad+14,y+43,pad+24,y+53},5,dot);
-        text(model.subtitle,{pad+32,y+33,right-14,y+63},c.ink,Medium);
-        text(model.accountLabel(),{pad+14,y+65,right-14,y+85},c.muted,Small);
-        wstring info=model.ipv6.empty()?wstring(model.coreVersionLabel()):wide(model.ipv6);
-        text(info,{pad+14,y+86,right-14,y+106},c.muted,Small);
+        box({pad,y,right,end},14,c.panel,c.line);
+        const auto dot=model.state==ui::State::Connected?c.good:model.state==ui::State::Failed?c.bad:c.muted;
+        const float left=pad+16,edge=right-16;
+        const bool showIcon=!compact&&right-pad>=548;
+        const float name=showIcon?left+52:left;
+        const float split=compact?edge:pad+(right-pad)*.56f;
+        const float cy=y+(compact?24.f:ui::homeConnectionHeight(false)/2.f);
+        if(showIcon){
+            Rect icon{left,cy-20,left+40,cy+20};
+            box(icon,12,c.tint);
+            text(L"\uE7F8",icon,c.accent,Symbol,true);
+        }
+        box({name,cy-4,name+8,cy+4},4,dot);
+        text(model.subtitle,{name+16,cy-15,split,cy+15},c.ink,showIcon?Heading:Medium);
+        const float meta=compact?left:split+16,accountY=compact?cy+26:cy;
+        if(!compact)line(split,cy-14,split,cy+14,c.line);
+        text(model.accountLabel(),{meta,accountY-12,edge,accountY+12},c.ink,Body);
         if(auto layout=conflictLayout(right-pad-28)){
-            dc->DrawTextLayout({pad+14,y+108},layout.Get(),paint(c.bad),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            dc->DrawTextLayout({pad+14,y+warningTop()},layout.Get(),paint(c.bad),D2D1_DRAW_TEXT_OPTIONS_CLIP);
             DWRITE_TEXT_METRICS m{};check(layout->GetMetrics(&m));
-            float top=y+108+std::ceil(m.height)+6,left=pad+14,last=right-14;
+            float top=y+warningTop()+std::ceil(m.height)+6,left=pad+14,last=right-14;
             auto copy=[&](int id,Rect r,const wchar_t* label){
                 button(id,r,copiedCommand==id?ui::commandCopied.get():label,false,true,false,Small);
             };
@@ -529,23 +585,20 @@ struct Window:Canvas {
         y=end+16;
         group(ui::quickActions,int(y));y+=ui::groupTitleHeight;
         float column=compact?right-pad:(right-pad-8)/2.f;
-        auto quick=[&](int index,int id,const wchar_t* label,const wchar_t* icon,bool primary,bool enabled){
+        auto quick=[&](int index,int id,const wchar_t* label,const wchar_t* icon,bool enabled){
             float x=compact?pad:pad+index*(column+8),top=compact?y+index*(ui::homeQuickHeight+8):y;
             Rect rect{x,top,x+column,top+ui::homeQuickHeight};
-            button(id,rect,label,primary,enabled,false,Body);
-            // Center the text in the remaining lane after the leading icon.
-            unsigned ink=!enabled?c.muted:primary?c.onButton:c.accent;
-            auto fill=primary?(enabled?((hover==id||pressed==id)?c.hoverButton:c.button):c.tint):
-                enabled&&(hover==id||pressed==id)?c.tint:c.panel;
-            box({rect.left+2,rect.top+2,rect.right-2,rect.bottom-2},8,fill);
-            text(icon,{x+8,top,x+32,rect.bottom},ink,Symbol,true);
-            text(label,{x+36,top,rect.right-6,rect.bottom},!enabled?c.muted:primary?c.onButton:c.ink,Small);
+            if(enabled)hits.push_back({id,rect});
+            const bool hot=enabled&&(hover==id||pressed==id);
+            box(rect,10,hot?c.tint:c.panel,focus==id?c.accent:c.line);
+            text(icon,{x+10,top,x+34,rect.bottom},enabled?c.accent:c.muted,Symbol,true);
+            text(label,{x+40,top,rect.right-6,rect.bottom},enabled?c.ink:c.muted,Medium);
         };
-        quick(0,clipboardId,ui::send.get(),L"\uE724",true,clipboardActionAvailable());
-        quick(1,progressId,ui::progressLabel.get(),L"\uE9D9",false,true);
+        quick(0,clipboardId,ui::send.get(),L"\uE724",clipboardActionAvailable());
+        quick(1,progressId,ui::progressLabel.get(),L"\uE9D9",true);
         y+=ui::homeActionsHeight(compact)+16;
         // Receive location and keyboard shortcut belong to the transfer workflow.
-        box({pad,y,right,y+ui::homeFolderHeight+ui::homeShortcutHeight(compact)},12,c.panel,c.line);
+        box({pad,y,right,y+ui::homeFolderHeight+ui::homeShortcutHeight(compact)},14,c.panel,c.line);
         cardTop=int(y);
         if(compact){
             text(ui::receiveFolderLabel.get(),{pad+12,y+1,right-10,y+22},c.ink,Medium);
@@ -554,8 +607,9 @@ struct Window:Canvas {
             button(openFolderId,{pad+10,y+39,mid-4,y+63},tr(L"打开",L"Open"),false,true,false,Small);
             button(receiveDirId,{mid+4,y+39,right-10,y+63},ui::change.get(),false,true,false,Small);
         }else{
-            text(ui::receiveFolderLabel.get(),{pad+12,y+5,right-188,y+29},c.ink,Medium);
-            text(recvPath,{pad+12,y+30,right-188,y+57},c.muted,Small);
+            rowIcon(ui::Control::Folder,y,ui::homeFolderHeight);
+            text(ui::receiveFolderLabel.get(),{labelX,y+5,right-188,y+29},c.ink,Medium);
+            text(recvPath,{labelX,y+30,right-188,y+57},c.muted,Small);
             button(openFolderId,{right-178,y+14,right-94,y+52},tr(L"打开",L"Open"),false,true,false,Small);
             button(receiveDirId,{right-86,y+14,right-9,y+52},ui::change.get(),false,true,false,Small);
         }
@@ -569,11 +623,10 @@ struct Window:Canvas {
         // Mode and saved recipient switches are one workspace. The mode is
         // drawn into the same rounded card, not as a second quick-action block.
         const float modeHeight=ui::homeModeHeight(compact);
-        box({pad,y,right,y+modeHeight+8+22+ui::homeDeviceHeight*std::max(1,model.totalCount())},12,c.panel,c.line);
+        box({pad,y,right,y+modeHeight+8+22+ui::homeDeviceHeight*std::max(1,model.totalCount())},14,c.panel,c.line);
         drawSendMode(y);y+=modeHeight+8;
         text(compact?tr(L"按勾选时使用",L"Use selected only"):ui::selectDevicesHint.get(),
-            {pad+12,y,right-82,y+20},c.muted,Small);
-        if(!selection.empty())button(clearSelectionId,{right-77,y,right-7,y+21},tr(L"清空勾选",L"Clear"),false,true,true,Small);
+            {pad+12,y,right-12,y+20},c.muted,Small);
         y+=22;
         line(pad+12,y,right-12,y,c.line);
         if(!model.totalCount())text(model.busy()?ui::refreshing.get():tr(L"暂无设备",L"No devices available."),{pad+12,y,right-12,y+ui::homeDeviceHeight},c.muted,Small);
@@ -582,32 +635,35 @@ struct Window:Canvas {
             float top=y+i*ui::homeDeviceHeight;
             const int id=firstId+i;bool checked=containsPeerKey(selection,d->key);
             Rect hitRow{pad+3,top+2,right-3,top+ui::homeDeviceHeight-2};
-            if(i)line(pad+12,top,right-12,top,c.line);
+            if(i)line(compact?pad+12:labelX,top,right-12,top,c.line);
             hits.push_back({id,hitRow});
-            if(checked||hover==id||focus==id)box(hitRow,9,c.tint,focus==id?c.accent:0);
+            if(hover==id||focus==id)box(hitRow,9,c.bg,focus==id?c.accent:0);
             // Use the same track-and-thumb control as the network/settings
             // switches. Device status stays readable at narrow widths.
-            float nameX=compact?pad+12:pad+56;
+            float nameX=compact?pad+12:labelX;
             if(!compact){
-                box({pad+10,top+9,pad+46,top+45},9,d->online?c.tint:c.bg);
-                text(d->mobile?L"\uE8EA":L"\uE7F8",{pad+10,top+9,pad+46,top+45},d->online?c.accent:c.muted,Symbol,true);
+                box({pad+12,top+10,pad+48,top+46},10,d->online?c.tint:c.bg);
+                text(d->mobile?L"\uE8EA":L"\uE7F8",{pad+12,top+10,pad+48,top+46},d->online?c.accent:c.muted,Symbol,true);
             }
             text(d->name.empty()?d->label:d->name,{nameX,top+4,right-66,top+28},c.ink,Medium);
             auto detail=d->address+L" · "+(d->online?ui::onlineLabel.get():ui::offlineLabel.get());
-            text(detail,{nameX,top+28,right-66,top+49},d->online?c.good:c.muted,Small);
-            toggle({right-56,top+16,right-12,top+38},checked);
+            text(detail,{nameX,top+27,right-78,top+49},c.muted,Small);
+            box({right-74,top+24,right-66,top+32},4,d->online?c.good:c.muted);
+            toggle(id,{right-56,top+17,right-12,top+39},checked);
         }
     }
     void group(const ui::Label& title,int y){
         text(title.get(),{pad+2,float(y),right,float(y+ui::groupTitleHeight-4)},c.muted,Medium);
     }
-    void card(int y,int height){cardTop=y;box({pad,float(y),right,float(y+height)},14,c.panel,contrastMode()?c.line:0);}
+    void card(int y,int height){cardTop=y;box({pad,float(y),right,float(y+height)},14,c.panel,c.line);}
     void rowIcon(ui::Control control,float y,int height){
-        constexpr const wchar_t* glyphs[]={L"\uE77B",L"\uE772",L"\uE8B7",L"\uE72D",L"\uE7E8",L"\uE895",L"\uE713",L"\uE765"};
-        constexpr const wchar_t* networkSymbols[]={L"\uE774",L"\uE772",L"\uE774",L"\uE72D",L"\uE950",L"\uE72D",L"\uE72E",L"\uE713",L"\uE774",L"\uE950",L"\uE950"};
+        constexpr const wchar_t* glyphs[]={L"\uE77B",L"\uE8B7",L"\uE72D",L"\uE7E8",L"\uE895",L"\uE950",L"\uE765"};
+        constexpr const wchar_t* networkSymbols[]={L"\uE774",L"\uE839",L"\uE8AB",L"\uE774",L"\uE72D",L"\uE839",L"\uE895",L"\uEA18",L"\uE8A7",L"\uE774",L"\uE968",L"\uE968"};
+        static_assert(std::size(networkSymbols)==ui::networkCount);
         float x=pad+12,cy=y+height/2.f;
-        if(control==ui::Control::Folder)folder(x+6,cy-9,c.muted);
-        else text(ui::networkControl(control)?networkSymbols[int(control)-ui::networkFirst]:glyphs[(int)control],{x,cy-15,x+30,cy+15},c.muted,Symbol,true);
+        box({x,cy-17,x+34,cy+17},10,c.tint);
+        if(control==ui::Control::Folder)folder(x+8,cy-9,c.accent);
+        else text(ui::networkControl(control)?networkSymbols[int(control)-ui::networkFirst]:glyphs[(int)control],{x,cy-17,x+34,cy+17},c.accent,Symbol,true);
     }
     void networkRow(const ui::Row& spec,float y){
         auto control=spec.control;int id=networkId+int(control)-ui::networkFirst;
@@ -622,7 +678,7 @@ struct Window:Canvas {
             const auto hint=control==ui::Control::AdvertiseExit?ui::routeApproval.get():
                 !model.prefs?ui::unavailable.get():netEdit?tr(L"正在应用…",L"Applying…"):(on?tr(L"已开启",L"On"):tr(L"已关闭",L"Off"));
             text(hint,{labelX,y+28,tx,y+(compact?64:spec.height-4)},c.muted,Small);
-            toggle({right-54,ty,right-10,ty+22},on);
+            toggle(id,{right-54,ty,right-10,ty+22},on);
             return;
         }
         if(!compact)rowIcon(control,y,spec.height);
@@ -654,7 +710,7 @@ struct Window:Canvas {
             if(!compact)rowIcon(spec.control,y,spec.height);
             hits.push_back({autostartId,{pad,y,right,y+spec.height}});
             text(label,{labelX,y,right-66,y+spec.height},c.ink,Medium);
-            toggle({right-54,y+15,right-10,y+37},startOn);return;
+            toggle(autostartId,{right-54,y+15,right-10,y+37},startOn);return;
         }
         if(!compact)rowIcon(spec.control,y,spec.height);
         // The label and action share a row at normal widths. On a narrow
@@ -711,7 +767,7 @@ struct Window:Canvas {
         float contentWidth=std::max(1.f,width-side),pageWidth=std::min(contentWidth,float(ui::pageWidthLimit(page)));
         origin=side+std::floor((contentWidth-pageWidth)/2);
         pad=compact?ui::compactInset:ui::inset;
-        right=pageWidth-pad;labelX=pad+(compact?10:48);
+        right=pageWidth-pad;labelX=pad+(compact?10:58);
         dc->SetTransform(D2D1::Matrix3x2F::Translation(origin,float(bar-scroll)));
         if(page==ui::Page::Home)home();
         else if(page!=ui::Page::Shares)ui::section(*this,page,compact);
@@ -719,12 +775,11 @@ struct Window:Canvas {
         dc->FillRectangle({0,0,float(side),height},paint(c.sidebar));
         line(float(side)-.5f,0,float(side)-.5f,height,c.line);
         dc->FillRectangle({float(side),0,width,float(bar)},paint(c.bg));
-        line(float(side),float(bar)-.5f,width,float(bar)-.5f,c.line);
         if(side==ui::navWide){
             text(L"TailNova",{50,0,float(side)-6,float(bar)},c.ink,Heading);
             if(height>=290)text(ui::appVersion(),{14,height-28,float(side)-8,height-3},c.muted,Small);
         }
-        text(ui::sections[(int)page].get(),{float(side)+18,0,width-48,float(bar)},c.ink,Title);
+        text(ui::sections[(int)page].get(),{origin+pad,0,width-(side==ui::navWide?112:54),float(bar)},c.ink,Title);
         if(FAILED(dc->EndDraw())){dc.Reset();return;}
         int pixels=MulDiv(28,dpi,96);
         if(brandPixels!=pixels){
@@ -796,7 +851,7 @@ struct Window:Canvas {
                     return;
                 }
                 if(!fixture)setSelectedPeers(next);
-                selection=std::move(next);focus=id;repaint();return;
+                selection=std::move(next);focus=id;animate(id);repaint();return;
             }
             focus=id;
             if(id>=networkId&&id<networkId+ui::networkCount){networkAction(static_cast<ui::Control>(ui::networkFirst+id-networkId));repaint();return;}
@@ -809,7 +864,7 @@ struct Window:Canvas {
                 break;
             case modeChooseId: case modeCheckedId:{
                 auto next=id==modeChooseId?SendMode::ChooseEachTime:SendMode::Checked;
-                if(mode!=next){if(!fixture)setSendMode(next);mode=next;}
+                if(mode!=next){if(!fixture)setSendMode(next);mode=next;animate(id);}
                 break;
             }
             case copyStopId: case copyStartId:{
@@ -819,7 +874,6 @@ struct Window:Canvas {
                 if(fixture)fixtureCommand=command;else putClipboard(hwnd,command);
                 copiedCommand=id;break;
             }
-            case clearSelectionId: if(!fixture)setSelectedPeers({});selection.clear();break;
             case progressId: if(!fixture)requestSendProgress();break;
             case openFolderId: if(!fixture)openReceiveFolder(hwnd);break;
             case driveId: switchPage(ui::Page::Shares);break;
@@ -856,7 +910,11 @@ struct Window:Canvas {
                 if (!folder.empty() && folder!=recvPath) { setReceiveDir(utf8(folder)); recvPath=folder; }
                 break;
             }
-            case autostartId: setAutostart(!startOn); startOn=autostartEnabled(); break;
+            case autostartId:{
+                bool old=startOn;setAutostart(!old);startOn=autostartEnabled();
+                if(startOn!=old)animate(id);
+                break;
+            }
             default: break;
             }
         } catch (Error& e) {
@@ -932,7 +990,7 @@ struct Window:Canvas {
             return 0;
         }
         case WM_SIZE: {
-            if(wp==SIZE_MINIMIZED){if(drive)SendMessageW(drive,TN_DRIVE_VISIBILITY,FALSE,0);stopStatusFeed();return 0;}
+            if(wp==SIZE_MINIMIZED){finishMotion();if(drive)SendMessageW(drive,TN_DRIVE_VISIBILITY,FALSE,0);stopStatusFeed();return 0;}
             startStatusFeed();
             if(drive&&page==ui::Page::Shares&&visibleStatus())SendMessageW(drive,TN_DRIVE_VISIBILITY,TRUE,0);
             hits.clear();
@@ -983,7 +1041,7 @@ struct Window:Canvas {
             return 0;
         }
         case WM_CTLCOLORSTATIC:
-            if((HWND)lp==clip){auto dc=(HDC)wp;auto color=dark?RGB(0,0,0):RGB(255,255,255);
+            if((HWND)lp==clip){auto dc=(HDC)wp;auto color=RGB(c.bg>>16,c.bg>>8,c.bg);
                 SetBkColor(dc,color);SetDCBrushColor(dc,color);return (LRESULT)GetStockObject(DC_BRUSH);}break;
         case WM_ERASEBKGND: return 1;
         case WM_SETTINGCHANGE: case WM_THEMECHANGED: theme();if(drive)SendMessageW(drive,msg,wp,lp);for(auto t:tabs)if(t)InvalidateRect(t,nullptr,TRUE);return 0;
@@ -998,6 +1056,7 @@ struct Window:Canvas {
             SetTimer(hwnd,46,200,nullptr);
             PostMessageW(hwnd,WM_TIMER,46,0); return 0;
         case WM_TIMER:
+            if(wp==motionTimer){frame();return 0;}
             if(wp==46) {
                 // A modal dialog runs a nested message loop. Close the active
                 // owned dialog first, so its normal cancel/cleanup path runs.
@@ -1039,7 +1098,7 @@ struct Window:Canvas {
             }
             return 0;
         case WM_SHOWWINDOW:
-            if(!wp){if(drive)SendMessageW(drive,TN_DRIVE_VISIBILITY,FALSE,0);stopStatusFeed();}
+            if(!wp){finishMotion();if(drive)SendMessageW(drive,TN_DRIVE_VISIBILITY,FALSE,0);stopStatusFeed();}
             else {startStatusFeed();if(drive&&page==ui::Page::Shares)SendMessageW(drive,TN_DRIVE_VISIBILITY,TRUE,0);}
             break;
         case WM_ACTIVATE:
@@ -1249,9 +1308,7 @@ void verifyWindowResize() {
         s.action(firstId);s.action(firstId+1);s.action(firstId+s.model.count());
         require(s.selection.size()==3&&containsPeerKey(s.selection,"42:offline"));
         require(s.model.onlineSelection(s.selection).size()==2);
-        s.action(firstId+1);require(s.selection.size()==2);s.action(firstId+1);
-        s.action(clearSelectionId);require(s.selection.empty());
-        s.action(firstId);s.action(firstId+s.model.count());require(s.selection.size()==2);
+        s.action(firstId+1);require(s.selection.size()==2);
         auto target=std::find_if(s.hits.begin(),s.hits.end(),[](const Area& a){return a.id==clipboardId;});
         require(target!=s.hits.end());auto rect=target->r;s.ensureVisible(rect.top,rect.bottom);
         auto redraw=GetDC(wnd);s.draw(redraw,r);ReleaseDC(wnd,redraw);
@@ -1264,7 +1321,7 @@ void verifyWindowResize() {
         s.focus=modeCheckedId;require(s.key(VK_SPACE));
         require(s.mode==SendMode::Checked&&s.selection==remembered);
         s.action(clipboardId);require(s.fixtureClipboardVerified==2);
-        s.action(clearSelectionId);require(s.selection.empty());
+        s.action(firstId);s.action(firstId+s.model.count());require(s.selection.empty());
         s.action(clipboardId);require(s.fixtureClipboardVerified==3);
         s.action(firstId);s.action(firstId+s.model.count());require(s.selection==remembered);
         s.focus=modeChooseId;require(s.key(VK_RETURN));
@@ -1317,9 +1374,9 @@ void verifyWindowResize() {
                 auto recovery=s.conflictText();auto stop=recovery.find(L"Stop-Service -Name Tailscale");
                 auto start=recovery.find(L"Start-Service -Name TailNovaCore");
                 require(s.conflictAdviceVisible()&&stop!=wstring::npos&&start!=wstring::npos&&stop<start);
-                require(s.connectionHeight()>ui::homeConnectionHeight&&s.total==s.bodyHeight());
+                require(s.connectionHeight()>ui::homeConnectionHeight(s.compact)&&s.total==s.bodyHeight());
                 auto layout=s.conflictLayout(s.conflictAvailableWidth());DWRITE_TEXT_METRICS metrics{};
-                check(layout->GetMetrics(&metrics));require(metrics.height+108<=s.connectionHeight());
+                check(layout->GetMetrics(&metrics));require(metrics.height+s.warningTop()<=s.connectionHeight());
                 RECT r{};GetClientRect(wnd,&r);auto dc=GetDC(wnd);s.draw(dc,r);ReleaseDC(wnd,dc);
                 require(std::none_of(s.hits.begin(),s.hits.end(),[](const Area& a){return a.id==clipboardId;}));
                 // Optional screenshots of the real isolated Home window, not
@@ -1345,9 +1402,9 @@ void verifyWindowResize() {
                 SendMessageW(wnd,conflictChangedMessage,FALSE,0);
                 require(!s.conflictAdviceVisible()&&s.coreStartAdviceVisible());
                 require(s.conflictText().find(L"Start-Service -Name TailNovaCore")!=wstring::npos&&s.conflictText().find(L"Stop-Service")==wstring::npos);
-                require(s.connectionHeight()>ui::homeConnectionHeight&&s.total==s.bodyHeight());
+                require(s.connectionHeight()>ui::homeConnectionHeight(s.compact)&&s.total==s.bodyHeight());
                 layout=s.conflictLayout(s.conflictAvailableWidth());check(layout->GetMetrics(&metrics));
-                require(metrics.height+108<=s.connectionHeight());
+                require(metrics.height+s.warningTop()<=s.connectionHeight());
                 snapshotAdvice(L"core-start");
                 s.fixtureCommand.clear();s.action(copyStopId);require(s.fixtureCommand.empty());
                 s.action(copyStartId);require(s.fixtureCommand==ui::startCoreCommand);
@@ -1355,7 +1412,7 @@ void verifyWindowResize() {
                 s.model.serviceReady=true;s.syncHomeLayout();
                 require(!s.coreStartAdviceVisible()&&s.conflictText().empty());
                 s.model=saved;s.syncHomeLayout();
-                require(s.conflictText().empty()&&s.connectionHeight()==ui::homeConnectionHeight&&s.total==s.bodyHeight());
+                require(s.conflictText().empty()&&s.connectionHeight()==ui::homeConnectionHeight(s.compact)&&s.total==s.bodyHeight());
             }
         }
         chinese=language;s.model=std::move(saved);s.syncHomeLayout();
@@ -1456,7 +1513,8 @@ void verifyWindowResize() {
                     MSG m{};while(PeekMessageW(&m,wnd,TN_DRIVE_REMEASURE,TN_DRIVE_REMEASURE,PM_REMOVE))DispatchMessageW(&m);
                     s.scrollTo(0);
                     if(variant>=4){
-                        require(IsWindowVisible(GetDlgItem(s.drive,TD_NAME))&&IsWindowVisible(GetDlgItem(s.drive,TD_WEBDAV_URL))&&IsWindowVisible(GetDlgItem(s.drive,TD_LIST)));
+                        require(IsWindowVisible(GetDlgItem(s.drive,TD_NAME)));
+                        for(int id:{TD_WEBDAV_URL,TD_LIST})require(bool(IsWindowVisible(GetDlgItem(s.drive,id)))==(variant!=5));
                         require(GetParent(GetDlgItem(s.drive,TD_NAME))==s.drive&&!s.guideOnly);
                         SendDlgItemMessageW(s.drive,TD_NAME,EM_SETSEL,0,0);
                     }

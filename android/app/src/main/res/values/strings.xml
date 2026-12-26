@@ -81,6 +81,8 @@
 	<string name="no_picker">No file picker available</string>
 
 	<!-- home -->
+	<string name="device_info">Device information</string>
+	<string name="device_name">Device name</string>
 	<string name="this_device">This device</string>
 	<string name="ipv4">IPv4 address</string>
 	<string name="ipv6">IPv6 address</string>
@@ -188,7 +190,6 @@
 	<string name="amoled_needs_dark">Available in the dark theme</string>
 
 	<!-- ── send ────────────────────────────────────────────────── -->
-	<string name="send_online">%1$d online</string>
 	<string name="no_peers_body">Bring another device onto this tailnet, or check that it is awake. Only devices that are online can receive a file.</string>
 
 	<string name="t_accept_routes_sub">Reach subnets advertised by other devices</string>
@@ -270,7 +271,6 @@
 	<string name="bypass_invalid">Check destination, interface, subnet, protocol and port format</string>
 	<string name="bypass_failed">Rule not saved</string>
 	<string name="bypass_enabled">Enable this rule</string>
-	<string name="bypass_disabled">Disabled</string>
 	<string name="bypass_paused">Paused</string>
 	<string name="bypass_pause_hint">Paused. Individual switch settings are preserved.</string>
 	<string name="bypass_delete_rule">Delete rule</string>

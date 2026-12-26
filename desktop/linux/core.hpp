@@ -34,7 +34,8 @@ public:
     void refresh(bool quiet=false,bool all=false);
     void refreshAll();
     bool canGlobalRefresh()const {
-        return !refreshing&&!networkPending&&!accountPending&&!coreUpdatePending&&!networkDialog&&!quitting;
+        return (!refreshing||quietRefreshing)&&!refreshAllQueued&&!networkPending&&
+            !accountPending&&!coreUpdatePending&&!networkDialog&&!quitting;
     }
     void syncRefreshUi();
     void applySettingsUi();
@@ -46,7 +47,6 @@ public:
 
     void setSendMode(SendMode mode);
     void setPeerChecked(const string& key,bool checked);
-    void clearPeerSelection();
     void requestSend(PathList paths = {}, const string& activationToken = {});
     void queuePayload(Payload payload, const string& destination);
     void queuePayload(Payload payload, const PeerKeys& destinations);
@@ -67,7 +67,7 @@ public:
     ProgressWindow progress;
     Settings settings;
     ui::Devices model;
-    bool refreshing = false;
+    bool refreshing=false,quietRefreshing=false,refreshAllQueued=false;
     bool networkPage=false, networkPending=false, networkDialog=false;
     GtkWidget *networkRows[ui::networkCount]{},*networkActions[ui::networkCount]{};
     GtkWidget* exitButton=nullptr;
@@ -87,10 +87,11 @@ public:
     GtkWidget *refreshButton=nullptr,*refreshLabel=nullptr;
     GtkWidget *sidebar=nullptr,*sidebarScroll=nullptr,*brandLabel=nullptr,*navVersion=nullptr,*pageTitle=nullptr;
     GtkWidget *navButtons[ui::pageCount]{},*navLabels[ui::pageCount]{};
+    GtkWidget *homeIdentity=nullptr,*homeIcon=nullptr;
     GtkWidget *homeActions=nullptr,*homeSend=nullptr,*homeProgress=nullptr;
     GtkWidget *homeMode=nullptr,*chooseMode=nullptr,*checkedMode=nullptr;
     GtkWidget *commandActions=nullptr,*copyStop=nullptr,*copyStart=nullptr;
-    GtkWidget *homeAccount=nullptr,*homeInfo=nullptr,*homeDevices=nullptr,*homeFolder=nullptr,*homeClear=nullptr;
+    GtkWidget *homeAccount=nullptr,*homeDevices=nullptr,*homeFolder=nullptr;
     vector<std::pair<string,string>> homePeerRows;
     vector<GtkWidget*> pageBodies, heroDots, heroSubtitles, heroCounts, heroWarnings, rowIcons;
     bool serviceConflict=false,coreUpdatePending=false;

@@ -239,7 +239,11 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
     }
     void closeForm(){
         entry=nullptr;
-        if(formRow&&localList)gtk_list_box_remove(GTK_LIST_BOX(localList),formRow);
+        if(formRow&&localList){
+            gtk_list_box_remove(GTK_LIST_BOX(localList),formRow);
+            for(auto row=gtk_widget_get_first_child(localList);row;row=gtk_widget_get_next_sibling(row))
+                gtk_widget_set_visible(row,TRUE);
+        }
         formRow=nullptr;
     }
     GtkBox* inlineForm(){
@@ -279,9 +283,14 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
     }
     void editForm(bool add,const vector<string>& fields){
         auto* form=inlineForm();
-        label(form,add?tr("添加共享","Add shared folder"):tr("重命名共享","Rename shared folder"),"heading");
-        label(form,tr("文件夹","Folder"),"dim-label");
-        auto* path=label(form,fields[0].c_str(),"tn-address-slot");
+        if(!add){
+            for(auto row=gtk_widget_get_first_child(localList);row;row=gtk_widget_get_next_sibling(row))
+                gtk_widget_set_visible(row,row==formRow);
+        }
+        label(form,add?tr("添加共享","Add shared folder"):tr("重命名共享","Rename shared folder"),add?"heading":"title-3");
+        if(add)label(form,tr("文件夹","Folder"),"dim-label");
+        auto* path=label(form,fields[0].c_str(),add?"tn-address-slot":"dim-label");
+        if(!add)gtk_widget_set_margin_bottom(path,10);
         gtk_label_set_selectable(GTK_LABEL(path),TRUE);gtk_label_set_max_width_chars(GTK_LABEL(path),1);
         label(form,tr("共享名称","Share name"),"heading");
         entry=gtk_entry_new();gtk_entry_set_max_length(GTK_ENTRY(entry),128);

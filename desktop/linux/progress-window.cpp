@@ -140,24 +140,24 @@ struct ProgressWindow::View {
         // Independent notification; do not present or resize the settings window.
         // Wayland compositors decide placement/stacking for standalone toplevels.
         gtk_window_set_decorated(win,FALSE);gtk_window_set_resizable(win,FALSE);
-        gtk_window_set_hide_on_close(win,TRUE);gtk_window_set_default_size(win,420,-1);
+        gtk_window_set_hide_on_close(win,TRUE);gtk_window_set_default_size(win,360,-1);
         gtk_widget_add_css_class(GTK_WIDGET(win),"tn-window");
-        auto box=gtk_box_new(GTK_ORIENTATION_VERTICAL,6);
-        for(auto margin:{gtk_widget_set_margin_start,gtk_widget_set_margin_end,gtk_widget_set_margin_top,gtk_widget_set_margin_bottom})margin(box,12);
-        gtk_widget_set_size_request(box,396,-1);gtk_window_set_child(win,box);
+        gtk_widget_add_css_class(GTK_WIDGET(win),"tn-progress");
+        auto box=gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
+        gtk_widget_set_margin_start(box,14);gtk_widget_set_margin_end(box,14);
+        gtk_widget_set_margin_top(box,5);gtk_widget_set_margin_bottom(box,12);
+        gtk_window_set_child(win,box);
         auto header=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);gtk_box_append(GTK_BOX(box),header);
-        label(header,tr("发送进度","Send progress"),"tn-home-title");
-        summary=label(header,"","dim-label",false);
-        auto close=gtk_button_new_with_label(tr("隐藏","Hide"));gtk_widget_add_css_class(close,"flat");
+        summary=label(header,"","tn-meta");
+        auto close=gtk_button_new_from_icon_name("window-minimize-symbolic");
+        gtk_widget_set_tooltip_text(close,tr("隐藏","Hide"));
         gtk_box_append(GTK_BOX(header),close);
         g_signal_connect_swapped(close,"clicked",G_CALLBACK(+[](View* self){self->dismiss();}),this);
         g_signal_connect(win,"close-request",G_CALLBACK(+[](GtkWindow*,gpointer data)->gboolean{
             static_cast<View*>(data)->dismiss();return TRUE;
         }),this);
-        empty=gtk_box_new(GTK_ORIENTATION_VERTICAL,6);gtk_widget_add_css_class(empty,"tn-home-card");
-        label(empty,tr("暂无发送任务","No transfers yet"),"heading");
-        label(empty,tr("发送文件或剪贴板后将在这里显示进度。","File and clipboard transfers appear here."),"dim-label");
-        gtk_box_append(GTK_BOX(box),empty);
+        empty=label(box,tr("暂无发送任务","No transfers yet"));
+        gtk_widget_set_size_request(empty,-1,36);
         list=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);gtk_box_append(GTK_BOX(box),list);
 #if defined(TN_PROGRESS_X11) && defined(GDK_WINDOWING_X11)
         nativeNotification();
@@ -165,11 +165,10 @@ struct ProgressWindow::View {
     }
     Row createRow(uint64_t id){
         Row row;
-        row.card=gtk_box_new(GTK_ORIENTATION_VERTICAL,0);gtk_widget_add_css_class(row.card,"tn-progress-card");
-        auto inner=gtk_box_new(GTK_ORIENTATION_VERTICAL,3);
-        for(auto margin:{gtk_widget_set_margin_start,gtk_widget_set_margin_end,gtk_widget_set_margin_top,gtk_widget_set_margin_bottom})margin(inner,8);
-        gtk_box_append(GTK_BOX(row.card),inner);gtk_box_append(GTK_BOX(list),row.card);
-        auto top=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);gtk_box_append(GTK_BOX(inner),top);
+        row.card=gtk_box_new(GTK_ORIENTATION_VERTICAL,4);
+        gtk_box_append(GTK_BOX(list),row.card);
+        auto top=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);gtk_box_append(GTK_BOX(row.card),top);
+        gtk_widget_set_size_request(top,-1,24);
         row.name=label(top,"","heading");
         row.cancel=gtk_button_new_with_label(tr("取消","Cancel"));gtk_widget_add_css_class(row.cancel,"flat");
         gtk_box_append(GTK_BOX(top),row.cancel);
@@ -177,21 +176,28 @@ struct ProgressWindow::View {
         g_signal_connect_data(row.cancel,"clicked",G_CALLBACK(+[](GtkButton*,gpointer data){
             auto action=static_cast<Action*>(data);action->view->book.cancel(action->id);
         }),new Action{this,id},+[](gpointer data,GClosure*){delete static_cast<Action*>(data);},G_CONNECT_DEFAULT);
-        row.status=label(inner,"","dim-label");
-        row.bar=gtk_progress_bar_new();gtk_box_append(GTK_BOX(inner),row.bar);
-        auto bottom=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);gtk_box_append(GTK_BOX(inner),bottom);
-        row.detail=label(bottom,"","dim-label");
-        row.speed=label(bottom,"","heading",false);
+        row.status=label(row.card,"","tn-meta");
+        row.bar=gtk_progress_bar_new();gtk_box_append(GTK_BOX(row.card),row.bar);
+        auto bottom=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);gtk_box_append(GTK_BOX(row.card),bottom);
+        row.detail=label(bottom,"","tn-meta");
+        row.speed=label(bottom,"","tn-meta",false);
+        gtk_label_set_ellipsize(GTK_LABEL(row.speed),PANGO_ELLIPSIZE_NONE);
         return row;
     }
-    void updateRow(Row& ui,const SendInfo& data){
+    static void status(GtkWidget* w,const string& text,SendPhase phase){
+        if(set(w,text))gtk_widget_set_tooltip_text(w,text.c_str());
+        for(auto [value,style]:{std::pair{SendPhase::Failed,"error"},std::pair{SendPhase::Complete,"success"}}){
+            if(phase==value)gtk_widget_add_css_class(w,style);
+            else gtk_widget_remove_css_class(w,style);
+        }
+    }
+    void updateRow(Row& ui,const SendInfo& data,bool single){
         auto name=data.file.empty()?data.label:data.file;
         if(set(ui.name,name))gtk_widget_set_tooltip_text(ui.name,name.c_str());
-        auto phase=sendPhaseLabel(data),status=data.target.empty()?phase:data.target+" · "+phase;
-        set(ui.status,status);
+        gtk_widget_set_visible(ui.status,!single);
+        if(!single)status(ui.status,sendStatus(data),data.phase);
         if(ui.phase!=data.phase){
-            if(data.phase==SendPhase::Failed)gtk_widget_add_css_class(ui.status,"error");
-            else gtk_widget_remove_css_class(ui.status,"error");
+            auto phase=sendPhaseLabel(data);
             if(data.phase==SendPhase::Complete)gtk_widget_add_css_class(ui.bar,"tn-progress-success");
             else gtk_widget_remove_css_class(ui.bar,"tn-progress-success");
             gtk_accessible_update_property(GTK_ACCESSIBLE(ui.bar),GTK_ACCESSIBLE_PROPERTY_LABEL,phase.c_str(),-1);
@@ -220,12 +226,7 @@ struct ProgressWindow::View {
             }
         }
         auto listing=book.listing(limit,manual);
-        string title;
-        if(listing.active||listing.queued){
-            title=std::to_string(listing.active)+tr(" 发送中"," sending")+" · "+std::to_string(listing.queued)+tr(" 等待"," queued");
-            if(listing.hidden)title+=" · +"+std::to_string(listing.hidden);
-        }else title=listing.rows.empty()?tr("暂无任务","No sends"):tr("最近发送","Recent sends");
-        set(summary,title);
+        status(summary,listing.caption(),listing.single()?listing.rows.front().phase:SendPhase::Queued);
         gtk_widget_set_visible(empty,listing.rows.empty());
         for(auto it=rows.begin();it!=rows.end();){
             auto found=std::find_if(listing.rows.begin(),listing.rows.end(),[&](const SendInfo& row){return row.id==it->first;});
@@ -235,7 +236,7 @@ struct ProgressWindow::View {
         for(const auto& data:listing.rows){
             auto it=rows.find(data.id);
             if(it==rows.end())it=rows.emplace(data.id,createRow(data.id)).first;
-            auto& row=it->second;updateRow(row,data);
+            auto& row=it->second;updateRow(row,data,listing.single());
             if(gtk_widget_get_prev_sibling(row.card)!=previous)
                 gtk_box_reorder_child_after(GTK_BOX(list),row.card,previous);
             previous=row.card;
@@ -265,5 +266,9 @@ struct ProgressWindow::View {
 };
 ProgressWindow::ProgressWindow(GtkApplication* app):view(std::make_unique<View>(book,app)){}
 ProgressWindow::~ProgressWindow()=default;
-void ProgressWindow::show(){view->update(true,true);}
+void ProgressWindow::toggle(){
+    view->dispatch->show=false;
+    if(view->win&&gtk_widget_get_visible(GTK_WIDGET(view->win)))view->dismiss();
+    else view->update(true,true);
+}
 } // namespace tn

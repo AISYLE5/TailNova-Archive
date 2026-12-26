@@ -42,8 +42,8 @@ final class BypassScreen {
 			toggle.setChecked(current.enabled);
 			toggle.setEnabled(valid && !loading && !saving);
 			toggle.setAlpha(valid ? 1f : 0.55f);
-			int label = !valid ? R.string.bypass_rule_invalid : !current.enabled ? R.string.bypass_disabled
-					: paused ? R.string.bypass_paused : 0;
+			int label = !valid ? R.string.bypass_rule_invalid
+					: current.enabled && paused ? R.string.bypass_paused : 0;
 			String text = label == 0 ? "" : getString(label);
 			if (!android.text.TextUtils.equals(state.getText(), text)) state.setText(text);
 			state.setTextColor(valid ? Theme.text2 : Theme.error);

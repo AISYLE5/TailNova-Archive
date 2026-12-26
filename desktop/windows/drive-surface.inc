@@ -48,16 +48,17 @@ struct DriveSurface {
         bool selected=d.itemState&ODS_SELECTED,disabled=!IsWindowEnabled(d.hwndItem),stack=stackActions(w);
         float mid=stack?28:h/2;
         g.dc->Clear(D2D1::ColorF(c.panel));
-        g.box({1,2,w-1,h-2},12,selected?c.tint:c.panel,c.line);
-        g.box({11,mid-16,43,mid+16},10,c.bg);
-        g.folder(18,mid-9,c.muted);
+        if(selected)g.box({1,2,w-1,h-2},10,c.tint);
+        if(d.itemID)g.line(54,0,w-12,0,c.line);
+        g.box({11,mid-16,43,mid+16},10,selected?c.panel:c.tint);
+        g.folder(18,mid-9,c.accent);
         float tail=stack?w-12:renameBox(w,h).left-8;
         text(name,{54,4,tail,mid+2},c.ink,Strong);
         // Wrap long paths in the two-line lane where possible; the list
         // retains the full path in its readable accessible item string.
         text(path,{54,mid-1,tail,stack?h-36:h-3},c.muted,Caption,true);
         auto rename=renameBox(w,h),stop=stopBox(w,h);
-        g.box(rename,8,c.bg,c.line);g.box(stop,8,c.bg,c.line);
+        g.box(rename,9,c.bg);g.box(stop,9,c.bg);
         text(ui::share::rename.get(),rename,disabled?c.muted:c.ink,Caption,false,DWRITE_TEXT_ALIGNMENT_CENTER);
         text(ui::share::stop.get(),stop,disabled?c.muted:c.bad,Caption,false,DWRITE_TEXT_ALIGNMENT_CENTER);
         if(desktopFocusCue(d.hwndItem,d.itemState))g.dc->DrawRoundedRectangle(
@@ -83,8 +84,8 @@ struct DriveSurface {
                 g.dc->FillEllipse(D2D1::Ellipse({x+i*5.0f+2,y+j*5.0f+1},1.65f,1.65f),g.paint(fg));}
             text(label,{35,0,w,h},fg,Brand);
         }else if(id==TD_RAIL_CAP||id==TD_KICKER)text(label,{2,0,w,h},mut,Micro);
-        else if(id==TD_TITLE)text(label,{0,0,w,h},fg,Head);
-        else if(id==TD_FORM_TITLE||id==TD_LABEL)text(label,{0,0,w,h},fg,Strong);
+        else if(id==TD_TITLE||id==TD_FORM_TITLE)text(label,{0,0,w,h},fg,Head);
+        else if(id==TD_LABEL)text(label,{0,0,w,h},fg,Strong);
         else if(id==TD_EMPTY){
             g.box({1,1,w-1,h-1},12,c.bg,c.line);text(label,{13,4,w-13,h/2+1},fg,Strong,true);
             if(label==ui::share::noFolders.get())text(ui::share::emptyHint.get(),{13,h/2-1,w-13,h-4},mut,Caption,true);

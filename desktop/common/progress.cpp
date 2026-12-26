@@ -64,10 +64,10 @@ NativeString sendItemLabel(const Payload& p){
 NativeString sendPhaseLabel(const SendInfo& s){
     switch(s.phase){
     case SendPhase::Queued:return tr(TN_TEXT("等待发送"),TN_TEXT("Queued"));
-    case SendPhase::Preparing:return tr(TN_TEXT("正在准备…"),TN_TEXT("Preparing…"));
-    case SendPhase::Sending:return tr(TN_TEXT("正在发送…"),TN_TEXT("Sending…"));
-    case SendPhase::Confirming:return tr(TN_TEXT("确认中…"),TN_TEXT("Confirming…"));
-    case SendPhase::Cancelling:return tr(TN_TEXT("正在取消…"),TN_TEXT("Cancelling…"));
+    case SendPhase::Preparing:return tr(TN_TEXT("正在准备"),TN_TEXT("Preparing"));
+    case SendPhase::Sending:return tr(TN_TEXT("正在发送"),TN_TEXT("Sending"));
+    case SendPhase::Confirming:return tr(TN_TEXT("确认中"),TN_TEXT("Confirming"));
+    case SendPhase::Cancelling:return tr(TN_TEXT("正在取消"),TN_TEXT("Cancelling"));
     case SendPhase::Cancelled:return tr(TN_TEXT("已取消"),TN_TEXT("Cancelled"));
     case SendPhase::Complete:
         if(s.clipboard==ClipReceipt::Accepted)return tr(TN_TEXT("对方已接收"),TN_TEXT("Accepted by recipient"));
@@ -77,30 +77,52 @@ NativeString sendPhaseLabel(const SendInfo& s){
     }
     return {};
 }
+NativeString sendStatus(const SendInfo& s){
+    auto text=sendPhaseLabel(s);
+    if(!s.target.empty())text+=TN_TEXT(" · ")+s.target;
+    return text;
+}
+NativeString ProgressListing::caption()const{
+    if(single())return sendStatus(rows.front());
+    if(rows.empty())return tr(TN_TEXT("发送进度"),TN_TEXT("Send progress"));
+    if(!active&&!queued)return tr(TN_TEXT("最近发送"),TN_TEXT("Recent sends"));
+    NativeString text;
+    if(active)text=number(active)+tr(TN_TEXT(" 发送中"),TN_TEXT(" sending"));
+    if(queued){
+        if(active)text+=TN_TEXT(" · ");
+        text+=number(queued)+tr(TN_TEXT(" 等待"),TN_TEXT(" queued"));
+    }
+    if(hidden)text+=TN_TEXT(" · +")+number(hidden);
+    return text;
+}
 NativeString sendDetail(const SendInfo& s){
     if(s.phase==SendPhase::Cancelled)return s.error.empty()?tr(TN_TEXT("未开始传输"),TN_TEXT("Not started")):s.error;
     if(s.phase==SendPhase::Failed&&!s.error.empty())return s.error;
     NativeString detail;
     if(s.items>1){
-        detail=number(s.phase==SendPhase::Complete?s.items:s.current)+TN_TEXT(" / ")+number(s.items)+tr(TN_TEXT(" 项"),TN_TEXT(" items"));
-        if(s.confirmed&&s.phase!=SendPhase::Complete)detail+=TN_TEXT(" · ")+number(s.confirmed)+tr(TN_TEXT(" 项已确认"),TN_TEXT(" confirmed"));
+        detail=number(s.phase==SendPhase::Complete?s.items:s.current)+TN_TEXT("/")+number(s.items);
     }
     if(s.measured){
         if(!detail.empty())detail+=TN_TEXT(" · ");
-        detail+=bytesLabel(s.sent);
+        auto sent=bytesLabel(s.sent);
         if(s.total){
-            detail+=TN_TEXT(" / ")+bytesLabel(*s.total);
+            auto total=bytesLabel(*s.total);
+            auto unit=sent.find(TN_TEXT(" "));
+            if(unit!=NativeString::npos&&total.ends_with(sent.substr(unit)))sent.resize(unit);
+            detail+=sent+TN_TEXT(" / ")+total;
             if(*s.total)detail+=TN_TEXT(" · ")+number(uint64_t(std::min(100.,100.*double(s.sent)/double(*s.total))))+TN_TEXT("%");
-        }else detail+=tr(TN_TEXT(" 已发送 · 总量未知"),TN_TEXT(" sent (size unknown)"));
+        }else detail+=sent+tr(TN_TEXT(" 已发送 · 总量未知"),TN_TEXT(" sent (size unknown)"));
     }else if(s.phase==SendPhase::Sending){
         if(!detail.empty())detail+=TN_TEXT(" · ");
         detail+=tr(TN_TEXT("等待字节进度"),TN_TEXT("Waiting for byte progress"));
     }
+    if(s.confirmed&&s.phase!=SendPhase::Complete&&s.items>1)
+        detail+=TN_TEXT(" · ")+number(s.confirmed)+tr(TN_TEXT(" 项已确认"),TN_TEXT(" confirmed"));
     return detail;
 }
 NativeString sendSpeed(const SendInfo& s){
     if(s.phase!=SendPhase::Sending)return {};
-    return s.speed?bytesLabel(*s.speed)+TN_TEXT("/s"):TN_TEXT("—");
+    return s.speed?bytesLabel(*s.speed)+TN_TEXT("/s"):NativeString{};
 }
 SendProgress::SendProgress(uint64_t id,NativeString label,size_t items,std::function<void(bool)> wake)
     :wake(std::move(wake)){

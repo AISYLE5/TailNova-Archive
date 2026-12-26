@@ -44,7 +44,7 @@ Var Failure
 !define MUI_CUSTOMFUNCTION_UNGUIINIT un.InitPlainHeader
 Page custom SetupPage SetupLeave
 !define MUI_PAGE_HEADER_TEXT "$(ProgressTitle)"
-!define MUI_PAGE_HEADER_SUBTEXT "$(ProgressFiles)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(BuildInfo)"
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ProgressPageShow
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE ProgressPageLeave
 !define MUI_INSTFILESPAGE_PROGRESSBAR smooth
@@ -252,7 +252,43 @@ FunctionEnd
 Function ProgressPageLeave
   !insertmacro TNShowFailure
 FunctionEnd
+; Shorten the installer page and shift the native footer by the same
+; font-relative distance. Leave the uninstaller's confirmation page alone.
+!macro MoveFooter control
+  System::Call 'user32::GetWindowRect(p ${control},p r0)'
+  System::Call 'user32::MapWindowPoints(p 0,p $HWNDPARENT,p r0,i 2)'
+  System::Call '*$0(i.r1,i.r2,i,i)'
+  IntOp $2 $2 - $5
+  System::Call 'user32::SetWindowPos(p ${control},p 0,i r1,i r2,i 0,i 0,i 0x15)'
+!macroend
+
 Function InitPlainHeader
+  System::Store S
+  System::Call '*(i 0,i 0,i 0,i 40)p.r0'
+  System::Call 'user32::MapDialogRect(p $HWNDPARENT,p r0)'
+  System::Call '*$0(i,i,i,i.r5)'
+  GetDlgItem $4 $HWNDPARENT 1018
+  System::Call 'user32::GetClientRect(p r4,p r0)'
+  System::Call '*$0(i,i,i.r1,i.r2)'
+  IntOp $2 $2 - $5
+  System::Call 'user32::SetWindowPos(p r4,p 0,i 0,i 0,i r1,i r2,i 0x16)'
+  !insertmacro MoveFooter $mui.Button.Back
+  !insertmacro MoveFooter $mui.Button.Next
+  !insertmacro MoveFooter $mui.Button.Cancel
+  !insertmacro MoveFooter $mui.Line.Standard
+  !insertmacro MoveFooter $mui.Line.FullWindow
+  !insertmacro MoveFooter $mui.Branding.Text
+  !insertmacro MoveFooter $mui.Branding.Background
+  System::Call 'user32::GetWindowRect(p $HWNDPARENT,p r0)'
+  System::Call '*$0(i.r1,i.r2,i.r3,i.r4)'
+  System::Free $0
+  IntOp $3 $3 - $1
+  IntOp $4 $4 - $2
+  IntOp $4 $4 - $5
+  IntOp $5 $5 / 2
+  IntOp $2 $2 + $5
+  System::Call 'user32::SetWindowPos(p $HWNDPARENT,p 0,i r1,i r2,i r3,i r4,i 0x14)'
+  System::Store L
   ShowWindow $mui.Header.Image ${SW_HIDE}
   System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT,i 33,*i 2,i 4)'
   !insertmacro TNWizardFinish
@@ -275,7 +311,7 @@ FunctionEnd
 !macroend
 
 !macro SectionLabel y caption
-  ${NSD_CreateLabel} 0u ${y} 100% 14u "${caption}"
+  ${NSD_CreateLabel} 0u ${y} 100% 12u "${caption}"
   Pop $0
   SendMessage $0 ${WM_SETFONT} $mui.Header.Text.Font 1
 !macroend
@@ -287,8 +323,8 @@ Function SetupPage
     StrCpy $Failure "$(ErrArch)"
     !insertmacro MUI_HEADER_TEXT "$(InstallFailureTitle)" "$(BuildInfo)"
     !insertmacro PlainPage
-    !insertmacro SectionLabel 25u "$(FailureSubtitle)"
-    ${NSD_CreateLabel} 0u 47u 100% 85u "$Failure"
+    !insertmacro SectionLabel 14u "$(FailureSubtitle)"
+    ${NSD_CreateLabel} 0u 32u 100% 60u "$Failure"
     Pop $0
     ShowWindow $mui.Button.Back ${SW_HIDE}
     ShowWindow $mui.Button.Next ${SW_HIDE}
@@ -298,16 +334,16 @@ Function SetupPage
   ${EndIf}
   !insertmacro MUI_HEADER_TEXT "$(SetupTitle)" "$(BuildInfo)"
   !insertmacro PlainPage
-  ${NSD_CreateLabel} 0u 5u 100% 23u "$(SetupIntro)"
+  ${NSD_CreateLabel} 0u 2u 100% 18u "$(SetupIntro)"
   Pop $0
-  !insertmacro SectionLabel 31u "$(LocationLabel)"
-  ${NSD_CreateLabel} 0u 47u 100% 22u "$INSTDIR"
+  !insertmacro SectionLabel 22u "$(LocationLabel)"
+  ${NSD_CreateLabel} 0u 35u 100% 14u "$INSTDIR"
   Pop $0
-  !insertmacro SectionLabel 75u "$(LinkTitle)"
-  ${NSD_CreateCheckbox} 0u 91u 100% 17u "$(PinLabel)"
+  !insertmacro SectionLabel 52u "$(LinkTitle)"
+  ${NSD_CreateCheckbox} 0u 65u 100% 15u "$(PinLabel)"
   Pop $PinBox
   ${NSD_SetState} $PinBox $PinChoice
-  ${NSD_CreateCheckbox} 0u 112u 100% 17u "$(DesktopLabel)"
+  ${NSD_CreateCheckbox} 0u 81u 100% 15u "$(DesktopLabel)"
   Pop $DesktopBox
   ${NSD_SetState} $DesktopBox $DesktopChoice
   SendMessage $mui.Button.Next ${WM_SETTEXT} 0 "STR:$(InstallLabel)"
@@ -325,8 +361,8 @@ FunctionEnd
 Function FinishPage
   !insertmacro MUI_HEADER_TEXT "$(ReadyTitle)" "$(BuildInfo)"
   !insertmacro PlainPage
-  !insertmacro SectionLabel 47u "$(ReadyHeading)"
-  ${NSD_CreateLabel} 0u 66u 100% 34u "$(ReadyBody)"
+  !insertmacro SectionLabel 29u "$(ReadyHeading)"
+  ${NSD_CreateLabel} 0u 45u 100% 34u "$(ReadyBody)"
   Pop $0
   StrCpy $FinishShown 1
   ShowWindow $mui.Button.Back ${SW_HIDE}
@@ -385,40 +421,27 @@ Function FinishAbort
 FunctionEnd
 
 Function ProgressPageShow
-  ; NSIS refreshes this filename during extraction even when details are hidden.
-  ; The header subtitle reports the current step instead of a temporary path.
-  ShowWindow $mui.InstFilesPage.Text ${SW_HIDE}
-  ; Center the real NSIS progress bar vertically in the content area. Keep
-  ; its native width/height and progress updates; no duplicate fake meter.
+  ; Unlike nsDialogs, the native progress page keeps its template height.
   System::Store S
+  GetDlgItem $4 $HWNDPARENT 1018
   System::Call '*(i,i,i,i)p.r0'
-  System::Call 'user32::GetClientRect(p $mui.InstFilesPage,p r0)i.r1'
-  System::Call '*$0(i,i,i,i.r2)'
-  System::Call 'user32::GetWindowRect(p $mui.InstFilesPage.ProgressBar,p r0)i.r1'
-  System::Call '*$0(i.r3,i.r4,i,i.r5)'
-  IntOp $5 $5 - $4
-  System::Call 'user32::MapWindowPoints(p 0,p $mui.InstFilesPage,p r0,i 1)'
-  System::Call '*$0(i.r3,i.r4,i,i)'
+  System::Call 'user32::GetClientRect(p r4,p r0)'
+  System::Call '*$0(i,i,i.r1,i.r2)'
   System::Free $0
-  IntOp $2 $2 - $5
-  IntOp $2 $2 / 2
-  ${If} $2 > 0
-    ; SWP_NOSIZE | NOZORDER | NOACTIVATE
-    System::Call 'user32::SetWindowPos(p $mui.InstFilesPage.ProgressBar,p 0,i r3,i r2,i 0,i 0,i 0x15)'
-  ${EndIf}
+  System::Call 'user32::SetWindowPos(p $mui.InstFilesPage,p 0,i 0,i 0,i r1,i r2,i 0x16)'
   System::Store L
-  ; Back/Next are unavailable during this transactional step.
   ShowWindow $mui.Button.Back ${SW_HIDE}
   ShowWindow $mui.Button.Next ${SW_HIDE}
 FunctionEnd
 
-!macro Progress message
-  IfSilent +2
-  SendMessage $mui.Header.SubText ${WM_SETTEXT} 0 "STR:${message}"
+; Keep the active operation visible while its helper scripts are unpacked.
+!macro Progress operation
+  SetDetailsPrint textonly
+  DetailPrint "$(${operation})"
+  SetDetailsPrint listonly
 !macroend
 
 Section "TailNova"
-  !insertmacro Progress "$(ProgressFiles)"
   SetRegView 64
   SetShellVarContext all
   StrCpy $INSTDIR "$PROGRAMFILES64\TailNova"
@@ -442,16 +465,18 @@ Section "TailNova"
     StrCpy $Failure "$(ErrPayload)"
     !insertmacro TNFailurePanel
   ${EndIf}
-  !insertmacro Progress "$(ProgressSettings)"
+  !insertmacro Progress ProgressSettings
   !insertmacro CORE Install
+  !insertmacro Progress ProgressRegistry
   WriteRegStr HKLM "${UninstallKey}" "DisplayName" "TailNova"
   WriteRegStr HKLM "${UninstallKey}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKLM "${UninstallKey}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKLM "${UninstallKey}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKLM "${UninstallKey}" "DisplayIcon" "$INSTDIR\TailNova.exe,0"
+  !insertmacro Progress ProgressCli
   !insertmacro CORE AddCli
   SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=2500
-  !insertmacro Progress "$(ProgressFinish)"
+  !insertmacro Progress ProgressFinish
   ${If} $PinChoice == 1
     !insertmacro TNSHORTCUT Add "$SMPROGRAMS"
     ${If} $0 == 0

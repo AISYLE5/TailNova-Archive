@@ -3,105 +3,188 @@ package com.aisyle.tailnova;
 
 import android.app.Activity;
 import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
-/** One card for preparation, actual transfer, confirmation and cancellation. */
+/** Keep the transfer context and progress track in place through confirmation. */
 final class TransferDialog {
 	private final Activity a;
 	private final Sheet sheet;
-	private final TextView title, sub, detail, bytes, action, minimize;
+	private final LinearLayout column, progress, result;
+	private final TextView title, sent, sub, detail, bytes, cancel, summary, done;
 	private final ProgressBar bar;
+	private final Runnable close;
 	private boolean finished;
 
 	TransferDialog(Activity a, SendService.Job job, Runnable background) {
 		this.a = a;
 		sheet = Sheet.card(a);
-		LinearLayout column = new LinearLayout(a);
-		column.setOrientation(LinearLayout.VERTICAL);
-		title = line(17, Theme.text);
-		title.setTypeface(null, android.graphics.Typeface.BOLD);
-		title.setText(R.string.send_progress_title);
-		column.addView(title);
+		close = sheet::dismiss;
+		column = stack();
+		FrameLayout heading = new FrameLayout(a);
+		title = heading(R.string.send_progress_title, R.drawable.ic_send);
+		sent = heading(R.string.send_done, R.drawable.ic_check);
+		sent.setVisibility(View.INVISIBLE);
+		heading.addView(title);
+		heading.addView(sent);
+		column.addView(heading);
 		sub = line(14, Theme.text2);
-		sub.setText(job.state.label);
+		sub.setSingleLine(true);
+		sub.setEllipsize(TextUtils.TruncateAt.MIDDLE);
 		column.addView(sub);
+
 		bar = new ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal);
 		bar.setMax(100);
 		bar.setIndeterminateTintList(ColorStateList.valueOf(Theme.accent));
 		bar.setProgressTintList(ColorStateList.valueOf(Theme.accent));
-		bar.setIndeterminate(true);
-		LinearLayout.LayoutParams progress = new LinearLayout.LayoutParams(-1, Sheet.dp(a, 12));
-		progress.topMargin = Sheet.dp(a, 14);
-		column.addView(bar, progress);
+		LinearLayout.LayoutParams track = new LinearLayout.LayoutParams(-1, dp(12));
+		track.topMargin = dp(14);
+		column.addView(bar, track);
+
+		// INVISIBLE keeps the measured height, including wrapped localized labels.
+		FrameLayout footer = new FrameLayout(a);
+		progress = stack();
 		bytes = line(12, Theme.text2);
-		bytes.setVisibility(View.GONE);
-		column.addView(bytes);
 		detail = line(12, Theme.hint);
-		detail.setVisibility(View.GONE);
-		column.addView(detail);
-		action = Ui.tonal(a, a.getString(R.string.send_cancel));
-		action.setMinimumHeight(Sheet.dp(a, 48));
-		LinearLayout.LayoutParams button = new LinearLayout.LayoutParams(-1, -2);
-		button.topMargin = Sheet.dp(a, 18);
-		column.addView(action, button);
-		action.setOnClickListener(v -> {
-			if (finished) sheet.dismiss();
-			else job.requestCancel();
+		progress.addView(bytes);
+		progress.addView(detail);
+		LinearLayout buttons = new LinearLayout(a);
+		cancel = button(R.string.send_cancel);
+		cancel.setOnClickListener(v -> {
+			if (!finished) job.requestCancel();
 		});
-		minimize = Ui.tonal(a, a.getString(R.string.send_background));
-		minimize.setMinimumHeight(Sheet.dp(a, 48));
-		LinearLayout.LayoutParams secondary = new LinearLayout.LayoutParams(-1, -2);
-		secondary.topMargin = Sheet.dp(a, 8);
-		column.addView(minimize, secondary);
-		minimize.setOnClickListener(v -> background.run());
+		buttons.addView(cancel, new LinearLayout.LayoutParams(0, -1, 1));
+		TextView minimize = button(R.string.send_background);
+		minimize.setOnClickListener(v -> {
+			if (!finished) background.run();
+		});
+		LinearLayout.LayoutParams secondary = new LinearLayout.LayoutParams(0, -1, 1);
+		secondary.setMarginStart(dp(8));
+		buttons.addView(minimize, secondary);
+		progress.addView(buttons, buttonParams());
+		footer.addView(progress);
+
+		result = stack();
+		summary = line(14, Theme.text2);
+		result.addView(summary, new LinearLayout.LayoutParams(-1, -2, 1));
+		done = button(R.string.done);
+		done.setOnClickListener(v -> dismiss());
+		result.addView(done, buttonParams());
+		result.setVisibility(View.INVISIBLE);
+		footer.addView(result);
+		column.addView(footer);
 		sheet.add(column);
 		sheet.locked().show();
 	}
 
+	private int dp(int size) { return Sheet.dp(a, size); }
+
+	private LinearLayout stack() {
+		LinearLayout layout = new LinearLayout(a);
+		layout.setOrientation(LinearLayout.VERTICAL);
+		return layout;
+	}
+
+	private LinearLayout.LayoutParams buttonParams() {
+		LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+		params.topMargin = dp(18);
+		return params;
+	}
+
+	private TextView button(int label) {
+		TextView view = Ui.tonal(a, a.getString(label));
+		view.setMinimumHeight(dp(48));
+		view.setPadding(dp(8), dp(10), dp(8), dp(10));
+		return view;
+	}
+
+	private TextView heading(int label, int icon) {
+		TextView view = line(17, Theme.text);
+		view.setTypeface(null, Typeface.BOLD);
+		view.setText(label);
+		Drawable symbol = a.getDrawable(icon).mutate();
+		symbol.setTint(Theme.accent);
+		symbol.setBounds(0, 0, dp(21), dp(21));
+		view.setCompoundDrawablesRelative(symbol, null, null, null);
+		view.setCompoundDrawablePadding(dp(8));
+		view.setLayoutParams(new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+		return view;
+	}
+
 	private TextView line(float size, int color) {
-		TextView view = new TextView(a);
-		view.setTextSize(size);
-		view.setTextColor(color);
+		TextView view = Ui.label(a, "", size, color);
 		view.setGravity(Gravity.CENTER);
-		view.setPadding(0, Sheet.dp(a, 7), 0, 0);
-		view.setIncludeFontPadding(false);
-		view.setLineSpacing(Sheet.dp(a, 3), 1f);
+		view.setPadding(0, dp(7), 0, 0);
+		view.setLineSpacing(dp(3), 1f);
 		return view;
 	}
 
 	void render(SendService.State state) {
 		if (finished) return;
-		title.setText(state.heading);
-		show(sub, state.label);
-		show(detail, state.detail);
 		if (state.finished) {
 			finished = true;
-			bar.setVisibility(View.GONE);
-			bytes.setVisibility(View.GONE);
-			minimize.setVisibility(View.GONE);
-			action.setEnabled(true);
-			action.setAlpha(1f);
-			if (state.success) {
-				action.setVisibility(View.GONE);
-				new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(sheet::dismiss, 1000);
-			} else action.setText(android.R.string.ok);
+			if (state.success) complete(state.label);
+			else {
+				title.setCompoundDrawables(null, null, null, null);
+				title.setText(state.heading);
+				sub.setVisibility(View.GONE);
+				bar.setVisibility(View.GONE);
+				progress.setVisibility(View.GONE);
+				summary.setText(state.label);
+				if (!TextUtils.isEmpty(state.detail)) {
+					TextView problems = line(12, Theme.hint);
+					problems.setText(state.detail);
+					result.addView(problems, 1);
+				}
+				done.setText(android.R.string.ok);
+				result.setVisibility(View.VISIBLE);
+			}
 			return;
 		}
+		title.setText(state.heading);
+		sub.setText(state.label);
+		detail.setText(state.detail);
 		bar.setIndeterminate(state.total < 0);
 		if (state.total >= 0) bar.setProgress(state.percent());
-		show(bytes, state.byteLine(a));
-		action.setEnabled(state.heading != R.string.send_cancelling);
-		action.setAlpha(action.isEnabled() ? 1f : 0.55f);
+		bytes.setVisibility(state.recipients ? View.GONE : View.VISIBLE);
+		bytes.setText(state.byteLine(a));
+		cancel.setEnabled(state.heading != R.string.send_cancelling);
+		cancel.setAlpha(cancel.isEnabled() ? 1f : 0.55f);
 	}
 
-	private static void show(TextView view, String text) {
-		view.setText(text);
-		view.setVisibility(text == null || text.isEmpty() ? View.GONE : View.VISIBLE);
+	private void complete(String label) {
+		summary.setText(label);
+		bar.setIndeterminate(false);
+		bar.setProgress(100, column.isLaidOut());
+		if (!column.isLaidOut() && TextUtils.isEmpty(sub.getText())) sub.setVisibility(View.GONE);
+		crossfade(title, sent);
+		crossfade(progress, result);
+		column.postDelayed(close, 1000);
 	}
 
-	void dismiss() { sheet.dismiss(); }
+	private void crossfade(View from, View to) {
+		boolean animate = column.isLaidOut() && android.animation.ValueAnimator.areAnimatorsEnabled();
+		to.setAlpha(animate ? 0f : 1f);
+		to.setVisibility(View.VISIBLE);
+		if (!animate) {
+			from.setVisibility(View.INVISIBLE);
+			return;
+		}
+		// Both layers stay measured. Start them on the same frame with no empty interval.
+		from.animate().alpha(0f).setDuration(160).setInterpolator(Ui.STANDARD)
+				.withEndAction(() -> from.setVisibility(View.INVISIBLE)).start();
+		to.animate().alpha(1f).setDuration(160).setInterpolator(Ui.STANDARD).start();
+	}
+
+	void dismiss() {
+		column.removeCallbacks(close);
+		sheet.dismiss();
+	}
 }

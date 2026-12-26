@@ -98,7 +98,7 @@ void showWindow();
 void sendClipboardFromUi();
 void sendFilesFromUi();
 void openReceiveFolderFromUi();
-void showSendProgress();
+void toggleSendProgress();
 void showMessage(const string& body, const string& heading = title, bool error = false);
 void quitApplication();
 

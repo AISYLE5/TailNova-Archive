@@ -181,14 +181,22 @@ void Core::shutdown() {
 void Core::refresh(bool quiet,bool all) {
     if (refreshing || networkPending || quitting) return;
     if (refreshThread.joinable()) refreshThread.join();
-    refreshing = true;
+    refreshing=true;quietRefreshing=quiet;
     bool withPrefs=all||networkPage;
     if(!quiet){model={};if(all)model.subtitle=ui::refreshing.get();applyNetworkUi();}
-    else syncRefreshUi();
     auto epoch=statusEpoch;
     refreshThread=std::thread([this,withPrefs,epoch]{
         auto result=ui::Devices::load(withPrefs);
         post([model=std::move(result),withPrefs,epoch](Core& c)mutable{
+            c.quietRefreshing=false;
+            if(c.refreshAllQueued){
+                c.refreshAllQueued=false;
+                c.refreshing=false;
+                if(c.canGlobalRefresh()){
+                    c.refreshAll();
+                    return;
+                }
+            }
             if(epoch==c.statusEpoch)c.networkResult(std::move(model),withPrefs);
             else {c.refreshing=false;c.syncRefreshUi();c.scheduleRefresh();}
         });
@@ -261,14 +269,6 @@ void Core::setPeerChecked(const string& key,bool checked) {
                 settings=std::move(updated);
             }
         }
-    }catch(const Error& e){notify(e.what(),title,true);}
-    applyNetworkUi();
-}
-
-void Core::clearPeerSelection(){
-    if(quitting||settings.selectedPeers.empty())return;
-    try{
-        auto updated=settings;updated.selectedPeers.clear();saveSettings(updated);settings=std::move(updated);
     }catch(const Error& e){notify(e.what(),title,true);}
     applyNetworkUi();
 }

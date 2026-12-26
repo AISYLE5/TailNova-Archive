@@ -548,7 +548,7 @@ int main(int argc,char** argv){
         auto now=tn::SendProgress::Clock::now();
         task->bytes(1,40*1024*1024,128*1024*1024,false,now-std::chrono::seconds(1));
         task->bytes(1,48*1024*1024,128*1024*1024,false,now);
-        progress.show();GtkWindow* window=nullptr;
+        progress.toggle();GtkWindow* window=nullptr;
         auto getWindow=[&]{
             for(auto w=gtk_application_get_windows(app);w;w=w->next){
                 auto candidate=GTK_WINDOW(w->data);const char* caption=gtk_window_get_title(candidate);
@@ -566,8 +566,10 @@ int main(int argc,char** argv){
         };
         assert(findBar(findBar,GTK_WIDGET(window))&&gtk_progress_bar_get_fraction(findBar(findBar,GTK_WIDGET(window)))==0.375);
         savePage(window,"send-progress");
+        progress.toggle();assert(!gtk_widget_get_visible(GTK_WIDGET(window))&&task->snapshot().phase==tn::SendPhase::Sending);
+        progress.toggle();assert(gtk_widget_get_visible(GTK_WIDGET(window)));
         gtk_window_close(window);assert(!gtk_widget_get_visible(GTK_WIDGET(window))&&task->snapshot().phase==tn::SendPhase::Sending);
-        progress.show();assert(gtk_widget_get_visible(GTK_WIDGET(window)));
+        progress.toggle();assert(gtk_widget_get_visible(GTK_WIDGET(window)));
         auto findCancel=[&](auto&& self,GtkWidget* w)->GtkWidget*{
             if(GTK_IS_BUTTON(w)&&g_strcmp0(gtk_button_get_label(GTK_BUTTON(w)),"Cancel")==0)return w;
             for(auto c=gtk_widget_get_first_child(w);c;c=gtk_widget_get_next_sibling(c))
@@ -579,13 +581,12 @@ int main(int argc,char** argv){
         task->fail({});assert(task->snapshot().phase==tn::SendPhase::Cancelled);
     }
     assert(!strcmp(gtk_stack_get_visible_child_name(GTK_STACK(g_object_get_data(G_OBJECT(core.window),"tn-workspace-stack"))),"home"));
-    assert(core.homeSend&&core.homeProgress&&core.homeFolder&&core.homeDevices&&core.homeClear);
+    assert(core.homeSend&&core.homeProgress&&core.homeFolder&&core.homeDevices);
     assert(core.homeMode&&core.chooseMode&&core.checkedMode&&gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(core.chooseMode)));
     auto* modeHeader=gtk_widget_get_ancestor(core.homeMode,GTK_TYPE_LIST_BOX_ROW);
     assert(modeHeader==gtk_widget_get_first_child(core.homeDevices));
     assert(gtk_widget_get_ancestor(core.chooseMode,GTK_TYPE_LIST_BOX)==core.homeDevices);
     assert(gtk_widget_get_ancestor(core.checkedMode,GTK_TYPE_LIST_BOX)==core.homeDevices);
-    assert(gtk_widget_get_ancestor(core.homeClear,GTK_TYPE_LIST_BOX_ROW)==modeHeader);
     assert(!gtk_widget_is_ancestor(core.homeMode,core.homeActions));
     assert(gtk_widget_get_first_child(core.homeActions)==core.homeSend&&gtk_widget_get_next_sibling(core.homeSend)==core.homeProgress&&!gtk_widget_get_next_sibling(core.homeProgress));
 
@@ -607,7 +608,7 @@ int main(int argc,char** argv){
     }
     assert((groups==std::vector<std::string>{"Account","Application & updates"}));
     assert((titles==std::vector<std::string>{"Account","Start at boot","TailNova version","Tailscale core"}));
-    assert(core.rowIcons.size()==titles.size()+tn::ui::networkCount);
+    assert(core.rowIcons.size()==titles.size()+tn::ui::networkCount+2);
     for(auto icon:core.rowIcons)assert(GTK_IS_IMAGE(icon)&&strcmp(gtk_image_get_icon_name(GTK_IMAGE(icon)),"tailnova"));
     auto* home=core.pageBodies[(int)tn::ui::Page::Home];
     assert(gtk_widget_is_ancestor(core.receiveDirRow,home)&&gtk_widget_is_ancestor(core.shortcutRow,home));
@@ -781,7 +782,8 @@ int main(int argc,char** argv){
         assert(delivered[1].payload.paths==paths&&(delivered[1].recipients==tn::PeerKeys{"42:one","42:two"}));
     }
     // Selected offline targets never turn into an unselected online delivery.
-    g_signal_emit_by_name(core.homeClear,"clicked");
+    gtk_switch_set_active(checkFor("42:one"),FALSE);
+    gtk_switch_set_active(checkFor("42:two"),FALSE);
     gtk_switch_set_active(checkFor("42:three"),TRUE);
     g_signal_emit_by_name(core.homeSend,"clicked");
     assert(tn::gtkFixture::wait([&]{return deliveredCount()==3;}));
@@ -789,7 +791,7 @@ int main(int argc,char** argv){
         std::lock_guard guard(deliveryLock);
         assert((delivered[2].recipients==tn::PeerKeys{"42:three"}));
     }
-    g_signal_emit_by_name(core.homeClear,"clicked");assert(core.settings.selectedPeers.empty()&&tn::loadSettings().selectedPeers.empty());
+    gtk_switch_set_active(checkFor("42:three"),FALSE);assert(core.settings.selectedPeers.empty()&&tn::loadSettings().selectedPeers.empty());
     // No checked recipients: clipboard and files must never open a device
     // chooser or queue a payload; tray file chooser preflight is also blocked.
     g_signal_emit_by_name(core.homeSend,"clicked");core.requestSend(paths);core.selectSendFiles();
@@ -832,7 +834,7 @@ int main(int argc,char** argv){
         assert(core.picker.window()==core.window);
         settlePicker(std::move(saved));assert(deliveredCount()==4);
     }
-    core.clearPeerSelection();
+    gtk_switch_set_active(checkFor("42:three"),FALSE);
     // Hide automatic progress before further window-focus assertions.
     for(auto w=gtk_application_get_windows(app);w;w=w->next){
         auto* window=GTK_WINDOW(w->data);auto* caption=gtk_window_get_title(window);
@@ -883,6 +885,12 @@ int main(int argc,char** argv){
         g_signal_emit_by_name(core.refreshButton,"clicked");
         assert(core.refreshing&&!gtk_widget_get_sensitive(core.refreshButton)&&core.model.busy());
         settle();assert(core.settings.selectedPeers==peer&&gtk_widget_get_sensitive(core.refreshButton));
+        core.refresh(true);
+        assert(core.refreshing&&gtk_widget_get_sensitive(core.refreshButton));
+        assert(!g_strcmp0(gtk_widget_get_tooltip_text(core.refreshButton),tn::ui::refreshAll.get()));
+        g_signal_emit_by_name(core.refreshButton,"clicked");
+        assert(core.refreshAllQueued&&!gtk_widget_get_sensitive(core.refreshButton));
+        settle();assert(!core.refreshAllQueued&&gtk_widget_get_sensitive(core.refreshButton));
         core.model=std::move(saved);core.applyNetworkUi();
     };
     globalRefresh();
@@ -948,7 +956,9 @@ int main(int argc,char** argv){
             return nullptr;};
         auto originalEntry=edit(edit,sharingPage);assert(originalEntry);
         auto* list=gtk_widget_get_ancestor(originalEntry,GTK_TYPE_LIST_BOX);
-        assert(list&&gtk_widget_is_ancestor(lookup("fixture"),list)&&gtk_widget_is_ancestor(lookup(tn::ui::share::webdavAddress),list));
+        assert(list&&gtk_widget_is_visible(originalEntry));
+        for(auto row=gtk_widget_get_first_child(list);row;row=gtk_widget_get_next_sibling(row))
+            assert(gtk_widget_get_visible(row)==gtk_widget_is_ancestor(originalEntry,row));
         assert(!strcmp(gtk_editable_get_text(GTK_EDITABLE(originalEntry)),"fixture"));
         gtk_editable_set_text(GTK_EDITABLE(originalEntry),"unsaved fixture rename");
         globalRefresh();lookup("Share name: lowercase letters, digits, spaces, underscores or parentheses"); // unsaved form survives

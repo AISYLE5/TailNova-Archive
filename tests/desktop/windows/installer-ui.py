@@ -82,13 +82,16 @@ FunctionEnd
     # including both production sections, with an inert simulated result.
     assert source.count('Section "TailNova"') == 1
     source = source[:source.index('Section "TailNova"')] + f'''Section "TailNova"
-  !insertmacro Progress "$(ProgressFiles)"
+  DetailPrint "TailNova.exe"
   IfSilent +2
   Sleep 1500
-  !insertmacro Progress "$(ProgressSettings)"
+  !insertmacro Progress ProgressSettings
   IfSilent +2
   Sleep 1500
-{transaction_failure}  !insertmacro Progress "$(ProgressFinish)"
+{transaction_failure}  !insertmacro Progress ProgressCli
+  IfSilent +2
+  Sleep 1200
+  !insertmacro Progress ProgressFinish
   IfSilent +2
   Sleep 1200
   FileOpen $0 "$EXEDIR\\result.txt" w

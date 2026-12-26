@@ -144,6 +144,7 @@ try:
         assert not any(s in ('打开','Open','安装','Install') for _,s in ct),ct
         capture(w,filename,[msg])
         if mode=="fail-transaction":
+            assert not any(1401<=win32gui.GetDlgCtrlID(h)<=1412 for h,_ in ct),ct
             assert win32gui.GetClassName(msg)=="Edit"
             assert win32gui.GetWindowLong(msg,win32con.GWL_STYLE)&0x800 # read-only, selectable
         close=win32gui.GetDlgItem(w,2)
@@ -180,6 +181,7 @@ try:
     # have keyboard tab stops and standard checkbox button behavior.
     blocks=[labels[content],labels[location],labels[target],labels[shortcuts],pin,db]
     check_column(w,blocks)
+    assert win32gui.GetWindowRect(db)[3]<=win32gui.GetWindowRect(win32gui.GetDlgItem(w,1))[1]
     assert_plain(w);assert_no_status(ct);capture(w,filename,blocks)
     Path(filename).with_suffix('.txt').write_text('\n'.join(sorted(s for _,s in ct)),'utf8')
     print('PASS options at actual DPI',u.GetDpiForWindow(w), 'language',language or 'system', 'option bounds', [win32gui.GetWindowRect(h) for h in blocks])
@@ -194,18 +196,23 @@ try:
         if mode in ('desktop','both'):win32gui.SendMessage(db,win32con.BM_CLICK,0,0)
         win32gui.PostMessage(win32gui.GetDlgItem(w,1),win32con.BM_CLICK,0,0)
         w,ct=readpage(lambda s:s in ('正在安装 TailNova','Installing TailNova'))
-        stages=('正在准备应用文件…','正在应用设置…','正在完成安装…',
-                'Preparing application files…','Applying application settings…','Finishing installation…')
-        w,ct=readpage(lambda s:s in stages)
-        assert not any('\\' in s or '.exe' in s or '.ps1' in s for _,s in ct),ct
-        assert_plain(w);assert_no_status(ct);capture(w,str(Path(filename).with_name('progress.png')))
-        if ui_only:
-            # The mock holds each real progress step visible; capture each one.
-            for i, pair in enumerate((stages[1::3],stages[2::3]),1):
-                w,ct=readpage(lambda s:s in pair)
-                assert_no_status(ct)
-                assert not any('\\' in s or '.exe' in s or '.ps1' in s for _,s in ct),ct
-                capture(w,str(Path(filename).with_name(f'progress-{i+1}.png')))
+        operations=['TailNova.exe',*(['正在安装网络组件…','正在更新 PATH…','正在更新快捷方式…'] if cn else
+                                     ['Installing network components…','Updating PATH…','Updating shortcuts…'])]
+        for step,operation in enumerate(operations if ui_only else [None],1):
+            blocks=[]
+            if ui_only:
+                w,ct=readpage(lambda s:s==operation,8)
+                label=next(h for h,s in ct if s==operation)
+                meter=win32gui.GetDlgItem(win32gui.GetParent(label),1004)
+                assert win32gui.IsWindowVisible(meter)
+                check_column(w,[label,meter])
+                page_bottom=win32gui.GetWindowRect(win32gui.GetParent(label))[3]
+                assert page_bottom<=win32gui.GetWindowRect(win32gui.GetDlgItem(w,2))[1]
+                blocks=[label]
+            assert_plain(w)
+            assert not any(1401<=win32gui.GetDlgCtrlID(h)<=1412 for h,_ in ct),ct
+            page='progress.png' if step==1 else f'progress-{step}.png'
+            capture(w,str(Path(filename).with_name(page)),blocks)
         w,ct=readpage(lambda s:s in ('打开','Open'))
         time.sleep(.1);ct=controls(w)
         assert_plain(w)

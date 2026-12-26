@@ -104,7 +104,7 @@ GVariant* menuLayout() {
 }
 
 void activateMenu(int id) {
-    ui::activate(id, showWindow, sendClipboardFromUi, sendFilesFromUi, openReceiveFolderFromUi, showSendProgress, quitApplication);
+    ui::activate(id, showWindow, sendClipboardFromUi, sendFilesFromUi, openReceiveFolderFromUi, toggleSendProgress, quitApplication);
 }
 } // namespace
 

@@ -169,14 +169,20 @@ void renderPreview(UINT dpi, bool dark, bool zh, int pageWidth=ui::defaultWidth,
     GdiFlush();
     const auto pixels = static_cast<const DWORD*>(data);
     const auto& theme=dark?ui::dark:ui::light;
-    unsigned background=0,sidebar=0,panel=0,good=0,accent=0;
+    unsigned background=0,sidebar=0,panel=0,good=0;
     for(int y=0;y<height;++y)for(int x=0;x<width;++x){
         auto color=pixels[y*width+x]&0xffffff;
         background+=color==theme.bg;sidebar+=color==theme.sidebar;panel+=color==theme.panel;
-        good+=color==theme.good;accent+=color==theme.button;
+        good+=color==theme.good;
     }
     require(background>100&&sidebar>100&&panel>100&&good>0);
-    if(pageHeight>300)require(accent>100);
+    // Sample the clipboard button above its icon, inside the rounded border.
+    const bool compact=pageWidth<ui::compactBelow;
+    int side=ui::sidebarWidth(pageWidth);
+    int origin=side+std::max(0,pageWidth-side-ui::pageWidthLimit(ui::Page::Home))/2;
+    int x=MulDiv(origin+(compact?ui::compactInset:ui::inset)+22,dpi,96);
+    int y=MulDiv(ui::toolbarHeight+12+ui::homeConnectionHeight(compact)+16+ui::groupTitleHeight+5,dpi,96);
+    if(y<height)require((pixels[y*width+x]&0xffffff)==theme.panel);
     require((pixels[MulDiv(10,dpi,96)*width+MulDiv(2,dpi,96)]&0xffffff)==theme.sidebar);
     SelectObject(dc, previous);
     DeleteObject(bitmap);

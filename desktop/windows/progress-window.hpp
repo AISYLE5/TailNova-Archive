@@ -9,7 +9,7 @@ public:
     ~ProgressWindow();
     ProgressWindow(const ProgressWindow&)=delete;
     std::shared_ptr<SendProgress> add(const Payload& p){return book.add(p);}
-    void show();
+    void toggle();
     bool visible() const;
 private:
     friend void verifyProgressWindow();
