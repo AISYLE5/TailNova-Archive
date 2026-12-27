@@ -193,6 +193,7 @@ struct Look {
                     for (HWND child = GetWindow(h, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT))
                         SendMessageW(child, WM_SETFONT, (WPARAM)body, TRUE);
                 LOGFONTW fixed=f;lstrcpynW(fixed.lfFaceName,L"Consolas",LF_FACESIZE);mono=CreateFontIndirectW(&fixed);
+                if(mono)SendDlgItemMessageW(h,TD_WEBDAV_URL,WM_SETFONT,(WPARAM)mono,TRUE);
                 if(mono)SendDlgItemMessageW(h,TD_POLICY,WM_SETFONT,(WPARAM)mono,TRUE);
                 f.lfHeight = MulDiv(f.lfHeight, 3, 2);
                 f.lfWeight = FW_SEMIBOLD;
@@ -220,7 +221,7 @@ struct Look {
             }
             if(p && ((p->CtlType==ODT_STATIC && p->CtlID!=TD_RULE) || p->CtlID==TD_CONSOLE)){
                 RECT r=p->rcItem;HDC dc=p->hDC;int saved=SaveDC(dc);
-                auto back=hc?GetSysColor(COLOR_WINDOW):rgb((p->CtlID==TD_TITLE||p->CtlID==TD_EMPTY||p->CtlID==TD_HINT||p->CtlID==TD_NET_HINT||p->CtlID==TD_FORM_TITLE||p->CtlID==TD_LABEL||p->CtlID==TD_EDITOR_HINT)?c.panel:c.bg);
+                auto back=hc?GetSysColor(COLOR_WINDOW):rgb((p->CtlID==TD_EMPTY||p->CtlID==TD_NET_HINT||p->CtlID==TD_LABEL||p->CtlID==TD_EDITOR_HINT)?c.panel:c.bg);
                 SetDCBrushColor(dc,back);FillRect(dc,&r,(HBRUSH)GetStockObject(DC_BRUSH));
                 SetBkMode(dc,TRANSPARENT);SetTextColor(dc,hc?GetSysColor(COLOR_WINDOWTEXT):rgb(c.ink));
                 auto font=p->CtlID==TD_TITLE && title?title:body;
@@ -232,7 +233,9 @@ struct Look {
                         lf.lfUnderline=TRUE;linkFont=CreateFontIndirectW(&lf);if(linkFont)SelectObject(dc,linkFont);
                     }
                 }
-                DrawTextW(dc,text,-1,&r,DT_LEFT|DT_WORDBREAK|DT_EDITCONTROL|DT_NOPREFIX);
+                wstring caption=text;
+                if(p->CtlID==TD_NET_HINT)caption=wstring(L"WebDAV · ")+ui::share::accessEnabled.get();
+                DrawTextW(dc,caption.c_str(),-1,&r,DT_LEFT|DT_WORDBREAK|DT_EDITCONTROL|DT_NOPREFIX);
                 if(p->CtlID==TD_CONSOLE&&desktopFocusCue(p->hwndItem,p->itemState,hc))DrawFocusRect(dc,&r);
                 RestoreDC(dc,saved);if(linkFont)DeleteObject(linkFont);return TRUE;
             }
@@ -275,8 +278,8 @@ struct Look {
             int id = lp ? GetDlgCtrlID((HWND)lp) : 0;
             bool field = m==WM_CTLCOLOREDIT || id==TD_POLICY;
             auto dc = (HDC)wp;
-            COLORREF bg = rgb((id==TD_WEBDAV_URL||id==TD_NAME)?c.bg:(field||id==TD_LIST||id==TD_PATH)?c.panel:c.bg);
-            SetTextColor(dc, rgb(id == TD_INTRO ? c.accent : id == TD_HINT || id == TD_NET_HINT || id == TD_PATH || id == TD_EMPTY ? c.muted : c.ink));
+            COLORREF bg = rgb(id==TD_NAME?c.bg:(id==TD_WEBDAV_URL||field||id==TD_LIST||id==TD_PATH)?c.panel:c.bg);
+            SetTextColor(dc, rgb(id == TD_INTRO ? c.accent : id == TD_NET_HINT || id == TD_PATH || id == TD_EMPTY ? c.muted : c.ink));
             SetBkColor(dc, bg);
             SetDCBrushColor(dc, bg);
             return (INT_PTR)GetStockObject(DC_BRUSH);
@@ -344,7 +347,8 @@ struct State {
     vector<Share> shares;
     struct Draft {int action;wstring old,name,path,identity;string scope;Backend backend;};
     std::optional<Draft> draft;
-    RECT card{},addressSlot{},nameSlot{};
+    RECT card{},addressSlot{},nameSlot{},editRow{};
+    int hotRow=-1,hotAction=0;
     int pressAction=0,pressRow=-1;
     wstring pressIdentity;
     string pressScope;
@@ -366,7 +370,9 @@ void layout(HWND h,State &s) {
     int width=MulDiv(area.right,1000,unit.right);
     bool wide=width>=402,has=!s.shares.empty();s.look.wide=wide;
     bool narrow=MulDiv(area.right,96,GetDpiForWindow(h))<440;
-    int insetPx=MulDiv(narrow?12:24,GetDpiForWindow(h),96);
+    RECT client{};GetClientRect(GetAncestor(h,GA_ROOT),&client);
+    bool compact=MulDiv(client.right,96,GetDpiForWindow(h))<ui::compactBelow;
+    int insetPx=MulDiv(compact?ui::compactInset:ui::inset,GetDpiForWindow(h),96);
     int x=MulDiv(insetPx,1000,unit.right),body=std::max(60,width-2*x),end=x+body;
     bool changed=false;
     auto put=[&](int id,int l,int t,int w,int ht){RECT r{l,t,l+w,t+ht};MapDialogRect(h,&r);
@@ -420,85 +426,151 @@ void layout(HWND h,State &s) {
     // The single workspace shows exactly what this device may do. A user
     // with both capabilities sees the local shares and WebDAV copy together;
     // no navigation tabs or hidden second page are involved.
-    const bool rename=s.mayShare&&s.draft&&s.draft->action==TD_RENAME;
-    show(TD_TITLE,!rename);show(TD_MESSAGE,!rename);
+    const bool editor=s.mayShare&&s.draft.has_value();
+    const bool rename=editor&&s.draft->action==TD_RENAME;
+    const bool removing=editor&&s.draft->action==TD_REMOVE;
+    const bool adding=editor&&!rename&&!removing;
+    show(TD_TITLE,s.mayShare);show(TD_MESSAGE,!rename);
     for(int id:{TD_RULE,TD_INTRO,TD_CONSOLE,TD_POLICY,TD_RAIL_CAP,TD_KICKER,TD_PRODUCT,IDCANCEL,TD_OWN,TD_RENAME,TD_REMOVE})show(id,false);
-    bool editor=s.mayShare&&s.draft.has_value();
-    for(int id:{TD_FORM_TITLE,TD_PATH,TD_LABEL,TD_NAME,TD_EDITOR_HINT,TD_CONFIRM_EDIT,TD_CANCEL_EDIT})show(id,editor);
-    show(TD_HINT,s.mayShare&&has&&!rename);show(TD_EMPTY,s.mayShare&&!has&&!rename);show(TD_LIST,s.mayShare&&has&&!rename);show(TD_SHARE,s.mayShare&&!editor);
-    for(int id:{TD_NET_HINT,TD_WEBDAV_URL,TD_COPY_WEBDAV})show(id,s.mayAccess&&!rename);
+    for(int id:{TD_PATH,TD_EDITOR_HINT,TD_CONFIRM_EDIT,TD_CANCEL_EDIT})show(id,editor);
+    show(TD_LABEL,adding);show(TD_NAME,editor&&!removing);
+    show(TD_EMPTY,s.mayShare&&!has&&!editor);show(TD_LIST,s.mayShare&&has);
+    show(TD_SHARE,s.mayShare&&(!editor||rename));
+    for(int id:{TD_NET_HINT,TD_WEBDAV_URL,TD_COPY_WEBDAV})show(id,s.mayAccess);
     const auto dx=[&](int n){return MulDiv(MulDiv(n,dpi,96),1000,unit.right);};
     const auto dy=[&](int n){return MulDiv(MulDiv(n,dpi,96),1000,unit.bottom);};
-    if(rename&&body>dx(560)){x+=(body-dx(560))/2;end=x+dx(560);}
     const int cardLeft=x,cardRight=end;
-    int inset=dx(rename?20:12);
-    x+=inset;end-=inset;body=std::max(1,end-x);
-    const int bh=dy(38),gap=dy(8),buttonW=std::min(body,dx(chinese?122:142));
-    int y=dy(12);
-    if(s.mayShare&&!editor&&body>=dx(315)){
-        put(TD_TITLE,x,y,std::max(1,body-buttonW-dx(8)),bh);
-        put(TD_SHARE,end-buttonW,y,buttonW,bh);y+=bh+gap;
-    }else if(!rename){
-        put(TD_TITLE,x,y,body,bh);y+=bh;
-        if(s.mayShare&&!editor){put(TD_SHARE,x,y,buttonW,bh);y+=bh;}
-        y+=gap;
+    const int bh=dy(36),gap=dy(8),buttonW=std::min(body,dx(chinese?112:126));
+    int y=dy(2);
+    if(s.mayShare){
+        bool addButton=!editor||rename;
+        bool split=addButton&&body<dx(chinese?214:258);
+        put(TD_TITLE,x,y,addButton&&!split?body-buttonW-dx(6):body,bh);
+        if(split)y+=bh;
+        if(addButton)put(TD_SHARE,end-buttonW,y,buttonW,bh);
+        y+=bh+dy(10);
     }
-    if(editor){
-        put(TD_FORM_TITLE,x,y,body,dy(27));y+=dy(29);
-        int pathHeight=dy(narrow&&s.draft->path.size()>35?54:32);
-        put(TD_PATH,x,y,body,pathHeight);y+=pathHeight+gap;
-        put(TD_LABEL,x,y,body,dy(24));y+=dy(24);
-        s.nameSlot={x,y,end,y+bh};MapDialogRect(h,&s.nameSlot);
-        put(TD_NAME,x+dx(8),y+dy(4),std::max(1,body-dx(16)),bh-dy(8));y+=bh+gap;
-        wchar_t hint[512]{};GetDlgItemTextW(h,TD_EDITOR_HINT,hint,512);
-        HDC textDC=GetDC(h);auto previous=s.look.body?SelectObject(textDC,s.look.body):nullptr;
-        RECT measured{0,0,MulDiv(body,unit.right,1000),0};DrawTextW(textDC,hint,-1,&measured,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
-        if(previous)SelectObject(textDC,previous);
-        ReleaseDC(h,textDC);
-        int hintH=std::max(dy(26),MulDiv(measured.bottom+MulDiv(12,dpi,96),1000,unit.bottom));
-        put(TD_EDITOR_HINT,x,y,body,hintH);y+=hintH+gap;
-        int confirmW=std::min(body,dx(chinese?112:132)),cancelW=std::min(body,dx(90));
-        if(body>=confirmW+cancelW+dx(8)){
-            put(TD_CANCEL_EDIT,end-confirmW-cancelW-dx(8),y,cancelW,bh);
-            put(TD_CONFIRM_EDIT,end-confirmW,y,confirmW,bh);y+=bh;
-        }else{
-            put(TD_CANCEL_EDIT,x,y,body,bh);y+=bh+gap;
-            put(TD_CONFIRM_EDIT,x,y,body,bh);y+=bh;
+    int listTop=y;
+    x+=dx(12);end-=dx(12);body=std::max(1,end-x);
+    if(adding||removing)y+=gap;
+    auto hint=[&]{
+        wchar_t value[512]{};GetDlgItemTextW(h,TD_EDITOR_HINT,value,512);
+        HDC dc=GetDC(h);auto previous=s.look.body?SelectObject(dc,s.look.body):nullptr;
+        RECT measured{0,0,MulDiv(body,unit.right,1000),0};
+        DrawTextW(dc,value,-1,&measured,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
+        if(previous)SelectObject(dc,previous);
+        ReleaseDC(h,dc);
+        int height=std::max(dy(24),MulDiv(measured.bottom+MulDiv(8,dpi,96),1000,unit.bottom));
+        put(TD_EDITOR_HINT,x,y,body,height);y+=height+gap;
+    };
+    auto nameField=[&](int left,int top,int width,int height){
+        s.nameSlot={left,top,left+width,top+height};MapDialogRect(h,&s.nameSlot);
+        put(TD_NAME,left+dx(6),top+dy(2),std::max(1,width-dx(12)),height-dy(4));
+    };
+    auto buttons=[&](int right,int top,int available,int height){
+        int cancel=dx(rename||removing?66:84),save=dx(rename?66:removing?(chinese?116:164):chinese?104:124);
+        if(available<cancel+save+dx(8)){
+            if(!rename){
+                put(TD_CANCEL_EDIT,right-available,top,available,height);
+                put(TD_CONFIRM_EDIT,right-available,top+height+gap,available,height);
+                return 2*height+gap;
+            }
+            cancel=save=(available-dx(8))/2;
         }
-        y+=dy(14);
-    }
-    if(s.mayAccess&&!rename){
-        // The address is a tool row directly below the shared-folder heading,
-        // then the native share list follows. Stack only at narrow widths.
-        const int copyWidth=std::min(body,dx(chinese?118:138)),labelH=dy(24);
-        put(TD_NET_HINT,x,y,body,labelH);y+=labelH;
-        auto placeAddress=[&](int w,int height){
-            RECT slot{x,y,x+w,y+height};MapDialogRect(h,&slot);s.addressSlot=slot;
-            put(TD_WEBDAV_URL,x+dx(8),y+dy(4),std::max(1,w-dx(16)),std::max(1,height-dy(8)));
-        };
-        if(body>copyWidth+dx(240)+dx(8)){
-            placeAddress(body-copyWidth-dx(8),bh);
-            put(TD_COPY_WEBDAV,end-copyWidth,y,copyWidth,bh);y+=bh;
-        }else{
-            placeAddress(body,dy(50));y+=dy(50)+gap;
-            put(TD_COPY_WEBDAV,x,y,body,bh);y+=bh;
+        put(TD_CANCEL_EDIT,right-save-dx(8)-cancel,top,cancel,height);
+        put(TD_CONFIRM_EDIT,right-save,top,save,height);
+        return height;
+    };
+    if(adding||removing){
+        int pathHeight=dy(narrow&&s.draft->path.size()>28?54:30);
+        put(TD_PATH,x,y,body,pathHeight);y+=pathHeight+dy(4);
+        if(adding){put(TD_LABEL,x,y,body,dy(24));y+=dy(24);}
+        const bool inlineSave=adding&&body>=dx(416);
+        if(adding){
+            int actions=inlineSave?dx(chinese?208:228):0;
+            nameField(x,y,body-actions,bh);
+            if(inlineSave)buttons(end,y,actions,bh);
+            y+=bh+dy(4);
         }
-        y+=gap;
+        hint();
+        if(!inlineSave)y+=buttons(end,y,body,bh)+gap;
     }
-    if(s.mayShare&&!rename){
+    if(s.mayShare&&has){
         RECT view{};GetClientRect(GetAncestor(h,GA_ROOT),&view);
-        int bodyPx=MulDiv(body,unit.right,1000),row=DriveSurface::stackActions(float(MulDiv(bodyPx,96,dpi)-18))?94:72;
-        int rowPx=MulDiv(row,dpi,96);auto list=GetDlgItem(h,TD_LIST);
+        x=cardLeft+dx(5);end=cardRight-dx(5);body=end-x;
+        int bodyPx=MulDiv(body,unit.right,1000);
+        bool stack=DriveSurface::stackActions(float(MulDiv(bodyPx,96,dpi)-18));
+        int row=stack?96:64,rowPx=MulDiv(row,dpi,96);
+        auto list=GetDlgItem(h,TD_LIST);
         if((int)SendMessageW(list,LB_GETITEMHEIGHT,0,0)!=rowPx)SendMessageW(list,LB_SETITEMHEIGHT,0,rowPx);
-        int wanted=std::max(1,(int)std::min<size_t>(s.shares.size(),5))*dy(row)+2;
-        int listHeight=std::max(dy(row),std::min(wanted,std::max(dy(row),MulDiv(view.bottom,1000,unit.bottom)/2)));
-        put(TD_LIST,x,y,body,listHeight);put(TD_EMPTY,x,y,body,dy(72));
-        y+=(has?listHeight:dy(72))+gap;
-        if(has){put(TD_HINT,x,y,body,dy(narrow?42:25));y+=dy(narrow?42:25)+gap;}
+        int count=std::clamp(int(view.bottom)/(2*rowPx),1,int(std::min<size_t>(5,s.shares.size())));
+        int listHeight=MulDiv(count*rowPx+MulDiv(4,dpi,96),1000,unit.bottom);
+        y+=dy(4);put(TD_LIST,x,y,body,listHeight);
+        if(rename){
+            // Leave a gap in the native list for the existing dialog controls.
+            // Locate it by the captured share, even after scrolling or a resize.
+            auto it=std::find_if(s.shares.begin(),s.shares.end(),[&](auto& e){return e.line==s.draft->identity;});
+            require(it!=s.shares.end());
+            int index=int(it-s.shares.begin()),top=int(SendMessageW(list,LB_GETTOPINDEX,0,0));
+            if(index<top||index>=top+count)SendMessageW(list,LB_SETTOPINDEX,std::max(0,index-count+1),0);
+            RECT item{};
+            require(SendMessageW(list,LB_GETITEMRECT,index,(LPARAM)&item)!=LB_ERR);
+            RECT client{};GetClientRect(list,&client);
+            MapWindowPoints(list,h,(POINT*)&item,2);
+            int left=x+dx(51),right=x+MulDiv(client.right,1000,unit.right)-dx(8);
+            int t=MulDiv(item.top,1000,unit.bottom);
+            int fieldWidth=right-left-(stack?0:dx(152));
+            nameField(left,t+dy(4),fieldWidth,dy(32));
+            put(TD_PATH,left,t+dy(35),fieldWidth,dy(26));
+            buttons(right,t+dy(stack?60:15),right-left,dy(32));
+            if(changed||!EqualRect(&s.editRow,&item)){
+                s.editRow=item;
+                RECT bounds{};GetWindowRect(list,&bounds);MapWindowPoints(nullptr,h,(POINT*)&bounds,2);
+                OffsetRect(&item,-bounds.left,-bounds.top);
+                int radius=MulDiv(18,dpi,96);
+                auto mask=CreateRoundRectRgn(0,0,bounds.right-bounds.left+1,bounds.bottom-bounds.top+1,radius,radius);
+                item.left=std::max<LONG>(0,s.nameSlot.left-bounds.left-2);
+                auto cut=CreateRectRgnIndirect(&item);
+                if(mask&&cut)CombineRgn(mask,mask,cut,RGN_DIFF);
+                if(cut)DeleteObject(cut);
+                if(mask&&!SetWindowRgn(list,mask,FALSE))DeleteObject(mask);
+                changed=true;
+            }
+        }
+        y+=listHeight+dy(4);
+    }else if(s.mayShare&&!editor){
+        int height=dy(narrow?100:76);
+        put(TD_EMPTY,x,y,body,height);y+=height;
     }
-    y+=dy(6);
-    RECT card{cardLeft,dy(2),cardRight,y};MapDialogRect(h,&card);s.card=card;
-    int notice=rename?0:narrow?31:17;put(TD_MESSAGE,x,y+2,body,notice);
+    if(s.mayShare){
+        s.card={cardLeft,listTop,cardRight,y};MapDialogRect(h,&s.card);
+        y+=dy(16);
+    }
+    x=cardLeft+dx(14);end=cardRight-dx(14);body=end-x;
+    if(s.mayAccess){
+        const int copyWidth=dx(chinese?102:132);
+        bool split=body<copyWidth+dx(238);
+        int top=y;
+        y+=dy(10);
+        const int details=split?body:body-copyWidth-dx(8);
+        put(TD_NET_HINT,x,y,details,dy(24));
+        put(TD_WEBDAV_URL,x-dx(4),y+dy(19),details+dx(4),dy(details<dx(210)?46:30));
+        if(split){
+            y+=dy(details<dx(210)?70:54);
+            put(TD_COPY_WEBDAV,end-copyWidth,y,copyWidth,bh);
+            y+=bh+gap;
+        }else{
+            put(TD_COPY_WEBDAV,end-copyWidth,y+dy(6),copyWidth,bh);
+            y+=dy(58);
+        }
+        s.addressSlot={cardLeft,top,cardRight,y};MapDialogRect(h,&s.addressSlot);
+    }
+    y+=gap;
+    int notice=narrow?31:17;
+    if(rename){
+        hint();
+        notice=0;
+    }else put(TD_MESSAGE,x,y+2,body,notice);
     RECT extent{0,0,1,y+notice+7};MapDialogRect(h,&extent);
     int dip=MulDiv(extent.bottom,96,GetDpiForWindow(h));
     // Only changed geometry/visibility needs a full repaint, especially when
@@ -568,9 +640,6 @@ void run(HWND h, State &s, int action, wstring old = {}, wstring name = {}, wstr
                 fail(msg(L"账号或权限已切换，请刷新。",L"Account or permissions changed. Refresh first."));}
             r->access=final.driveAccess;
             r->listed = true;
-            r->note = msg(L"自带内核", L"Bundled core") +
-                      L" · " + std::to_wstring(r->shares.size()) +
-                      msg(L" 个我共享的文件夹", L" local shares");
         } catch (const wstring &e) {
             r->note = e;
         } catch (...) {
@@ -593,10 +662,27 @@ int folderActionAt(HWND w,POINT p,int row){
 }
 LRESULT CALLBACK folderInput(HWND w,UINT m,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR){
     HWND parent=GetParent(w);auto s=(State*)GetWindowLongPtrW(parent,DWLP_USER);
+    if(s&&s->draft&&(m==WM_VSCROLL||m==WM_MOUSEWHEEL))return 0;
     auto chosen=[&]{return int(SendMessageW(w,LB_GETCURSEL,0,0));};
     auto clear=[&]{if(s){s->pressAction=0;s->pressRow=-1;s->pressIdentity.clear();s->pressScope.clear();}};
+    if(s&&m==WM_KEYDOWN&&(wp==VK_F2||wp==VK_DELETE)){
+        if(!(lp&(1LL<<30))&&IsWindowEnabled(w)&&!s->job&&!s->draft&&s->mayShare&&chosen()>=0)
+            SendMessageW(parent,WM_COMMAND,wp==VK_F2?TD_RENAME:TD_REMOVE,0);
+        return 0;
+    }
+    if(s&&(m==WM_MOUSEMOVE||m==WM_MOUSELEAVE||m==LB_RESETCONTENT||m==WM_ENABLE||m==WM_MOUSEWHEEL||m==WM_VSCROLL)){
+        POINT p{(short)LOWORD(lp),(short)HIWORD(lp)};
+        int row=m==WM_MOUSEMOVE?folderAt(w,p):-1;
+        int action=row>=0?folderActionAt(w,p,row):0;
+        if(row>=0&&s->hotRow<0){
+            TRACKMOUSEEVENT track{sizeof track,TME_LEAVE,w,0};TrackMouseEvent(&track);
+        }
+        if(m==WM_MOUSEMOVE&&(action||s->hotAction))SetCursor(LoadCursor(nullptr,action?IDC_HAND:IDC_ARROW));
+        if(s->hotRow!=row||s->hotAction!=action){
+            s->hotRow=row;s->hotAction=action;InvalidateRect(w,nullptr,FALSE);
+        }
+    }
     if(s&&m==WM_LBUTTONDOWN){
-        TRACKMOUSEEVENT track{sizeof track,TME_LEAVE,w,0};TrackMouseEvent(&track);
         clear();POINT p{(short)LOWORD(lp),(short)HIWORD(lp)};int row=folderAt(w,p);
         if(IsWindowEnabled(w)&&!s->job&&s->mayShare&&row>=0&&size_t(row)<s->shares.size()){
             s->pressAction=folderActionAt(w,p,row);s->pressRow=row;
@@ -617,11 +703,30 @@ LRESULT CALLBACK folderInput(HWND w,UINT m,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD
     if(m==WM_NCDESTROY)RemoveWindowSubclass(w,folderInput,id);
     return DefSubclassProc(w,m,wp,lp);
 }
+void paintField(HWND h,State& s,HDC dc,RECT slot,bool focused){
+    if(IsRectEmpty(&slot)||s.look.hc)return;
+    SelectObject(dc,GetStockObject(DC_BRUSH));SelectObject(dc,GetStockObject(DC_PEN));
+    SetDCBrushColor(dc,Look::rgb(s.look.c.bg));
+    SetDCPenColor(dc,Look::rgb(focused?s.look.c.focus:s.look.c.line));
+    int radius=MulDiv(18,GetDpiForWindow(h),96);
+    RoundRect(dc,slot.left,slot.top,slot.right,slot.bottom,radius,radius);
+}
 void drawFolder(HWND h,State& s,const DRAWITEMSTRUCT& d){
+    if(s.draft&&s.draft->action==TD_RENAME&&d.itemID<s.shares.size()&&
+       s.shares[d.itemID].line==s.draft->identity){
+        if(!s.look.hc&&s.look.surface&&!s.look.noHardware)try{
+            s.look.surface->fileRow(h,d,s.look.c,L"",L"",0,true);
+        }catch(...){s.look.noHardware=true;}
+        // WM_PRINT can draw a list without its window region.
+        auto slot=s.nameSlot;MapWindowPoints(h,d.hwndItem,(POINT*)&slot,2);
+        int saved=SaveDC(d.hDC);
+        paintField(h,s,d.hDC,slot,GetFocus()==GetDlgItem(h,TD_NAME));
+        RestoreDC(d.hDC,saved);return;
+    }
     if(!s.look.hc&&!s.look.noHardware&&d.itemID<s.shares.size())try{
         if(!s.look.surface)s.look.surface=std::make_unique<DriveSurface>();
         auto& item=s.shares[d.itemID];
-        s.look.surface->fileRow(h,d,s.look.c,item.name,item.path);return;
+        s.look.surface->fileRow(h,d,s.look.c,item.name,item.path,s.hotRow==int(d.itemID)?s.hotAction:0);return;
     }catch(...){s.look.surface.reset();s.look.noHardware=true;}
     HDC dc=d.hDC;int saved=SaveDC(dc);const RECT r=d.rcItem;auto px=[&](int n){return MulDiv(n,GetDpiForWindow(h),96);};
     bool sel=d.itemState&ODS_SELECTED,hc=s.look.hc;auto c=s.look.c;
@@ -632,7 +737,7 @@ void drawFolder(HWND h,State& s,const DRAWITEMSTRUCT& d){
         const auto& item=s.shares[d.itemID];SetBkMode(dc,TRANSPARENT);SetTextColor(dc,ink);
         auto pen=CreatePen(PS_SOLID,std::max(1,px(1)),ink);SelectObject(dc,pen);SelectObject(dc,GetStockObject(NULL_BRUSH));
         auto dip=[&](int n){return float(n)*96/GetDpiForWindow(h);};
-        float wd=dip(r.right-r.left),ht=dip(r.bottom-r.top);bool stack=DriveSurface::stackActions(wd);
+        float wd=dip(r.right-r.left),ht=dip(r.bottom-r.top);bool stack=ht>80;
         auto asRect=[&](visual::Rect q){return RECT{r.left+px(int(q.left)),r.top+px(int(q.top)),r.left+px(int(q.right)),r.top+px(int(q.bottom))};};
         RECT rename=asRect(DriveSurface::renameBox(wd,ht)),stop=asRect(DriveSurface::stopBox(wd,ht));
         int x=r.left+px(12),y=stack?r.top+px(21):(r.top+r.bottom)/2-px(7);
@@ -663,24 +768,55 @@ void drawFolder(HWND h,State& s,const DRAWITEMSTRUCT& d){
 void closeDraft(HWND h,State& s,bool restoreFocus=true){
     if(!s.draft)return;
     int action=s.draft->action;
+    if(action==TD_RENAME){
+        auto list=GetDlgItem(h,TD_LIST);
+        s.editRow={};
+        if(s.look.hc)SetWindowRgn(list,nullptr,TRUE);else shapeField(list);
+    }
+    set(h,TD_TITLE,ui::share::folders.get());
     s.draft.reset();layout(h,s);busy(h,bool(s.job));
     if(restoreFocus)SendMessageW(GetAncestor(h,GA_ROOT),TN_DRIVE_REMEASURE,0,0);
     if(restoreFocus&&!s.fixture&&s.pageVisible)PostMessageW(h,TN_DRIVE_CHECK,0,0);
-    if(restoreFocus)SetFocus(GetDlgItem(h,action==TD_RENAME?TD_LIST:TD_SHARE));
+    if(restoreFocus)SetFocus(GetDlgItem(h,action==TD_SHARE?TD_SHARE:TD_LIST));
 }
 const wchar_t* sharePermissionHint(){
     return tr(L"谁可查看或修改由网络管理员设置，本机无法列出完整名单。",L"Your network administrator sets who can view or edit. This PC cannot show the complete list.");
 }
+bool validateDraft(HWND h,State& s,const wchar_t* name,bool opening=false){
+    bool valid=goodName(name);
+    bool rename=s.draft->action==TD_RENAME;
+    wstring hint;
+    if(!valid)hint=tr(L"请输入小写英文名称，可含数字、空格、下划线和括号。",L"Use lowercase letters, digits, spaces, underscores or parentheses.");
+    if(!rename){
+        if(!valid)hint+=L"\n";
+        hint+=sharePermissionHint();
+    }else if(valid)hint=tr(L"仅更改共享名称，本地文件夹名称不变。",L"The local folder name stays the same.");
+    auto button=GetDlgItem(h,TD_CONFIRM_EDIT);
+    if(bool(IsWindowEnabled(button))!=valid)EnableWindow(button,valid);
+    wchar_t current[512]{};GetDlgItemTextW(h,TD_EDITOR_HINT,current,512);
+    if(opening||hint!=current){set(h,TD_EDITOR_HINT,hint.c_str());layout(h,s);}
+    return valid;
+}
 void openDraft(HWND h,State& s,State::Draft draft){
     s.draft=std::move(draft);
+    if(s.draft->action==TD_REMOVE){
+        set(h,TD_TITLE,ui::share::stop.get());
+        set(h,TD_PATH,(s.draft->old+L" · "+s.draft->path).c_str());
+        set(h,TD_EDITOR_HINT,ui::share::stopHint.get());
+        set(h,TD_CONFIRM_EDIT,ui::share::confirmStop.get());
+        set(h,TD_CANCEL_EDIT,tr(L"取消",L"Cancel"));
+        layout(h,s);busy(h,false);
+        SendMessageW(GetAncestor(h,GA_ROOT),TN_DRIVE_REMEASURE,TD_CANCEL_EDIT,0);
+        SetFocus(GetDlgItem(h,TD_CANCEL_EDIT));
+        return;
+    }
     bool rename=s.draft->action==TD_RENAME;
-    set(h,TD_FORM_TITLE,rename?tr(L"重命名共享",L"Rename share"):tr(L"添加共享文件夹",L"Add shared folder"));
+    if(!rename)set(h,TD_TITLE,tr(L"添加共享文件夹",L"Add shared folder"));
     set(h,TD_PATH,s.draft->path.c_str());set(h,TD_LABEL,tr(L"共享名称",L"Share name"));
     set(h,TD_NAME,s.draft->name.c_str());
-    set(h,TD_EDITOR_HINT,rename?tr(L"仅更改共享名称，本地文件夹名称不变。",L"The local folder name stays the same."):sharePermissionHint());
     set(h,TD_CONFIRM_EDIT,rename?tr(L"保存",L"Save"):tr(L"开始共享",L"Start sharing"));
     set(h,TD_CANCEL_EDIT,tr(L"取消",L"Cancel"));
-    layout(h,s);busy(h,false);
+    busy(h,false);validateDraft(h,s,s.draft->name.c_str(),true);
     SendMessageW(GetAncestor(h,GA_ROOT),TN_DRIVE_REMEASURE,TD_NAME,0);
     SetFocus(GetDlgItem(h,TD_NAME));SendDlgItemMessageW(h,TD_NAME,EM_SETSEL,0,-1);
 }
@@ -713,7 +849,6 @@ INT_PTR CALLBACK dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                 SetWindowTextW(h, L"TailNova · 共享文件夹");
                 for (auto [id, txt] : {std::pair<int, const wchar_t *>{TD_OWN, L"本机共享目录"},
                                        {TD_TITLE, ui::share::folders.get()},
-                                       {TD_HINT, L"只有你主动选择的目录才会出现在这里。"},
                                        {TD_EMPTY, L"尚未共享任何文件夹"},
                                        {TD_SHARE, L"选择文件夹…"},
                                        {TD_RENAME, L"重命名"},
@@ -726,7 +861,6 @@ INT_PTR CALLBACK dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             for(auto [id, label]: {std::pair<int,ui::Label>{TD_SHARE,ui::share::add},{TD_COPY_WEBDAV,ui::share::copyWebdav},
                 {TD_RENAME,ui::share::rename},{TD_REMOVE,ui::share::stop},{TD_INTRO,ui::share::firstRun}})set(h,id,label.get());
             set(h,TD_CONSOLE,ui::share::policyUrl);set(h,TD_NET_HINT,ui::share::webdavLabel.get());set(h,TD_WEBDAV_URL,ui::share::webdavAddress);set(h,TD_EMPTY,ui::share::noFolders.get());
-            set(h,TD_HINT,ui::share::stopHint.get());
             createPolicyEditor(h);set(h,TD_POLICY,policyText().c_str());
             if(!s->capsKnown)set(h,TD_MESSAGE,ui::share::checking.get());
             SetWindowSubclass(GetDlgItem(h,TD_LIST),folderInput,1,0);
@@ -751,17 +885,12 @@ INT_PTR CALLBACK dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (m == WM_ERASEBKGND && !s->look.hc) {
             HDC dc=(HDC)wp;RECT pane{};GetClientRect(h,&pane);
             int saved=SaveDC(dc);SetDCBrushColor(dc,Look::rgb(s->look.c.bg));FillRect(dc,&pane,(HBRUSH)GetStockObject(DC_BRUSH));
-            if(!IsRectEmpty(&s->card)){
+            if(!IsRectEmpty(&s->card)||!IsRectEmpty(&s->addressSlot)){
                 SelectObject(dc,GetStockObject(DC_BRUSH));SelectObject(dc,GetStockObject(DC_PEN));
                 SetDCBrushColor(dc,Look::rgb(s->look.c.panel));SetDCPenColor(dc,Look::rgb(s->look.c.line));
-                int radius=MulDiv(24,GetDpiForWindow(h),96);
-                RoundRect(dc,s->card.left,s->card.top,s->card.right,s->card.bottom,radius,radius);
-                for(auto slot:{s->addressSlot,s->nameSlot})if(!IsRectEmpty(&slot)){SetDCBrushColor(dc,Look::rgb(s->look.c.bg));
-                    if(EqualRect(&slot,&s->nameSlot)&&GetFocus()==GetDlgItem(h,TD_NAME))
-                        SetDCPenColor(dc,Look::rgb(s->look.c.accent));
-                    int radius=MulDiv(18,GetDpiForWindow(h),96);
-                    RoundRect(dc,slot.left,slot.top,slot.right,slot.bottom,radius,radius);
-                }
+                int radius=MulDiv(20,GetDpiForWindow(h),96);
+                for(auto r:{s->card,s->addressSlot})if(!IsRectEmpty(&r))RoundRect(dc,r.left,r.top,r.right,r.bottom,radius,radius);
+                paintField(h,*s,dc,s->nameSlot,GetFocus()==GetDlgItem(h,TD_NAME));
             }
             RestoreDC(dc,saved);return TRUE;
         }
@@ -786,7 +915,7 @@ INT_PTR CALLBACK dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if(m==TN_DRIVE_FIXTURE_EDIT && s->fixture){
             s->scope="fixture";s->fixtureFolder=L"D:\\Media\\new folder";
             if(wp==1)SendMessageW(h,WM_COMMAND,TD_SHARE,0);
-            else if(wp==2){SendDlgItemMessageW(h,TD_LIST,LB_SETCURSEL,0,0);SendMessageW(h,WM_COMMAND,TD_RENAME,0);}
+            else if(wp==2||wp==3){SendDlgItemMessageW(h,TD_LIST,LB_SETCURSEL,lp,0);SendMessageW(h,WM_COMMAND,wp==2?TD_RENAME:TD_REMOVE,0);}
             else SendMessageW(h,WM_COMMAND,TD_CANCEL_EDIT,0);
             return TRUE;
         }
@@ -861,13 +990,20 @@ INT_PTR CALLBACK dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             else SetFocus(GetAncestor(h,GA_ROOT));
             return TRUE;
         }
-        if (m == WM_SETTINGCHANGE || m == WM_THEMECHANGED)
+        if (m == WM_SETTINGCHANGE || m == WM_THEMECHANGED){
             s->look.apply(h);
+            s->editRow={};
+            layout(h,*s);
+        }
         if (m != WM_COMMAND)
             return s->look.paint(h, m, wp, lp);
         int commandId=LOWORD(wp),notification=HIWORD(wp);
         bool editControl=commandId==TD_NAME||commandId==TD_PATH||commandId==TD_WEBDAV_URL||commandId==TD_POLICY;
         bool actionControl=commandId==TD_SHARE||commandId==TD_CONFIRM_EDIT||commandId==TD_CANCEL_EDIT||commandId==TD_COPY_WEBDAV;
+        if(commandId==TD_NAME&&notification==EN_CHANGE&&s->draft&&!s->job&&GetFocus()==GetDlgItem(h,TD_NAME)){
+            wchar_t name[130]{};GetDlgItemTextW(h,TD_NAME,name,130);
+            validateDraft(h,*s,name);return TRUE;
+        }
         if(commandId==TD_NAME&&(notification==EN_SETFOCUS||notification==EN_KILLFOCUS))
             InvalidateRect(h,&s->nameSlot,TRUE);
         if((editControl&&notification==EN_SETFOCUS)||(actionControl&&notification==BN_SETFOCUS)||(commandId==TD_LIST&&notification==LBN_SETFOCUS)){
@@ -909,11 +1045,14 @@ INT_PTR CALLBACK dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             if(!s->capsKnown||!s->mayShare||s->scope.empty()||s->scope!=s->draft->scope||s->shown!=s->draft->backend){
                 closeDraft(h,*s);fail(tr(L"连接或权限已变化，请刷新。",L"Connection or permissions changed. Refresh first."));
             }
-            wchar_t name[130]{};GetDlgItemTextW(h,TD_NAME,name,130);
-            if(!goodName(name)){
-                set(h,TD_EDITOR_HINT,(wstring(tr(L"请输入小写英文名称，可含数字、空格、下划线和括号。",L"Use lowercase letters, digits, spaces, underscores or parentheses."))+(s->draft->action==TD_RENAME?wstring():L"\n"+wstring(sharePermissionHint()))).c_str());
-                layout(h,*s);SetFocus(GetDlgItem(h,TD_NAME));return TRUE;
+            if(s->draft->action==TD_REMOVE){
+                auto draft=*s->draft;
+                closeDraft(h,*s,false);
+                run(h,*s,TD_REMOVE,draft.old,L"",L"",draft.identity);
+                return TRUE;
             }
+            wchar_t name[130]{};GetDlgItemTextW(h,TD_NAME,name,130);
+            if(!validateDraft(h,*s,name)){SetFocus(GetDlgItem(h,TD_NAME));return TRUE;}
             auto draft=*s->draft;
             if(draft.action==TD_RENAME&&draft.old==name){closeDraft(h,*s);return TRUE;}
             closeDraft(h,*s,false);
@@ -942,7 +1081,7 @@ INT_PTR CALLBACK dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             if(old.empty()||idx<0||size_t(idx)>=s->shares.size())fail(tr(L"请先选择共享文件夹。",L"Select a local share first."));
             const auto item=s->shares[idx];
             if(id==TD_RENAME)openDraft(h,*s,{TD_RENAME,item.name,item.name,item.path,item.line,observed,backend});
-            else run(h,*s,id,item.name,L"",L"",item.line);
+            else openDraft(h,*s,{TD_REMOVE,item.name,L"",item.path,item.line,observed,backend});
             return TRUE;
         }
     } catch (const wstring &e) {
@@ -954,308 +1093,7 @@ INT_PTR CALLBACK dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 }
 } // namespace
 #ifdef TN_RESIZE_TEST
-#define require(test) do{if(!(test)){std::fprintf(stderr,"Taildrive fixture failed at line %d: %s\n",__LINE__,#test);::tn::require(false);}}while(0)
-void testTaildriveManager(const wstring &fixture) {
-    // Share and access are separate. A feature on a peer, a missing cap map or
-    // the mere existence of a login must not grant access to shared folders.
-    for (int mask = 0; mask < 8; ++mask) {
-        Network net;
-        net.driveCapsKnown = bool(mask & 4);
-        net.driveShare = bool(mask & 2);
-        net.driveAccess = bool(mask & 1);
-        for (bool publish : {false, true}) {
-            bool allowed = false;
-            try {
-                requireDrive(net, publish);
-                allowed = true;
-            } catch (const wstring &) {
-            }
-            require(allowed == (net.driveCapsKnown && (publish ? net.driveShare : net.driveAccess)));
-        }
-    }
-    require(goodName(L"docs 2026") && !goodName(L"docs/file") && !goodName(L" wrong"));
-    auto v=parseDriveShares(R"([{"name":"sets 2","path":"C:\\Data","who":"user"}])");
-    require(v.size()==1&&v[0].name=="sets 2"&&v[0].path=="C:\\Data"&&v[0].who=="user");
-    require(parseDriveShares("null").empty());
-    require(statusNotification(R"({"PeersRemoved":["n1"],"OutgoingFiles":[]})"));
-    require(!sessionNotification(R"({"PeersRemoved":["n1"],"OutgoingFiles":[]})"));
-    require(sessionNotification(R"({"SessionID":"session","OutgoingFiles":[]})"));
-    require(!statusNotification(R"({"OutgoingFiles":[],"State":null})"));
-
-    require(driveJsonString("C:\\資料")=="\"C:\\\\資料\"");
-    wchar_t exe[32768];
-    require(GetModuleFileNameW(nullptr, exe, 32768) > 0);
-    wstring file = exe;
-    file.resize(file.find_last_of(L"\\/") + 1);
-    file += L"TailNova.exe";
-    auto module = LoadLibraryExW(file.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE);
-    require(module);
-    Finally free{[&] { FreeLibrary(module); }};
-    HWND fixtureHost=CreateWindowW(L"STATIC",L"Fixture",WS_OVERLAPPEDWINDOW,0,0,960,720,nullptr,nullptr,nullptr,nullptr);
-    require(fixtureHost);Finally releaseHost{[&]{DestroyWindow(fixtureHost);}};ShowWindow(fixtureHost,SW_SHOWNOACTIVATE);
-    State s;
-    s.fixture = true;
-    static wstring copiedWebdav;
-    copiedWebdav.clear();
-    s.copyText=[](HWND,const wstring& text){copiedWebdav=text;};
-    s.resources = (HINSTANCE)module;
-    HWND h = CreateDialogParamW(module, MAKEINTRESOURCEW(TD_DIALOG), fixtureHost, dialog, (LPARAM)&s);
-    require(h);
-    Finally finish{[&] { DestroyWindow(h); }};
-    HWND policy=GetDlgItem(h,TD_POLICY);
-    require(GetDlgItem(h,TD_CONSOLE) && policy);
-    auto childShown=[&](int id){return (GetWindowLongPtrW(GetDlgItem(h,id),GWL_STYLE)&WS_VISIBLE)!=0;};
-    auto noGuide=[&]{require(!childShown(TD_POLICY)&&!childShown(TD_SETUP_NOTE)&&!childShown(TD_CONSOLE)&&!GetPropW(h,L"TailNova.SetupOnly"));};
-    auto notice=[&]{wchar_t b[256]{};GetDlgItemTextW(h,TD_MESSAGE,b,256);return wstring(b);};
-    // Exercise actual completion and layout messages without a live backend.
-    noGuide();require(childShown(TD_MESSAGE)&&!childShown(TD_SHARE)&&notice()==ui::share::checking.get());
-    UINT_PTR testToken=1000;
-    auto complete=[&](bool known,bool publish,bool access){
-        s.job=std::make_shared<Result>();s.job->token=++testToken;s.job->reading=true;s.job->capsKnown=known;
-        s.job->share=publish;s.job->access=access;s.job->listed=known&&publish;s.job->done=true;
-        SendMessageW(h,TN_DRIVE_DONE,s.job->token-1,0);require(bool(s.job));
-        SendMessageW(h,TN_DRIVE_DONE,s.job->token,0);require(!s.job);
-    };
-    complete(true,true,true);noGuide();require(childShown(TD_SHARE));
-    for(int pass=0;pass<3;++pass){
-        SendMessageW(h,WM_SIZE,0,0);noGuide();complete(true,true,true);noGuide();
-    }
-    complete(false,false,false);noGuide();require(childShown(TD_MESSAGE)&&!childShown(TD_SHARE)&&notice()==ui::share::permissionsUnknown.get());
-    complete(true,false,false);require(childShown(TD_POLICY)&&childShown(TD_CONSOLE)&&GetPropW(h,L"TailNova.SetupOnly"));
-    ValidateRect(h,nullptr);layout(h,s);RECT dirty{};require(!GetUpdateRect(h,&dirty,FALSE));
-    complete(true,true,true);noGuide();require(childShown(TD_SHARE));
-    wchar_t txt[4096]{},cls[32]{};GetWindowTextW(policy,txt,4096);GetClassNameW(policy,cls,32);
-    auto style=GetWindowLongPtrW(policy,GWL_STYLE);
-    require(isPolicyRich(policy) && (style&ES_READONLY) && (style&ES_MULTILINE) &&
-            (style&WS_TABSTOP));
-    auto canon=[](wstring v){v.erase(std::remove(v.begin(),v.end(),L'\r'),v.end());return v;};
-    require(canon(policyText())==canon(txt));
-    auto checkColors=[&](bool dark){
-        s.look.apply(h,dark?1:0);const auto text=tutorial::document();
-        auto normal=s.look.hc?GetSysColor(COLOR_WINDOWTEXT):Look::rgb(s.look.c.ink);
-        auto colorAt=[&](LONG offset){CHARRANGE span{offset,offset+1};SendMessageW(policy,EM_EXSETSEL,0,(LPARAM)&span);
-            CHARFORMAT2W f{};f.cbSize=sizeof f;SendMessageW(policy,EM_GETCHARFORMAT,SCF_SELECTION,(LPARAM)&f);return f.crTextColor;};
-        auto token=text.find("\"rw\"");require(token!=text.npos&&colorAt((LONG)token)==normal);
-    };
-    checkColors(false);checkColors(true);s.look.apply(h);SendMessageW(policy,EM_SETSEL,0,0);
-    s.capsKnown=true;s.mayShare=s.mayAccess=false;layout(h,s);
-    for (int id : {TD_SHARE, TD_COPY_WEBDAV}) {
-        SendMessageW(h, WM_COMMAND, id, 0);
-        wchar_t text[256]{};
-        GetDlgItemTextW(h, TD_MESSAGE, text, 256);
-        require(wstring(text) == denied(id == TD_SHARE) && !s.job && copiedWebdav.empty());
-    }
-    s.capsKnown=s.mayShare=s.mayAccess=true;layout(h,s);
-    require(GetDlgItem(h, TD_SHARE) && GetDlgItem(h, TD_COPY_WEBDAV) && GetDlgItem(h, TD_LIST) && s.size.cx > 0);
-    if (GetEnvironmentVariableW(L"TN_TEST_SHELL_PICKER", nullptr, 0)) {
-        // Capture the real controls before interacting, without switching desktops.
-        SetDlgItemTextW(h, TD_MESSAGE,
-                        tr(L"自带内核 · 0 个我共享的文件夹", L"Bundled core · 0 local shares"));
-        for (int view : {0,1,2}) {
-            int mode = view == 1 ? 1 : 0;
-            if (view == 2) {
-                // The production root owns the scrollbar. Resize its viewport as well as the child page.
-    SetWindowPos(fixtureHost,nullptr,0,0,380,270,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
-    MINMAXINFO bounds{}; SendMessageW(h,WM_GETMINMAXINFO,0,(LPARAM)&bounds);
-                SetWindowPos(h,nullptr,0,0,bounds.ptMinTrackSize.x,bounds.ptMinTrackSize.y,SWP_NOMOVE|SWP_NOZORDER);
-            }
-            s.look.apply(h, mode);
-            require(s.look.hc || (s.look.c.bg == (mode ? visual::night.bg : visual::day.bg) && s.look.c.button == (mode ? visual::night.button : visual::day.button)));
-            ShowWindow(h, SW_SHOWNOACTIVATE);
-            UpdateWindow(h);
-            RECT rc{};
-            GetClientRect(h, &rc);
-            auto screen = GetDC(h);
-            auto dc = CreateCompatibleDC(screen);
-            auto bitmap = CreateCompatibleBitmap(screen, rc.right, rc.bottom);
-            require(dc && bitmap);
-            auto prev = SelectObject(dc, bitmap);
-            require(PrintWindow(h, dc, PW_CLIENTONLY));
-            // Confirm the navigation is actually drawn, not just geometrically visible.
-            if(!s.look.hc) {
-                RECT nav{};GetWindowRect(GetDlgItem(h,TD_COPY_WEBDAV),&nav);
-                MapWindowPoints(HWND_DESKTOP,h,(POINT*)&nav,2);
-                unsigned inkPixels=0;
-                for(int y=nav.top+3;y<nav.bottom-3;++y)for(int x=nav.left+3;x<nav.right-3;++x){
-                    auto value=GetPixel(dc,x,y);
-                    if(value!=CLR_INVALID && (mode?GetRValue(value)>155:GetRValue(value)<95))++inkPixels;
-                }
-                require(inkPixels>45);
-            }
-            SelectObject(dc, prev);
-            DeleteDC(dc);
-            ReleaseDC(h, screen);
-            Payload png;
-            png.bitmap = {bitmap, [](void *p) { DeleteObject(p); }};
-            encodeImage(png);
-            Handle file(CreateFileW((fixture + (view == 2 ? L"\\taildrive-compact.png" : mode ? L"\\taildrive-dark.png" : L"\\taildrive-light.png")).c_str(), GENERIC_WRITE, 0, nullptr,
-                                    CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
-            require(file);
-            writeAll(file, png.png.data(), png.png.size());
-        }
-        s.look.apply(h);
-    }
-    require(!childShown(TD_NAME) && !IsWindowEnabled(GetDlgItem(h, TD_REMOVE)));
-    require(guessName(L"D:\\OTHER\\BT") == L"bt" && guessName(L"C:\\中文").empty());
-    // Drive the real parent button and the actual Shell picker. Cancel, so neither
-    // the fixture nor the user's account can publish a folder or change any drive.
-    if (GetEnvironmentVariableW(L"TN_TEST_SHELL_PICKER", nullptr, 0)) {
-        struct Watch {
-            HWND owner;
-            bool saw = false;
-            DWORD start;
-        };
-        Watch watch{h, false, GetTickCount()};
-        SetPropW(h, L"TailNova.PickerTest", (HANDLE)&watch);
-        auto timer = SetTimer(h, 55, 60, [](HWND owner, UINT, UINT_PTR, DWORD now) {
-            auto *w = (Watch *)GetPropW(owner, L"TailNova.PickerTest");
-            EnumThreadWindows(
-                GetCurrentThreadId(),
-                [](HWND d, LPARAM arg) -> BOOL {
-                    auto *w = (Watch *)arg;
-                    if (GetWindow(d,GW_OWNER)!=w->owner && GetWindow(d,GW_OWNER)!=GetAncestor(w->owner,GA_ROOT))
-                        return TRUE;
-                    wchar_t title[180]{};
-                    GetWindowTextW(d, title, 180);
-                    if (wstring(title) == tr(L"选择要共享的本机目录", L"Choose a local folder to share")) {
-                        w->saw = true;
-                        PostMessageW(d, WM_COMMAND, IDCANCEL, 0);
-                    } else if (GetTickCount() - w->start > 6000)
-                        PostMessageW(d, WM_CLOSE, 0, 0);
-                    return TRUE;
-                },
-                (LPARAM)w);
-            (void)now;
-        });
-        require(timer);
-        s.scope="fixture";SendDlgItemMessageW(h, TD_SHARE, BM_CLICK, 0, 0);
-        KillTimer(h, timer);
-        RemovePropW(h, L"TailNova.PickerTest");
-        require(watch.saw && !s.job);
-    }
-    // Inline add is the original page, with address and list retained.
-    s.scope="fixture";s.fixtureFolder=L"D:\\OTHER\\BT";
-    SendMessageW(h,WM_COMMAND,TD_SHARE,0);
-    require(s.draft&&s.draft->action==TD_SHARE&&childShown(TD_NAME)&&childShown(TD_WEBDAV_URL));
-    require(GetParent(GetDlgItem(h,TD_NAME))==h&&!s.job&&!GetPropW(h,L"TailNova.FormMin"));
-    require(IsWindowEnabled(GetDlgItem(h,TD_COPY_WEBDAV)));
-    SendMessageW(h,WM_COMMAND,TD_COPY_WEBDAV,0);
-    require(copiedWebdav==ui::share::webdavAddress&&s.draft&&!s.job);
-    wchar_t value[130]{};GetDlgItemTextW(h,TD_NAME,value,130);require(wstring(value)==L"bt");
-    SetDlgItemTextW(h,TD_NAME,L"D:\\OTHER\\BT");
-    SendMessageW(h,WM_COMMAND,TD_CONFIRM_EDIT,0);require(s.draft&&!s.job);
-    SendMessageW(GetDlgItem(h,TD_NAME),WM_KEYDOWN,VK_ESCAPE,0);require(!s.draft&&!s.job&&!childShown(TD_NAME));
-    SendMessageW(h,WM_COMMAND,TD_SHARE,0);SetDlgItemTextW(h,TD_NAME,L"sample");
-    s.scope="changed";SendMessageW(h,WM_COMMAND,TD_CONFIRM_EDIT,0);require(!s.draft&&!s.job);
-    s.scope="fixture";SendMessageW(h,WM_COMMAND,TD_SHARE,0);SetDlgItemTextW(h,TD_NAME,L"sample");
-    SendMessageW(GetDlgItem(h,TD_NAME),WM_KEYDOWN,VK_RETURN,0);
-    require(!s.draft&&s.job&&s.fixtureAction==TD_SHARE&&s.fixtureName==L"sample"&&s.fixturePath==L"D:\\OTHER\\BT");
-    s.job.reset();busy(h,false);
-    SendMessageW(h,TN_DRIVE_FIXTURE_ROWS,TRUE,0);SendMessageW(h,TN_DRIVE_FIXTURE_EDIT,2,0);
-    require(s.draft&&s.draft->action==TD_RENAME&&!childShown(TD_LIST)&&!childShown(TD_WEBDAV_URL)&&childShown(TD_NAME));
-    SetDlgItemTextW(h,TD_NAME,L"renamed");SendMessageW(h,WM_COMMAND,TD_CONFIRM_EDIT,0);
-    require(!s.draft&&s.job&&s.fixtureAction==TD_RENAME&&s.fixtureOld==s.shares[0].name&&s.fixtureRow==s.shares[0].line&&s.fixtureName==L"renamed");
-    s.job.reset();busy(h,false);SendMessageW(h,TN_DRIVE_FIXTURE_ROWS,FALSE,0);
-    // Confirm the production editor consumes input in the current top-level
-    // window. This probes the form only; it never invokes the sharing backend.
-    ShowWindow(h,SW_SHOWNOACTIVATE);
-    s.capsKnown=true;s.mayShare=s.mayAccess=false;layout(h,s);
-    const auto content=policyText();
-    // Check the native hit map for two lines and select that exact range without
-    // grabbing the user's physical pointer (RichEdit polls it during a drag).
-    SetFocus(policy);SendMessageW(policy,EM_SETSEL,0,0);SendMessageW(policy,EM_SCROLLCARET,0,0);
-    POINT scrollTop{};SendMessageW(policy,EM_SETSCROLLPOS,0,(LPARAM)&scrollTop);
-    auto charAt=[&](LONG pos){POINTL p{};SendMessageW(policy,EM_POSFROMCHAR,(WPARAM)&p,pos);
-        return (LONG)SendMessageW(policy,EM_CHARFROMPOS,0,(LPARAM)&p);};
-    CHARRANGE sample{charAt(0),charAt(24)};require(sample.cpMin==0 && sample.cpMax>=20);
-    SendMessageW(policy,EM_EXSETSEL,0,(LPARAM)&sample);
-    DWORD lo=0,hi=0;SendMessageW(policy,EM_GETSEL,(WPARAM)&lo,(LPARAM)&hi);require(lo==0 && hi>=20);
-    SendMessageW(policy,WM_CHAR,1,0);
-    SendMessageW(policy,EM_GETSEL,(WPARAM)&lo,(LPARAM)&hi);require(lo==0 && hi==tutorial::document().size());
-    SendMessageW(policy,WM_CHAR,L'x',0);GetWindowTextW(policy,txt,4096);require(canon(content)==canon(txt));
-    SendMessageW(policy,EM_SETSEL,0,0);
-    s.mayShare=s.mayAccess=true;layout(h,s);
-    if (GetEnvironmentVariableW(L"TN_TEST_TAILDRIVE_READONLY", nullptr, 0)) {
-        // Exercise the actual read-only refresh path against an explicitly opted-in
-        // local daemon; never copy to the system clipboard or change a share.
-        auto current = driveState(activeBackend());
-        SendMessageW(h,WM_COMMAND,TD_REFRESH,0);
-        require(bool(s.job));
-        auto deadline = GetTickCount64() + 20000;
-        while (!s.job->done && GetTickCount64() < deadline)
-            Sleep(25);
-        require(s.job->done && s.job->scope == current.identity);
-        SendMessageW(h,TN_DRIVE_DONE,s.job->token,0);
-        require(!s.job);
-        if (current.driveCapsKnown && !current.driveShare) {
-            wchar_t text[200]{};
-            GetDlgItemTextW(h, TD_EMPTY, text, 200);
-            require(wstring(text) == tr(L"这台电脑尚未开通文件夹共享", L"Folder sharing is not enabled on this computer"));
-        }
-        if (current.driveCapsKnown && !current.driveAccess) {
-            wchar_t text[200]{};
-            GetDlgItemTextW(h, TD_NET_HINT, text, 200);
-            require(wstring(text) == tr(L"本机尚未开通共享访问。", L"Shared folder access is not enabled on this PC."));
-        }
-    }
-    s.capsKnown=s.mayShare=s.mayAccess=true;layout(h,s);
-    auto visible=[&](int id){return (GetWindowLongPtrW(GetDlgItem(h,id),GWL_STYLE)&WS_VISIBLE)!=0;};
-    require(visible(TD_COPY_WEBDAV)&&visible(TD_WEBDAV_URL)&&visible(TD_SHARE)&&(visible(TD_EMPTY)||visible(TD_LIST)));
-    HWND address=GetDlgItem(h,TD_WEBDAV_URL);
-    require((GetWindowLongPtrW(address,GWL_STYLE)&(ES_READONLY|WS_TABSTOP))==(ES_READONLY|WS_TABSTOP));
-    wchar_t url[80]{};GetWindowTextW(address,url,80);require(wstring(url)==L"http://100.100.100.100:8080/");
-    SendMessageW(address,WM_CHAR,L'x',0);GetWindowTextW(address,url,80);require(wstring(url)==ui::share::webdavAddress);
-    SendMessageW(h,WM_COMMAND,TD_COPY_WEBDAV,0);
-    require(copiedWebdav==ui::share::webdavAddress&&!s.job&&notice()==ui::share::webdavCopied.get());
-    auto measure=[&](int id){RECT r{};GetWindowRect(GetDlgItem(h,id),&r);return r;};
-    RECT field=measure(TD_WEBDAV_URL),button=measure(TD_COPY_WEBDAV),message=measure(TD_MESSAGE);
-    require((field.bottom<=button.top||field.right<=button.left)&&button.bottom<=message.top);
-    // Real owner-drawn row hit targets dispatch an immediate, isolated stop
-    // operation with the canonical record. No second form, shell or backend.
-    SendMessageW(h,TN_DRIVE_FIXTURE_ROWS,TRUE,0);
-    HWND rows=GetDlgItem(h,TD_LIST);SendMessageW(rows,LB_SETCURSEL,0,0);
-    RECT item{};require(SendMessageW(rows,LB_GETITEMRECT,0,(LPARAM)&item)!=LB_ERR);
-    int rowDpi=GetDpiForWindow(rows);auto dip=[&](int n){return float(n)*96/rowDpi;};
-    auto stopAction=DriveSurface::stopBox(dip(item.right-item.left),dip(item.bottom-item.top));
-    int sx=item.left+int((stopAction.left+stopAction.right)*rowDpi/192),sy=item.top+int((stopAction.top+stopAction.bottom)*rowDpi/192);
-    require(folderActionAt(rows,{sx,sy},0)==TD_REMOVE);
-    // Releasing over the stop action without its matching press must not
-    // remove anything, and dragging there from the name lane must not either.
-    SendMessageW(rows,WM_LBUTTONUP,0,MAKELPARAM(sx,sy));require(!s.job);
-    SendMessageW(rows,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(item.left+10,item.top+10));
-    SendMessageW(rows,WM_LBUTTONUP,0,MAKELPARAM(sx,sy));require(!s.job);
-    SendMessageW(rows,WM_KEYDOWN,VK_F2,0);require(!s.draft&&!s.job);
-    SendMessageW(rows,WM_KEYDOWN,VK_DELETE,0);require(!s.draft&&!s.job);
-    SendMessageW(rows,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(sx,sy));
-    SendMessageW(rows,WM_LBUTTONUP,0,MAKELPARAM(sx,sy));
-    require(s.job&&s.fixtureAction==TD_REMOVE&&s.fixtureOld==s.shares[0].name&&s.fixtureRow==s.shares[0].line);
-    require(!s.draft&&!IsWindowEnabled(rows)&&!IsWindowEnabled(GetDlgItem(h,TD_SHARE)));
-    auto pending=s.job;SendMessageW(h,WM_COMMAND,TD_REMOVE,0);require(s.job==pending);
-    s.job.reset();busy(h,false);SendMessageW(h,TN_DRIVE_FIXTURE_ROWS,FALSE,0);
-    auto root=GetAncestor(h,GA_ROOT);
-    desktopInputCue(root,WM_LBUTTONDOWN);require(!desktopFocusCue(GetDlgItem(h,TD_COPY_WEBDAV),ODS_FOCUS));
-    desktopInputCue(root,WM_KEYDOWN);require(desktopFocusCue(GetDlgItem(h,TD_COPY_WEBDAV),ODS_FOCUS|ODS_NOFOCUSRECT));
-    desktopInputCue(root,WM_LBUTTONDOWN);
-    s.mayAccess=false;layout(h,s);require(visible(TD_SHARE)&&!visible(TD_WEBDAV_URL)&&!visible(TD_COPY_WEBDAV));
-    s.mayAccess=true;s.mayShare=false;layout(h,s);require(!visible(TD_SHARE)&&visible(TD_WEBDAV_URL)&&visible(TD_COPY_WEBDAV));
-    s.mayShare=true;layout(h,s);
-    // The production root owns the scrollbar. Resize its viewport as well as the child page.
-    SetWindowPos(fixtureHost,nullptr,0,0,380,270,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
-    MINMAXINFO bounds{}; SendMessageW(h,WM_GETMINMAXINFO,0,(LPARAM)&bounds);
-    SetWindowPos(h,nullptr,0,0,bounds.ptMinTrackSize.x,bounds.ptMinTrackSize.y,SWP_NOMOVE|SWP_NOZORDER);
-    RECT a,b;GetWindowRect(GetDlgItem(h,TD_LIST),&a);
-    auto checkBlocks=[&]{
-        require(!visible(TD_INTRO)&&!visible(TD_RULE)&&!visible(TD_POLICY)&&!visible(TD_CONSOLE)&&!visible(TD_SETUP_NOTE));
-        auto entry=measure(visible(TD_LIST)?TD_LIST:TD_EMPTY),message=measure(TD_MESSAGE);require(entry.bottom<=message.top);
-    };
-    checkBlocks();
-    SetWindowPos(fixtureHost,nullptr,0,0,960,720,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
-    SetWindowPos(h, nullptr, 0, 0, s.outer.cx + 100, s.outer.cy + 70,
-                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-    GetWindowRect(GetDlgItem(h, TD_LIST), &b);
-    require(s.look.wide && b.right>b.left && b.bottom>b.top);checkBlocks();
-}
-#undef require
+#include "../../tests/desktop/windows/sharing-ui.inc"
 #endif
 HWND createDrivePage(HWND parent,std::shared_ptr<void>& storage,bool fixture,HINSTANCE resources){
     auto state=std::make_shared<State>();state->fixture=fixture;if(fixture){state->capsKnown=state->mayShare=state->mayAccess=true;state->copyText=[](HWND,const wstring&){};}state->resources=resources?resources:GetModuleHandleW(nullptr);

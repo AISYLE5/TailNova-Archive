@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "core.hpp"
+#include "icons.hpp"
 
 namespace tn {
 struct SendPicker::Session : std::enable_shared_from_this<Session> {
@@ -268,8 +269,8 @@ void SendPicker::devicesUpdated(const ui::Devices& model) {
         auto* body=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,10);
         for(auto margin:{gtk_widget_set_margin_start,gtk_widget_set_margin_end})margin(body,10);
         for(auto margin:{gtk_widget_set_margin_top,gtk_widget_set_margin_bottom})margin(body,6);
-        auto* icon=gtk_image_new_from_icon_name(peer.mobile?"phone-symbolic":"computer-symbolic");
-        gtk_image_set_pixel_size(GTK_IMAGE(icon),18);gtk_widget_add_css_class(icon,"tn-peer-icon");
+        auto* icon=makeIcon(ui::deviceIcon(peer.mobile));
+        gtk_widget_add_css_class(icon,"tn-peer-icon");
         gtk_widget_set_valign(icon,GTK_ALIGN_CENTER);gtk_box_append(GTK_BOX(body),icon);
         auto* names=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);gtk_widget_set_hexpand(names,TRUE);
         auto* name=gtk_label_new(peer.name.empty()?peer.label.c_str():peer.name.c_str());
@@ -278,7 +279,7 @@ void SendPicker::devicesUpdated(const ui::Devices& model) {
         auto* address=gtk_label_new(peer.address.c_str());gtk_label_set_xalign(GTK_LABEL(address),0);
         gtk_widget_add_css_class(address,"dim-label");gtk_label_set_ellipsize(GTK_LABEL(address),PANGO_ELLIPSIZE_END);
         gtk_box_append(GTK_BOX(names),address);gtk_box_append(GTK_BOX(body),names);
-        gtk_box_append(GTK_BOX(body),gtk_image_new_from_icon_name("go-next-symbolic"));
+        gtk_box_append(GTK_BOX(body),makeIcon(ui::Icon::Next));
         gtk_widget_set_tooltip_text(body,peer.label.c_str());
         gtk_accessible_update_property(GTK_ACCESSIBLE(row),GTK_ACCESSIBLE_PROPERTY_LABEL,peer.label.c_str(),-1);
         gtk_widget_set_size_request(row,-1,58);gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row),body);

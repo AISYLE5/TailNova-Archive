@@ -5,13 +5,15 @@
 #include "../../../desktop/common/clipboard.hpp"
 #include "queue.hpp"
 #include "../common/desktop-status.hpp"
+#include "../common/desktop-ui.hpp"
 #include "../../../desktop/windows/backend-events.hpp"
 #include <cstdio>
 #include <cstring>
 
 namespace tn {
+#include "offscreen.inc"
 void preview(HDC, RECT, UINT, bool);
-void verifyWindowResize();
+void verifyWorkspace();
 void verifyPeerSelectionStorage();
 void verifyDesktopQuit();
 void verifyProgressWindow();
@@ -151,23 +153,9 @@ void renderPreview(UINT dpi, bool dark, bool zh, int pageWidth=ui::defaultWidth,
     chinese = zh;
     const int width = MulDiv(pageWidth, dpi, 96);
     const int height = MulDiv(pageHeight, dpi, 96);
-    HDC dc = CreateCompatibleDC(nullptr);
-    BITMAPINFO info{};
-    auto& header = info.bmiHeader;
-    header.biSize = sizeof header;
-    header.biWidth = width;
-    header.biHeight = -height;
-    header.biPlanes = 1;
-    header.biBitCount = 32;
-    header.biCompression = BI_RGB;
-    void* data = nullptr;
-    auto bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &data, nullptr, 0);
-    require(bitmap && data);
-
-    auto previous = SelectObject(dc, bitmap);
-    preview(dc, {0, 0, width, height}, dpi, dark);
-    GdiFlush();
-    const auto pixels = static_cast<const DWORD*>(data);
+    Offscreen surface(width, height);
+    preview(surface.dc, {0, 0, width, height}, dpi, dark);
+    const auto pixels = surface.pixels();
     const auto& theme=dark?ui::dark:ui::light;
     unsigned background=0,sidebar=0,panel=0,good=0;
     for(int y=0;y<height;++y)for(int x=0;x<width;++x){
@@ -175,18 +163,20 @@ void renderPreview(UINT dpi, bool dark, bool zh, int pageWidth=ui::defaultWidth,
         background+=color==theme.bg;sidebar+=color==theme.sidebar;panel+=color==theme.panel;
         good+=color==theme.good;
     }
-    require(background>100&&sidebar>100&&panel>100&&good>0);
-    // Sample the clipboard button above its icon, inside the rounded border.
+    require(background>100&&sidebar>100&&good>0);
+    // Sample both actions above their captions, inside the rounded borders.
     const bool compact=pageWidth<ui::compactBelow;
-    int side=ui::sidebarWidth(pageWidth);
-    int origin=side+std::max(0,pageWidth-side-ui::pageWidthLimit(ui::Page::Home))/2;
-    int x=MulDiv(origin+(compact?ui::compactInset:ui::inset)+22,dpi,96);
-    int y=MulDiv(ui::toolbarHeight+12+ui::homeConnectionHeight(compact)+16+ui::groupTitleHeight+5,dpi,96);
-    if(y<height)require((pixels[y*width+x]&0xffffff)==theme.panel);
+    auto layout=ui::homeLayout(3,ui::homeConnectionHeight);
+    int right=pageWidth-(compact?ui::compactInset:ui::inset);
+    auto checkAction = [&](int top, unsigned expected) {
+        int x = MulDiv(right - 22, dpi, 96);
+        int y = MulDiv(ui::toolbarHeight + top + 5, dpi, 96);
+        if (y < height) require((pixels[y * width + x] & 0xffffff) == expected);
+    };
+    checkAction(layout.clipboard, theme.button);
+    checkAction(layout.files, theme.panel);
+    if(pageHeight>ui::toolbarHeight+layout.mode+20)require(panel>100);
     require((pixels[MulDiv(10,dpi,96)*width+MulDiv(2,dpi,96)]&0xffffff)==theme.sidebar);
-    SelectObject(dc, previous);
-    DeleteObject(bitmap);
-    DeleteDC(dc);
 }
 }
 
@@ -220,20 +210,22 @@ int wmain(int argc, wchar_t** argv)
         testImage();
         puts("ok: archive, image");
 
-        step = "render";
+        step = "sharing";
         testTaildriveManager(outputDir);
+        step = "workspace";
         verifyDesktopQuit();
         verifyPeerSelectionStorage();
-        verifyWindowResize();
+        verifyWorkspace();
         verifyProgressWindow();
+        step = "DPI and palette";
         const bool originalChinese = chinese;
         for (bool zh : {true, false})
             for (bool dark : {true, false})
-                for (UINT dpi : {96, 144, 192})
+                for (UINT dpi : {96, 120, 144, 192})
                     renderPreview(dpi, dark, zh);
         for(int width:{ui::minWidth,320,ui::compactBelow-1,ui::compactBelow,ui::compactBelow+1})
             renderPreview(144,false,false,width,ui::minHeight);
-        renderPreview(96, true, true, ui::maxPageWidth+320, 720);
+        renderPreview(96, true, true, 1548, 720);
         chinese = originalChinese;
         puts("ok: previews");
 

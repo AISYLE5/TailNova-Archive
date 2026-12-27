@@ -15,8 +15,7 @@ Rows devices(const ui::Devices& model) {
     return rows;
 }
 Rows tray(DWORD shortcut) {
-    return {{0,Kind::Heading,L"TailNova",L""},
-            {ui::Open,Kind::Open,ui::tray[0].label.get(),L""},
+    return {{ui::Open,Kind::Open,ui::tray[0].label.get(),L""},
             {ui::Send,Kind::Send,ui::send.get(),shortcut?keyLabel(shortcut):L""},
             {ui::Files,Kind::Files,ui::sendFilesLabel.get(),L""},
             {ui::ReceiveFolder,Kind::Folder,ui::openFolderLabel.get(),L""},
@@ -24,18 +23,20 @@ Rows tray(DWORD shortcut) {
             {0,Kind::Divider,L"",L""},
             {ui::Quit,Kind::Quit,tr(L"退出",L"Quit TailNova"),L""}};
 }
-static int hintWidth(const Row& row){
-    return row.detail.empty()?0:std::clamp(int(row.detail.size()*8+10),row.kind==Kind::Send?92:34,210);
+static bool trayAction(Kind k){
+    return k==Kind::Open||k==Kind::Send||k==Kind::Files||k==Kind::Folder||k==Kind::Progress||k==Kind::Quit;
 }
 int width(const Rows& rows){
-    for(const auto& row:rows)if(row.kind==Kind::Send)return std::max(248,166+hintWidth(row));
+    for(const auto& row:rows)if(row.kind==Kind::Send)
+        return std::max(chinese?144:164,40+int(row.detail.size())*7);
     for(const auto& row:rows)if(row.kind==Kind::Desktop||row.kind==Kind::Mobile||row.kind==Kind::Heading)return 312;
     return 234;
 }
 int height(const Row& row){
+    if(trayAction(row.kind))return row.detail.empty()?28:44;
     switch(row.kind){
     case Kind::Heading:return 44;
-    case Kind::Divider:return 9;
+    case Kind::Divider:return 7;
     case Kind::Desktop:case Kind::Mobile:return 58;
     default:return 40;
     }
@@ -47,20 +48,18 @@ void glyph(Canvas& cv,Kind k,float x,float y,unsigned ink){
         cv.dc->DrawRoundedRectangle(D2D1::RoundedRect({x+a,y+b,x+c,y+d},r,r),cv.paint(ink),1.45f);
     };
     switch(k){
-    case Kind::Desktop:box(1,2.5f,17,13,1.5f);line(9,13,9,16);line(5.5f,16,12.5f,16);break;
-    case Kind::Mobile:box(4,1,14,17,2.2f);line(7.5f,14.5f,10.5f,14.5f);break;
-    case Kind::Open:box(1.5f,2,16.5f,15.5f,2);line(2,6,16,6);break;
-    case Kind::Send:line(1,8,16.5f,1.5f);line(16.5f,1.5f,11.5f,16.5f);
-        line(11.5f,16.5f,7.5f,11);line(7.5f,11,1,8);line(7.5f,11,16.5f,1.5f);break;
-    case Kind::Progress:box(1,3,17,15,2);line(4,9,12,9);break;
-    case Kind::Files:box(4,1,14,17,1);line(7,5,12,5);line(7,9,12,9);break;
-    case Kind::Folder:cv.folder(x,y,ink);break;
+    case Kind::Desktop:case Kind::Mobile:cv.icon(ui::deviceIcon(k==Kind::Mobile),x,y,ink);break;
+    case Kind::Open:cv.icon(ui::Icon::Home,x,y,ink);break;
+    case Kind::Send:cv.icon(ui::Icon::Clipboard,x,y,ink);break;
+    case Kind::Progress:cv.icon(ui::Icon::Progress,x,y,ink);break;
+    case Kind::Files:cv.icon(ui::Icon::File,x,y,ink);break;
+    case Kind::Folder:cv.icon(ui::Icon::Folder,x,y,ink);break;
     case Kind::Quit:line(8,2,2,2);line(2,2,2,16);line(2,16,8,16);line(7,9,17,9);
         line(13,5,17,9);line(13,13,17,9);break;
     case Kind::Edit:line(3,13,13,3);line(13,3,16,6);line(16,6,6,16);line(6,16,2,17);line(2,17,3,13);break;
     case Kind::Stop:box(2,2,16,16,6);line(5,9,13,9);break;
     case Kind::Reset:cv.dc->DrawEllipse(D2D1::Ellipse({x+9,y+9},6,6),cv.paint(ink),1.45f);line(3,2,3,7);line(3,7,8,7);break;
-    case Kind::Copy:box(1,1,12,12,3);box(6,6,17,17,3);break;
+    case Kind::Copy:cv.icon(ui::Icon::Copy,x,y,ink);break;
     case Kind::SelectAll:box(1,1,17,17,4);line(4,9,8,13);line(8,13,14,6);break;
     case Kind::Checked:line(2,9,7,14);line(7,14,16,4);break;
     default:break;
@@ -68,7 +67,12 @@ void glyph(Canvas& cv,Kind k,float x,float y,unsigned ink){
 }
 }
 void draw(Canvas& cv,HDC target,RECT r,UINT dpi,const Row& row,bool dark,bool selected){
-    const auto c=palette(dark);
+    auto c=palette(dark);
+    bool highlight=selected&&contrastMode();
+    if(highlight){
+        c.tint=systemRole(COLOR_HIGHLIGHT);
+        c.ink=c.muted=c.accent=systemRole(COLOR_HIGHLIGHTTEXT);
+    }
     float w=(r.right-r.left)*96.f/dpi,h=(r.bottom-r.top)*96.f/dpi;
     cv.begin(target,r,float(dpi));
     cv.dc->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -78,20 +82,30 @@ void draw(Canvas& cv,HDC target,RECT r,UINT dpi,const Row& row,bool dark,bool se
         if(!row.detail.empty())cv.text(row.detail,{w-87,1,w-16,h-2},c.muted,Canvas::Small,false,true);
         cv.line(12,h-1,w-12,h-1,c.tint);
     }else if(row.kind==Kind::Divider){
-        cv.line(12,h/2,w-12,h/2,c.line);
+        cv.line(8,h/2,w-8,h/2,c.line);
+    }else if(trayAction(row.kind)){
+        if(selected)cv.box({3,1,w-3,h-1},6,c.tint);
+        const bool hint=!row.detail.empty();
+        const float center=hint?h/2-8:h/2;
+        cv.dc->SetTransform(D2D1::Matrix3x2F::Scale(14.f/18,14.f/18)*
+                            D2D1::Matrix3x2F::Translation(9,center-7));
+        glyph(cv,row.kind,0,0,c.accent);
+        cv.dc->SetTransform(D2D1::Matrix3x2F::Identity());
+        cv.text(row.label,{30,center-11,w-8,center+11},c.ink,Canvas::Small);
+        if(hint)cv.text(row.detail,{30,h/2-2,w-8,h-2},c.muted,Canvas::Small);
     }else{
         if(selected)cv.box({5,2,w-5,h-2},12,c.tint);
         if(row.kind==Kind::Desktop||row.kind==Kind::Mobile){
             const float top=(h-32)/2;
-            cv.box({14,top,46,top+32},8,selected?c.panel:c.tint);
+            cv.box({14,top,46,top+32},8,selected&&!highlight?c.panel:c.tint);
             glyph(cv,row.kind,21,top+7,c.accent);
             cv.text(row.label,{56,5,w-28,h/2+3},c.ink,Canvas::Medium);
             cv.text(row.detail,{56,h/2,w-28,h-5},c.muted,Canvas::Small);
-            cv.text(L"\uE76C",{w-26,0,w-8,h},c.muted,Canvas::Symbol,true);
+            cv.icon(ui::Icon::Next,w-26,h/2-9,c.muted);
         }else{
             glyph(cv,row.kind,15,(h-18)/2,c.accent);
             // Shortcuts keep their own lane; long localized labels are ellipsized.
-            const float tail=w-14-hintWidth(row);
+            const float tail=w-14-(row.detail.empty()?0:std::clamp(int(row.detail.size()*8+10),34,210));
             cv.text(row.label,{46,0,tail,h},c.ink,Canvas::Body);
             if(!row.detail.empty())cv.text(row.detail,{tail+3,0,w-14,h},c.muted,Canvas::Small,false,true);
         }
@@ -209,7 +223,7 @@ int show(HWND owner,POINT pt,const Rows& rows){
     HIGHCONTRASTW hc{sizeof hc};
     if(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof hc,&hc,0)&&!(hc.dwFlags&HCF_HIGHCONTRASTON))
         try{state.canvas=std::make_unique<Canvas>();}catch(...){}
-    const auto panel=state.dark?night.panel:day.panel;
+    const auto panel=palette(state.dark).panel;
     HBRUSH bg=state.canvas?CreateSolidBrush(RGB((panel>>16)&255,(panel>>8)&255,panel&255)):nullptr;
     Finally deleteBrush{[&]{if(bg)DeleteObject(bg);}};
     HMENU menu=CreatePopupMenu();if(!menu)return 0;
@@ -235,7 +249,9 @@ int show(HWND owner,POINT pt,const Rows& rows){
     }
     HWND previous=GetForegroundWindow();
     SetForegroundWindow(host);
-    int choice=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_NONOTIFY,pt.x,pt.y,host,nullptr);
+    UINT flags=TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_NONOTIFY;
+    if(!animationsEnabled())flags|=TPM_NOANIMATION;
+    int choice=TrackPopupMenuEx(menu,flags,pt.x,pt.y,host,nullptr);
     PostMessageW(host,WM_NULL,0,0);
     if(previous&&previous!=host&&IsWindow(previous)&&GetForegroundWindow()==host)SetForegroundWindow(previous);
     return choice;

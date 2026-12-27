@@ -15,32 +15,30 @@ inline constexpr Label change{TN_TEXT("更改…"), TN_TEXT("Change…")};
 inline constexpr Label chooseFolder{TN_TEXT("选择接收文件夹"), TN_TEXT("Choose the receive folder")};
 inline constexpr Label send{TN_TEXT("发送剪贴板"), TN_TEXT("Send clipboard")};
 inline constexpr Label sendFilesLabel{TN_TEXT("发送文件"),TN_TEXT("Send files")};
+inline constexpr Label sidebarToggle{TN_TEXT("展开或折叠侧栏"),TN_TEXT("Toggle sidebar")};
 inline constexpr Label progressLabel{TN_TEXT("发送进度"),TN_TEXT("Send progress")};
 inline constexpr Label receiveFolderLabel{TN_TEXT("接收目录"),TN_TEXT("Receive folder")};
 inline constexpr Label openFolderLabel{TN_TEXT("打开接收目录"),TN_TEXT("Open receive folder")};
 inline constexpr Label devicesLabel{TN_TEXT("设备列表"),TN_TEXT("Devices")};
 inline constexpr Label onlineLabel{TN_TEXT("在线"),TN_TEXT("Online")};
 inline constexpr Label offlineLabel{TN_TEXT("离线"),TN_TEXT("Offline")};
-inline constexpr Label selectDevicesHint{TN_TEXT("设备开关会保存，仅用于按勾选发送"),TN_TEXT("Device switches are saved for Use selected")};
 inline constexpr Label sendModeLabel{TN_TEXT("发送方式"),TN_TEXT("Send mode")};
 inline constexpr Label sendChooseEachTime{TN_TEXT("每次选择"),TN_TEXT("Choose each time")};
 inline constexpr Label sendChecked{TN_TEXT("按勾选"),TN_TEXT("Use selected")};
 inline constexpr Label noCheckedRecipients{TN_TEXT("请先在主页设备列表选择至少一台接收设备，或改为每次选择。"),TN_TEXT("Select at least one recipient on Home, or choose recipients each time.")};
-inline constexpr Label quickActions{TN_TEXT("快捷操作"),TN_TEXT("Quick actions")};
-
 inline constexpr Label noDevices{TN_TEXT("没有可用的在线设备。"), TN_TEXT("No online devices available.")};
 inline constexpr Label autostartFailed{TN_TEXT("无法更新自动启动设置。"), TN_TEXT("Cannot update autostart.")};
 inline constexpr Label transferFailed{
     TN_TEXT("发送失败。请检查设备、文件和 Taildrop，重试前请核对已收到的文件。"),
     TN_TEXT("Send failed. Check the device, files and Taildrop. Check what arrived before retrying.")};
 
-// Logical units. The window may grow beyond the centered content column.
-constexpr int defaultWidth = 840, compactBelow = 500, minWidth = 280, minHeight = 180, maxPageWidth = 880;
+// Logical units. Page margins stay fixed as the viewport grows.
+constexpr int defaultWidth = 920, defaultHeight = 690, compactBelow = 500, minWidth = 280, minHeight = 180;
 constexpr int compactInset = 10;
 constexpr int navWide=176,navNarrow=56,toolbarHeight=48;
-constexpr int inset = 20, gap = 12, sectionTop = 12;
-constexpr int navCompactBelow = 690, groupTitleHeight = 25, groupGap = 12, actionWidth = 126;
-constexpr int sidebarWidth(int width){return width<navCompactBelow?navNarrow:navWide;}
+constexpr int inset = 24, gap = 12, sectionTop = 12;
+constexpr int navCompactBelow = 690, groupTitleHeight = 25, groupGap = 20, actionWidth = 126;
+constexpr int sidebarWidth(int width,bool collapsed=false){return collapsed||width<navCompactBelow?navNarrow:navWide;}
 inline constexpr Label refreshAll{TN_TEXT("刷新全部"),TN_TEXT("Refresh all")};
 inline constexpr Label refreshShort{TN_TEXT("刷新"),TN_TEXT("Refresh")};
 inline constexpr Label refreshing{TN_TEXT("正在刷新…"),TN_TEXT("Refreshing…")};
@@ -147,6 +145,10 @@ struct Devices {
     vector<ExitPeer> exitNodes;
     std::optional<NetworkPrefs> prefs;
     bool networkEditable() const { return signedIn&&!identity.empty()&&prefs.has_value(); }
+    NativeString onlineSummary() const;
+    NativeString emptyMessage() const;
+    bool canChange(Control) const;
+    NativeString networkHint(Control) const;
     NativeString exitLabel() const;
     NativeString routeLabel() const;
     NativeString bypassLabel() const;

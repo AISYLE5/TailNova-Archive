@@ -77,9 +77,9 @@ GVariant* itemProperties(int id) {
     const char* icon=nullptr;
     switch(id){
     case ui::Open:icon="go-home-symbolic";break;
-    case ui::Send:icon="mail-send-symbolic";break;
-    case ui::Files:icon="document-open-symbolic";break;
-    case ui::ReceiveFolder:icon="folder-open-symbolic";break;
+    case ui::Send:icon="edit-paste-symbolic";break;
+    case ui::Files:icon="text-x-generic-symbolic";break;
+    case ui::ReceiveFolder:icon="folder-symbolic";break;
     case ui::Progress:icon="view-list-symbolic";break;
     case ui::Quit:icon="application-exit-symbolic";break;
     }

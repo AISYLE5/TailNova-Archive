@@ -2,6 +2,7 @@
 #include "progress-window.hpp"
 #include "visual.hpp"
 #include <dwmapi.h>
+#include <commctrl.h>
 
 namespace tn {
 namespace {
@@ -54,7 +55,14 @@ struct ProgressWindow::View {
     HWND button(const wchar_t* label,int id){
         auto w=CreateWindowExW(0,L"BUTTON",label,WS_CHILD|WS_TABSTOP|BS_OWNERDRAW,
             0,0,0,0,hwnd,reinterpret_cast<HMENU>(INT_PTR(id)),GetModuleHandleW(nullptr),nullptr);
-        require(w);return w;
+        require(w);
+        SetWindowSubclass(w,buttonKeys,1,0);
+        return w;
+    }
+    static LRESULT CALLBACK buttonKeys(HWND w,UINT msg,WPARAM key,LPARAM lp,UINT_PTR,DWORD_PTR){
+        if(msg==WM_KEYDOWN&&(key==VK_ESCAPE||key==VK_TAB))
+            return SendMessageW(GetParent(w),msg,key,lp);
+        return DefSubclassProc(w,msg,key,lp);
     }
     void theme(){
         BOOL dark=visual::isDark();
@@ -220,6 +228,14 @@ struct ProgressWindow::View {
                 }
                 break;
             case WM_DRAWITEM:if(wp==dismissId||wp==cancelId){self->drawButton(*reinterpret_cast<DRAWITEMSTRUCT*>(lp));return TRUE;}break;
+            case WM_KEYDOWN:
+                if(wp==VK_ESCAPE){self->hide();return 0;}
+                if(wp==VK_TAB){
+                    auto next=GetNextDlgTabItem(w,GetFocus()==w?nullptr:GetFocus(),GetKeyState(VK_SHIFT)<0);
+                    if(next)SetFocus(next);
+                    return 0;
+                }
+                break;
             case WM_CLOSE:self->hide();return 0;
             case WM_TIMER:
                 if(wp==hideTimer){self->hide();return 0;}
@@ -254,38 +270,6 @@ void ProgressWindow::toggle(){
 }
 bool ProgressWindow::visible()const{return IsWindowVisible(view->hwnd);}
 #ifdef TN_RESIZE_TEST
-void verifyProgressWindow(){
-    ProgressWindow progress;
-    Payload item;item.paths={L"安装包.apk",L"照片.zip"};
-    auto task=progress.add(item);task->preparing();task->target(L"Pixel 9 Pro");
-    task->file(1,L"安装包.apk",128*1024*1024);
-    auto now=SendProgress::Clock::now();
-    task->bytes(1,40*1024*1024,128*1024*1024,false,now-std::chrono::seconds(1));
-    task->bytes(1,48*1024*1024,128*1024*1024,false,now);
-    progress.toggle();require(progress.visible());
-    progress.toggle();require(!progress.visible()&&task->snapshot().phase==SendPhase::Sending);
-    progress.toggle();require(progress.visible());
-    auto w=progress.view->hwnd;
-    require((GetWindowLongPtrW(w,GWL_STYLE)&WS_POPUP)&&(GetWindowLongPtrW(w,GWL_EXSTYLE)&WS_EX_TOPMOST));
-    require(task->snapshot().speed==8*1024*1024);
-    RedrawWindow(w,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW|RDW_ALLCHILDREN);
-    wchar_t preview[32768]{};
-    if(GetEnvironmentVariableW(L"TN_TEST_WORKSPACE_PREVIEW",preview,32768)){
-        RECT r{};GetClientRect(w,&r);HDC screen=GetDC(w),dc=CreateCompatibleDC(screen);
-        auto bitmap=CreateCompatibleBitmap(screen,r.right,r.bottom);require(dc&&bitmap);
-        auto previous=SelectObject(dc,bitmap);require(PrintWindow(w,dc,PW_CLIENTONLY));
-        SelectObject(dc,previous);DeleteDC(dc);ReleaseDC(w,screen);
-        Payload png;png.bitmap={bitmap,[](void* p){DeleteObject(p);}};encodeImage(png);
-        auto file=wstring(preview)+L"\\Windows-send-progress.png";
-        Handle f(CreateFileW(file.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));require(f);writeAll(f,png.png.data(),png.png.size());
-    }
-    SendMessageW(w,WM_CLOSE,0,0);require(!progress.visible()&&task->snapshot().phase==SendPhase::Sending);
-    progress.toggle();require(progress.visible()&&task->snapshot().fraction()==0.375);
-    auto cancel=progress.view->buttons.at(task->snapshot().id);
-    SendMessageW(cancel,BM_CLICK,0,0);require(task->snapshot().phase==SendPhase::Cancelling);
-    task->fail({});progress.view->update(false);
-    require(task->snapshot().phase==SendPhase::Cancelled&&progress.view->buttons.empty());
-    SendMessageW(w,WM_CLOSE,0,0);
-}
+#include "../../tests/desktop/windows/progress-ui.inc"
 #endif
 } // namespace tn

@@ -3,10 +3,11 @@
 HWND rail{};bool railDrag=false;int grab=0;
 struct Thumb {int top,size,travel;};
 Thumb thumb(int height)const{
-    int span=std::max(1,height-6);
+    int inset=MulDiv(3,dpi,96);
+    int span=std::max(1,height-2*inset);
     int n=std::min(span,std::max(MulDiv(24,dpi,96),MulDiv(span,viewport,std::max(1,total))));
     int travel=span-n;
-    return {3+MulDiv(travel,scroll,std::max(1,total-viewport)),n,travel};
+    return {inset+MulDiv(travel,scroll,std::max(1,total-viewport)),n,travel};
 }
 static LRESULT CALLBACK railProc(HWND w,UINT m,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR ref){
     auto& s=*(Window*)ref;RECT r{};GetClientRect(w,&r);auto t=s.thumb(r.bottom);
@@ -21,7 +22,7 @@ static LRESULT CALLBACK railProc(HWND w,UINT m,WPARAM wp,LPARAM lp,UINT_PTR id,D
         bool hot=s.railDrag||GetPropW(w,L"TailNova.RailHover");
         int side=MulDiv(hot?2:4,s.dpi,96);
         SelectObject(dc,GetStockObject(NULL_PEN));SelectObject(dc,GetStockObject(DC_BRUSH));
-        SetDCBrushColor(dc,rgb(hot?s.c.muted:(s.dark?0x606060:0xbababa)));
+        SetDCBrushColor(dc,rgb(hot?s.c.muted:blend(s.c.bg,s.c.muted,.55f)));
         int width=std::max(2,(int)r.right-2*side);
         RoundRect(dc,side,t.top,side+width,t.top+t.size,width,width);RestoreDC(dc,saved);
         if(m==WM_PAINT)EndPaint(w,&ps);
@@ -35,7 +36,7 @@ static LRESULT CALLBACK railProc(HWND w,UINT m,WPARAM wp,LPARAM lp,UINT_PTR id,D
     case WM_MOUSEMOVE:{
         if(!GetPropW(w,L"TailNova.RailHover")){SetPropW(w,L"TailNova.RailHover",(HANDLE)1);InvalidateRect(w,nullptr,FALSE);}
         TRACKMOUSEEVENT ev{sizeof ev,TME_LEAVE,w,0};TrackMouseEvent(&ev);
-        if(s.railDrag&&t.travel>0)s.scrollTo(MulDiv(std::clamp(y-s.grab-3,0,t.travel),s.total-s.viewport,t.travel));
+        if(s.railDrag&&t.travel>0)s.scrollTo(MulDiv(std::clamp(y-s.grab-MulDiv(3,s.dpi,96),0,t.travel),s.total-s.viewport,t.travel));
         return 0;
     }
     case WM_MOUSELEAVE:RemovePropW(w,L"TailNova.RailHover");InvalidateRect(w,nullptr,FALSE);return 0;

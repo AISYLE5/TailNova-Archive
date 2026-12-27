@@ -56,11 +56,15 @@ run 'Linux integration' stdbuf -oL -eL "$build/native-integration" "$fixture"
 run 'Independent ZIP verification' python3 "$suite/../common/fixture.py" verify "$fixture"
 run 'GTK clipboard' bash "$suite/gtk-fixture.sh" "$fixture" 1 "$build/clipboard-test" \
     "$fixture/image.png" "$fixture/test & 文本.txt" "$fixture/测试目录/中文.txt"
-run 'GTK account, sharing, palette and lifecycle' bash "$suite/gtk-fixture.sh" "$fixture" 1 "$build/account-ui-test"
-run 'GTK native folder picker' env TN_TEST_NATIVE_PICKER=1 GIO_USE_VFS=local GIO_USE_VOLUME_MONITOR=unix bash "$suite/gtk-fixture.sh" "$fixture" 1 "$build/account-ui-test" --sharing-native-picker
-run 'GTK HiDPI resize' bash "$suite/gtk-fixture.sh" "$fixture" 2 "$build/account-ui-test" --resize-only
-run 'GTK sharing: publication-only' env TN_TEST_CAPABILITY=share bash "$suite/gtk-fixture.sh" "$fixture" 1 "$build/account-ui-test" --sharing-permissions
-run 'GTK sharing: access-only' env TN_TEST_CAPABILITY=access bash "$suite/gtk-fixture.sh" "$fixture" 1 "$build/account-ui-test" --sharing-permissions
+ui=("$suite/gtk-fixture.sh" "$fixture")
+account="$build/account-ui-test"
+run 'GTK workspace' bash "${ui[@]}" 1 "$account"
+run 'GTK native folder picker' env TN_TEST_NATIVE_PICKER=1 GIO_USE_VFS=local GIO_USE_VOLUME_MONITOR=unix \
+    bash "${ui[@]}" 1 "$account" --sharing-native-picker
+run 'GTK HiDPI resize' bash "${ui[@]}" 2 "$account" --resize-only
+for mode in TN_TEST_CAPABILITY=share TN_TEST_CAPABILITY=access TN_TEST_SETUP_ONLY=1 TN_TEST_UNAVAILABLE=1; do
+    run "GTK sharing $mode" env "$mode" bash "${ui[@]}" 1 "$account" --sharing-permissions
+done
 run 'Mock Taildrive policy and LocalAPI' python3 "$suite/taildrive.py"
 run_optional 'Taildrive workspace pipe' python3 "$suite/drive-workspace.py"
 run 'Debian package layout' python3 "$suite/deb-layout.py"

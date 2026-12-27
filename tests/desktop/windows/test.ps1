@@ -22,14 +22,15 @@ function Run([string]$Exe, [string[]]$Arguments) {
 
 # Never inherit opt-ins that address a real installation, daemon, unit or
 # external fixture. Reintroduce only our own paths for the interop process.
-$optIns = @('TN_TEST_INSTALLED_SCM','TAILNOVA_TEST_ARCHIVE','TN_NETNS','TN_TEST_DIR',
-    'TN_NATIVE_TEST','TN_NATIVE_DIR','TN_NATIVE_FIXTURE')
+$optIns = @('TN_TEST_WORKSPACE_PREVIEW','TN_TEST_CONFLICT_PREVIEW','TN_TEST_SHELL_PICKER',
+    'TN_TEST_REFLOW','TN_TEST_TAILDRIVE_READONLY','TN_TEST_INSTALLED_SCM','TAILNOVA_TEST_ARCHIVE',
+    'TN_NETNS','TN_TEST_DIR','TN_NATIVE_TEST','TN_NATIVE_DIR','TN_NATIVE_FIXTURE')
 $goEnvironment = @{ GOOS='windows'; GOARCH=$arch; GOWORK='off'; GOTOOLCHAIN='local'; GOFLAGS=''; CGO_ENABLED=$(if ($arch -eq 'amd64') {'1'} else {'0'}) }
 $savedEnvironment = @{}
 try {
     foreach ($name in $optIns) {
         $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name,'Process')
-        [Environment]::SetEnvironmentVariable($name,$null,'Process')
+        Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
     }
     foreach ($name in $goEnvironment.Keys) {
         $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name,'Process')
@@ -51,7 +52,7 @@ try {
         throw "TailNova PE version does not match module.prop"
     }
     Write-Host 'PASS PE application version'
-    foreach ($image in 'flyout-test','tray-registration-test','start-pin-menu-test','native-tests','native-integration','desktop-transfer') {
+    foreach ($image in 'flyout-test','modern-prompt-test','tray-registration-test','start-pin-menu-test','native-tests','native-integration','desktop-transfer') {
         if (!(Test-Path -LiteralPath "$native/$image.exe" -PathType Leaf)) {throw "Missing $image.exe; rebuild with -Tests"}
     }
     Run $go @('-C',"$root/desktop/updater",'test','-count=1','./...')
@@ -66,6 +67,7 @@ try {
     try {
         Run python @($common,'create',$fixture)
         Run "$native/flyout-test.exe" @()
+        Run "$native/modern-prompt-test.exe" @()
         Run "$native/tray-registration-test.exe" @()
         Run "$native/start-pin-menu-test.exe" @('--signals')
         Run "$native/native-tests.exe" @($fixture)
@@ -90,6 +92,10 @@ try {
     Write-Host 'PASS Windows desktop'
 } finally {
     foreach ($name in $savedEnvironment.Keys) {
-        [Environment]::SetEnvironmentVariable($name,$savedEnvironment[$name],'Process')
+        if ($null -eq $savedEnvironment[$name]) {
+            Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable($name,$savedEnvironment[$name],'Process')
+        }
     }
 }

@@ -4,25 +4,63 @@
 #include <span>
 namespace tn::ui {
 enum class Page { Home, Network, Shares, Settings };
-constexpr int pageWidthLimit(Page p){return p==Page::Shares?1000:maxPageWidth;}
 inline constexpr Label sections[]={{TN_TEXT("主页"),TN_TEXT("Home")},{TN_TEXT("网络"),TN_TEXT("Network")},{TN_TEXT("共享"),TN_TEXT("Shares")},{TN_TEXT("设置"),TN_TEXT("Settings")}};
-inline constexpr int homeDeviceHeight=56,homeQuickHeight=44,homeFolderHeight=66;
-constexpr int homeConnectionHeight(bool compact){return compact?76:64;}
-constexpr int homeActionsHeight(bool compact){return (compact?2:1)*homeQuickHeight+(compact?8:0);}
-constexpr int homeShortcutHeight(bool compact){return compact?96:60;}
-constexpr int homeModeHeight(bool compact){return compact?76:52;}
-constexpr int homeHeight(bool compact,int count){
-    return 12+homeConnectionHeight(compact)+16+groupTitleHeight+homeActionsHeight(compact)+16+homeFolderHeight+homeShortcutHeight(compact)+16+groupTitleHeight+homeModeHeight(compact)+8+22+std::max(1,count)*homeDeviceHeight+16;
+inline constexpr int homeDeviceHeight=60,homeQuickHeight=38;
+inline constexpr int homeConnectionHeight=60,homeModeHeight=78;
+struct HomeLayout {
+    int connection,actions,clipboard,files,mode,hint,devices,bottom;
+};
+constexpr HomeLayout homeLayout(int count,int identityHeight){
+    const int actions=sectionTop+identityHeight+12;
+    const int clipboard=actions+44;
+    const int files=clipboard+homeQuickHeight+8;
+    const int mode=files+homeQuickHeight+12;
+    const int hint=mode+homeModeHeight;
+    const int devices=hint+28;
+    return {sectionTop,actions,clipboard,files,mode,hint,devices,devices+std::max(1,count)*homeDeviceHeight+16};
 }
+constexpr int homeHeight(int count){
+    return homeLayout(count,homeConnectionHeight).bottom;
+}
+inline Text modeHint(bool checked,bool compact){
+    if(checked)return compact?tr(TN_TEXT("仅发给勾选的设备"),TN_TEXT("Only checked devices")):
+        tr(TN_TEXT("仅发给勾选的设备，向离线设备发送会失败。"),TN_TEXT("Send to checked devices only. Transfers to offline devices will fail."));
+    return compact?tr(TN_TEXT("发送时另选在线设备"),TN_TEXT("Pick when sending")):
+        tr(TN_TEXT("每次发送时选择在线设备。"),TN_TEXT("Choose online devices each time you send."));
+}
+
+// A pending edit never replaces the last confirmed preference. Approval
+// of advertised routes is not exposed by NetworkPrefs.
+struct NetworkFeedback {
+    std::optional<NetworkSetting> target;
+    string scope;
+    bool failed=false;
+    NativeString reason;
+    void begin(NetworkSetting edit,const string& identity){target=edit;scope=identity;failed=false;reason.clear();}
+    void complete(bool success,const NativeString& error={}){
+        if(success)*this={};else {failed=true;reason=error;}
+    }
+    bool matches(const Devices& model,Control control)const{
+        return target&&scope==model.identity&&networkControl(control)&&control<=Control::ShieldsUp&&setting(control)==*target;
+    }
+    NativeString detail(const Devices& model,Control control)const{
+        if(matches(model,control)&&failed&&!reason.empty())return reason;
+        if(matches(model,control))return failed?tr(TN_TEXT("应用失败，请检查设置后重试"),TN_TEXT("Apply failed. Check and retry.")):
+            tr(TN_TEXT("正在应用…"),TN_TEXT("Applying…"));
+        return model.networkHint(control);
+    }
+};
 
 // Shared information architecture. System pickers remain native.
 namespace share {
 inline constexpr auto policyUrl=TN_TEXT("https://console.tailscale.com/admin/acls/file");
 inline constexpr auto webdavAddress=TN_TEXT("http://100.100.100.100:8080/");
 inline constexpr Label webdavLabel{TN_TEXT("WebDAV 地址"),TN_TEXT("WebDAV address")};
+inline constexpr Label accessEnabled{TN_TEXT("访问已开通"),TN_TEXT("Access enabled")};
 inline constexpr Label copyWebdav{TN_TEXT("复制地址"),TN_TEXT("Copy address")};
 inline constexpr Label webdavCopied{TN_TEXT("WebDAV 地址已复制。"),TN_TEXT("WebDAV address copied.")};
-inline constexpr Label stopHint{TN_TEXT("停止共享只撤销共享，不会删除本地文件。"),TN_TEXT("Stop sharing removes access, not the local files.")};
+inline constexpr Label confirmStop{TN_TEXT("确认停止共享"),TN_TEXT("Confirm stop sharing")};
+inline constexpr Label stopHint{TN_TEXT("停止共享只撤销共享，不会删除本地文件。"),TN_TEXT("Devices will lose access. Local files will stay on this computer.")};
 inline constexpr Label add{TN_TEXT("添加文件夹"),TN_TEXT("Add folder")},
     folders{TN_TEXT("共享文件夹"),TN_TEXT("Shared folders")},
     noFolders{TN_TEXT("还没有共享文件夹"),TN_TEXT("No shared folders yet")},
@@ -74,19 +112,25 @@ inline NativeString conflictMessage(){
 // Shared content order and geometry, used by both native settings surfaces.
 // Keep row definitions in one place, not in separate Windows and GTK layouts.
 struct Group {Label title;std::span<const Control> controls;};
-inline constexpr Control accountGroup[]={Control::Account};
-inline constexpr Control applicationGroup[]={Control::Autostart,Control::AppUpdate,Control::CoreUpdate};
-inline constexpr Control routingGroup[]={Control::ExitNode,Control::ExitLAN,Control::BypassRoutes,Control::AdvertiseExit,Control::AdvertiseRoutes,Control::AcceptRoutes};
+inline constexpr Control accountGroup[]={Control::Account,Control::Autostart};
+inline constexpr Control transferGroup[]={Control::Folder,Control::Shortcut};
+inline constexpr Control updateGroup[]={Control::AppUpdate,Control::CoreUpdate};
+inline constexpr Control exitGroup[]={Control::ExitNode,Control::ExitLAN,Control::BypassRoutes,Control::AdvertiseExit};
+inline constexpr Control subnetGroup[]={Control::AcceptRoutes,Control::AdvertiseRoutes};
 inline constexpr Control securityGroup[]={Control::AcceptDNS,Control::ShieldsUp};
-inline constexpr Control addressGroup[]={Control::IPv4,Control::IPv6,Control::AdminConsole,Control::DNSConsole};
+inline constexpr Control addressGroup[]={Control::IPv4,Control::IPv6};
+inline constexpr Control managementGroup[]={Control::AdminConsole,Control::DNSConsole};
 inline constexpr Group settingsGroups[]={
-    {{TN_TEXT("账号"),TN_TEXT("Account")},accountGroup},
-    {{TN_TEXT("应用与更新"),TN_TEXT("Application & updates")},applicationGroup},
+    {{TN_TEXT("账号与启动"),TN_TEXT("Account & startup")},accountGroup},
+    {{TN_TEXT("文件与剪贴板"),TN_TEXT("Files & clipboard")},transferGroup},
+    {{TN_TEXT("版本与更新"),TN_TEXT("Versions & updates")},updateGroup},
 };
 inline constexpr Group networkGroups[]={
-    {{TN_TEXT("出口与路由"),TN_TEXT("Exit nodes & routes")},routingGroup},
+    {{TN_TEXT("出口节点"),TN_TEXT("Exit node")},exitGroup},
+    {{TN_TEXT("子网路由"),TN_TEXT("Subnet routes")},subnetGroup},
     {{TN_TEXT("DNS 与安全"),TN_TEXT("DNS & security")},securityGroup},
-    {{TN_TEXT("本机地址与管理"),TN_TEXT("Addresses & management")},addressGroup},
+    {{TN_TEXT("本机地址"),TN_TEXT("Local addresses")},addressGroup},
+    {{TN_TEXT("管理控制台"),TN_TEXT("Administration")},managementGroup},
 };
 constexpr auto groups(Page page)->std::span<const Group>{
     if(page==Page::Settings)return settingsGroups;
@@ -101,11 +145,12 @@ constexpr Row rowFor(Control control){
 constexpr int groupHeight(const Group& group,bool compact){
     int height=0;for(auto control:group.controls)height+=rowHeight(rowFor(control),compact);return height;
 }
-constexpr int sectionHeight(Page page,bool compact){
+constexpr int sectionHeight(std::span<const Group> items,bool compact){
     int height=sectionTop;
-    for(auto& group:groups(page))height+=groupTitleHeight+groupHeight(group,compact)+groupGap;
+    for(auto& group:items)height+=groupTitleHeight+groupHeight(group,compact)+groupGap;
     return height;
 }
+constexpr int sectionHeight(Page page,bool compact){return sectionHeight(groups(page),compact);}
 constexpr int rowTop(Page page,Control control,bool compact){
     int y=sectionTop;
     for(auto& group:groups(page)){
@@ -115,9 +160,8 @@ constexpr int rowTop(Page page,Control control,bool compact){
     }
     return y;
 }
-template<class View> void section(View& view,Page page,bool compact=false){
-    int y=sectionTop;
-    for(auto& group:groups(page)){
+template<class View> void section(View& view,std::span<const Group> items,bool compact=false,int y=sectionTop){
+    for(auto& group:items){
         view.group(group.title,y);y+=groupTitleHeight;
         view.card(y,groupHeight(group,compact));
         for(auto control:group.controls){

@@ -12,7 +12,6 @@
 #define TD_OWN 212
 #define TD_LABEL 213
 
-#define TD_HINT 215
 #define TD_EMPTY 216
 #define TD_NET_HINT 217
 #define TD_PATH 219
@@ -24,7 +23,6 @@
 #define TD_RULE 234
 #define TD_RAIL_CAP 236
 #define TD_KICKER 237
-#define TD_FORM_TITLE 238
 
 #define TD_SETUP_NOTE 239
 #define TD_EDITOR_HINT 240

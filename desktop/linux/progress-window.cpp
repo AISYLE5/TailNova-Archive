@@ -16,6 +16,7 @@ struct ProgressWindow::View {
     struct Row {
         GtkWidget *card=nullptr,*name=nullptr,*status=nullptr,*bar=nullptr,*detail=nullptr,*speed=nullptr,*cancel=nullptr;
         std::optional<SendPhase> phase;
+        string target;
     };
     ProgressBook& book;
     GtkApplication* app;
@@ -143,6 +144,12 @@ struct ProgressWindow::View {
         gtk_window_set_hide_on_close(win,TRUE);gtk_window_set_default_size(win,360,-1);
         gtk_widget_add_css_class(GTK_WIDGET(win),"tn-window");
         gtk_widget_add_css_class(GTK_WIDGET(win),"tn-progress");
+        auto keys=gtk_event_controller_key_new();
+        g_signal_connect(keys,"key-pressed",G_CALLBACK(+[](GtkEventControllerKey*,guint key,guint,GdkModifierType,gpointer data)->gboolean{
+            if(key!=GDK_KEY_Escape)return FALSE;
+            static_cast<View*>(data)->dismiss();return TRUE;
+        }),this);
+        gtk_widget_add_controller(GTK_WIDGET(win),keys);
         auto box=gtk_box_new(GTK_ORIENTATION_VERTICAL,0);
         gtk_widget_set_margin_start(box,14);gtk_widget_set_margin_end(box,14);
         gtk_widget_set_margin_top(box,5);gtk_widget_set_margin_bottom(box,12);
@@ -193,7 +200,13 @@ struct ProgressWindow::View {
     }
     void updateRow(Row& ui,const SendInfo& data,bool single){
         auto name=data.file.empty()?data.label:data.file;
-        if(set(ui.name,name))gtk_widget_set_tooltip_text(ui.name,name.c_str());
+        if(set(ui.name,name)||ui.target!=data.target){
+            ui.target=data.target;
+            gtk_widget_set_tooltip_text(ui.name,name.c_str());
+            auto action=string(tr("取消发送","Cancel transfer"))+" · "+name;
+            if(!ui.target.empty())action+=" · "+ui.target;
+            gtk_accessible_update_property(GTK_ACCESSIBLE(ui.cancel),GTK_ACCESSIBLE_PROPERTY_LABEL,action.c_str(),-1);
+        }
         gtk_widget_set_visible(ui.status,!single);
         if(!single)status(ui.status,sendStatus(data),data.phase);
         if(ui.phase!=data.phase){

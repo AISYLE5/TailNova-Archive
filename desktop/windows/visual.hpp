@@ -2,6 +2,7 @@
 #pragma once
 #include "native.hpp"
 #include "../common/theme.hpp"
+#include "../common/icons.hpp"
 #include <d2d1.h>
 #include <dwrite.h>
 
@@ -19,6 +20,10 @@ inline bool contrastMode(){
     HIGHCONTRASTW hc{sizeof hc};
     return SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof hc,&hc,0)&&(hc.dwFlags&HCF_HIGHCONTRASTON);
 }
+inline bool animationsEnabled(){
+    BOOL enabled=FALSE;
+    return !contrastMode()&&SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0)&&enabled;
+}
 inline unsigned systemRole(int index){
     COLORREF c=GetSysColor(index);
     return (unsigned(GetRValue(c))<<16)|(unsigned(GetGValue(c))<<8)|unsigned(GetBValue(c));
@@ -26,7 +31,7 @@ inline unsigned systemRole(int index){
 inline Color palette(bool dark){
     if(!contrastMode())return dark?night:day;
     auto bg=systemRole(COLOR_WINDOW),fg=systemRole(COLOR_WINDOWTEXT),sel=systemRole(COLOR_HIGHLIGHT);
-    return {bg,bg,fg,fg,fg,fg,systemRole(COLOR_BTNFACE),sel,sel,systemRole(COLOR_HIGHLIGHTTEXT),fg,fg,bg};
+    return {bg,bg,fg,fg,fg,fg,systemRole(COLOR_BTNFACE),sel,sel,systemRole(COLOR_HIGHLIGHTTEXT),fg,fg,bg,fg,sel,bg,fg,bg};
 }
 inline wstring keyLabel(DWORD code) {
     if (!code) return tr(L"已停用",L"Disabled");
@@ -39,7 +44,8 @@ struct Canvas {
     ComPtr<IDWriteFactory> write;
     ComPtr<ID2D1DCRenderTarget> dc;
     ComPtr<ID2D1SolidColorBrush> brush;
-    ComPtr<IDWriteTextFormat> fonts[7][3];
+    ComPtr<IDWriteTextFormat> fonts[6][3];
+    ComPtr<ID2D1StrokeStyle> iconStroke;
     Canvas() {
         check(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,factory.GetAddressOf()));
         check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),
@@ -66,23 +72,24 @@ struct Canvas {
     void line(float x,float y,float X,float Y,unsigned color,float weight=1) {
         dc->DrawLine({x,y},{X,Y},paint(color),weight);
     }
-    void folder(float x,float y,unsigned ink){
-        ComPtr<ID2D1PathGeometry> path;ComPtr<ID2D1GeometrySink> sink;
-        if(FAILED(factory->CreatePathGeometry(&path))||FAILED(path->Open(&sink)))return;
-        auto pt=[&](float a,float b){return D2D1::Point2F(x+a,y+b);};
-        auto arc=[&](float a,float b,float c,float d){sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(pt(a,b),pt(c,d)));};
-        sink->BeginFigure(pt(2,3),D2D1_FIGURE_BEGIN_HOLLOW);sink->AddLine(pt(7,3));arc(8,3,9,4);
-        sink->AddLine(pt(10,5));sink->AddLine(pt(16,5));arc(18,5,18,7);sink->AddLine(pt(18,14));
-        arc(18,16,16,16);sink->AddLine(pt(2,16));arc(0,16,0,14);sink->AddLine(pt(0,5));arc(0,3,2,3);
-        sink->EndFigure(D2D1_FIGURE_END_CLOSED);if(SUCCEEDED(sink->Close()))dc->DrawGeometry(path.Get(),paint(ink),1.5f);
+    void icon(ui::Icon symbol,float x,float y,unsigned color){
+        if(!iconStroke){
+            auto style=D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND,D2D1_CAP_STYLE_ROUND);
+            check(factory->CreateStrokeStyle(style,nullptr,0,&iconStroke));
+        }
+        auto ink=paint(color);
+        ui::drawIcon(symbol,[&](float a,float b,float c,float d){
+            dc->DrawLine({x+a,y+b},{x+c,y+d},ink,1.5f,iconStroke.Get());
+        },[&](float a,float b,float c,float d,float radius){
+            dc->DrawRoundedRectangle(D2D1::RoundedRect({x+a,y+b,x+c,y+d},radius,radius),ink,1.5f);
+        });
     }
-    enum Style { Label,Small,Body,Medium,Heading,Title,Symbol };
-    void text(const wstring& s,Rect r,unsigned color,Style style=Body,bool center=false,bool right=false) {
-        int align=right?2:center?1:0;
+    enum Style { Label,Small,Body,Medium,Heading,Title };
+    IDWriteTextFormat* textFormat(Style style,int align) {
         auto& font=fonts[style][align];
         if (!font) {
-            constexpr float sizes[]={12,13,14,14,16,23,17};
-            check(write->CreateTextFormat(style==Symbol?L"Segoe MDL2 Assets":chinese?L"Microsoft YaHei UI":L"Segoe UI",
+            constexpr float sizes[]={12,13,14,14,16,23};
+            check(write->CreateTextFormat(chinese?L"Microsoft YaHei UI":L"Segoe UI",
                 nullptr,(style==Label || (style>=Medium && style<=Title))?DWRITE_FONT_WEIGHT_SEMI_BOLD:DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,sizes[style],chinese?L"zh-CN":L"en-US",&font));
             font->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -92,7 +99,10 @@ struct Canvas {
             DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};
             if (SUCCEEDED(write->CreateEllipsisTrimmingSign(font.Get(),&mark))) font->SetTrimming(&trim,mark.Get());
         }
-        dc->DrawText(s.c_str(),s.size(),font.Get(),r,paint(color),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        return font.Get();
+    }
+    void text(const wstring& s,Rect r,unsigned color,Style style=Body,bool center=false,bool right=false) {
+        dc->DrawText(s.c_str(),s.size(),textFormat(style,right?2:center?1:0),r,paint(color),D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
 };
 } // namespace tn::visual

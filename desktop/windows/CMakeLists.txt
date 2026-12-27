@@ -18,7 +18,7 @@ target_include_directories(deflate PUBLIC "${ZLIB_SOURCE}")
 add_library(bridge STATIC start-pin.cpp flyout.cpp taildrive.cpp modern-prompt.cpp)
 target_compile_definitions(bridge PUBLIC UNICODE _UNICODE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 target_include_directories(bridge PUBLIC .)
-target_link_libraries(bridge PUBLIC deflate ole32 oleaut32 uuid shell32 user32 advapi32
+target_link_libraries(bridge PUBLIC deflate ole32 oleaut32 oleacc uuid shell32 user32 advapi32
     gdi32 windowscodecs bcrypt iphlpapi ws2_32 shlwapi d2d1 dwrite dwmapi uxtheme wtsapi32 comctl32)
 set_property(SOURCE native.rc APPEND PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tailnova.ico;${CMAKE_CURRENT_SOURCE_DIR}/tailnova.manifest")
 add_executable(TailNova WIN32 main.cpp native.rc)

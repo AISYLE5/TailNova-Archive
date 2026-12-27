@@ -183,7 +183,8 @@ void Core::refresh(bool quiet,bool all) {
     if (refreshThread.joinable()) refreshThread.join();
     refreshing=true;quietRefreshing=quiet;
     bool withPrefs=all||networkPage;
-    if(!quiet){model={};if(all)model.subtitle=ui::refreshing.get();applyNetworkUi();}
+    if(all&&!quiet)networkFeedback={};
+    if(!quiet)applyNetworkUi();
     auto epoch=statusEpoch;
     refreshThread=std::thread([this,withPrefs,epoch]{
         auto result=ui::Devices::load(withPrefs);
@@ -205,6 +206,11 @@ void Core::refresh(bool quiet,bool all) {
 
 void Core::networkResult(ui::Devices result,bool withPrefs) {
     refreshing = false;
+    if(result.identity!=networkFeedback.scope)networkFeedback={};
+    // A status-only reply carries no preferences. Keep the last confirmed
+    // values for this identity until the full network read completes.
+    if(!withPrefs&&result.signedIn&&result.identity==model.identity)
+        result.prefs=std::move(model.prefs);
     model = std::move(result);
     applyNetworkUi();
     picker.devicesUpdated(model);
@@ -217,6 +223,11 @@ void Core::changeNetworkPreference(NetworkSetting setting,const string& value){
     if(setting==NetworkSetting::BypassRoutes&&!model.bypassEditable()){applyNetworkUi();toast(tr("当前核心不支持绕行规则。","Bypass rules are unavailable for the current core."),true);return;}
     if(!networkAvailable()){applyNetworkUi();toast(tr("请等待当前网络操作完成后重试。","Wait for the current network operation and try again."),true);return;}
     if(refreshThread.joinable())refreshThread.join();
+    auto target=std::find_if(std::begin(ui::networkRows),std::end(ui::networkRows),[&](auto row){
+        return row.control<=ui::Control::ShieldsUp&&ui::setting(row.control)==setting;
+    });
+    if(target==std::end(ui::networkRows)||!model.canChange(target->control)){applyNetworkUi();return;}
+    networkFeedback.begin(setting,model.identity);
     networkPending=true;refreshing=true;
     auto scope=model.identity;auto epoch=statusEpoch;
     applyNetworkUi();
@@ -228,9 +239,14 @@ void Core::changeNetworkPreference(NetworkSetting setting,const string& value){
         catch(...){result->error=tr("网络设置未完成。","Network setting not completed.");}
         post([result,epoch](Core& c){
             c.networkPending=false;c.refreshing=false;
-            if(epoch!=c.statusEpoch){c.scheduleRefresh();return;}
+            if(epoch!=c.statusEpoch){c.networkFeedback={};c.applyNetworkUi();c.scheduleRefresh();return;}
+            c.networkFeedback.complete(result->error.empty(),result->error);
             if(result->error.empty())c.networkResult(std::move(result->model),true);
-            else {c.toast(result->error,true);c.refresh();}
+            else {
+                c.toast(result->error,true);
+                c.refresh(true,true);
+                c.applyNetworkUi();
+            }
         });
     });
 }

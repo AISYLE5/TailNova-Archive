@@ -8,6 +8,7 @@
 #include "progress-window.hpp"
 #include <gtk/gtk.h>
 #include <future>
+#include <map>
 #include <memory>
 #include <thread>
 
@@ -70,6 +71,7 @@ public:
     bool refreshing=false,quietRefreshing=false,refreshAllQueued=false;
     bool networkPage=false, networkPending=false, networkDialog=false;
     GtkWidget *networkRows[ui::networkCount]{},*networkActions[ui::networkCount]{};
+    ui::NetworkFeedback networkFeedback;
     GtkWidget* exitButton=nullptr;
     vector<std::pair<string,string>> exitChoices;
     bool updatingUi = false;
@@ -85,14 +87,19 @@ public:
     GtkWidget* heroSubtitle = nullptr;
     GtkWidget* heroDot = nullptr;
     GtkWidget *refreshButton=nullptr,*refreshLabel=nullptr;
+    bool sidebarCollapsed=false;
+    guint sidebarTick=0;
+    int sidebarFrom=0;
+    gint64 sidebarStart=0;
+    GtkWidget *sidebarToggle=nullptr;
     GtkWidget *sidebar=nullptr,*sidebarScroll=nullptr,*brandLabel=nullptr,*navVersion=nullptr,*pageTitle=nullptr;
     GtkWidget *navButtons[ui::pageCount]{},*navLabels[ui::pageCount]{};
-    GtkWidget *homeIdentity=nullptr,*homeIcon=nullptr;
-    GtkWidget *homeActions=nullptr,*homeSend=nullptr,*homeProgress=nullptr;
+    GtkWidget *homeActions=nullptr,*homeSend=nullptr,*homeFiles=nullptr,*homeProgress=nullptr,*progressLabel=nullptr;
     GtkWidget *homeMode=nullptr,*chooseMode=nullptr,*checkedMode=nullptr;
     GtkWidget *commandActions=nullptr,*copyStop=nullptr,*copyStart=nullptr;
-    GtkWidget *homeAccount=nullptr,*homeDevices=nullptr,*homeFolder=nullptr;
-    vector<std::pair<string,string>> homePeerRows;
+    GtkWidget *homeAccount=nullptr,*homeDevices=nullptr,*modeHint=nullptr,*emptyDevices=nullptr;
+    struct PeerRow {GtkWidget *row,*peerSwitch,*icon;};
+    std::map<string,PeerRow> homePeerRows;
     vector<GtkWidget*> pageBodies, heroDots, heroSubtitles, heroCounts, heroWarnings, rowIcons;
     bool serviceConflict=false,coreUpdatePending=false;
     GtkWidget* accountRow=nullptr;

@@ -71,6 +71,47 @@ PeerKeys Devices::onlineSelection(const PeerKeys& selected) const {
     return keys;
 }
 
+NativeString Devices::onlineSummary() const {
+    return nativeString(std::to_string(count()))+tr(TN_TEXT(" 台在线"),TN_TEXT(" online"));
+}
+NativeString Devices::emptyMessage() const {
+    if(busy())return refreshing.get();
+    if(state==State::Connected)return tr(TN_TEXT("此账号下没有其他可接收的设备"),TN_TEXT("No other eligible devices on this account"));
+    if(serviceReady&&!signedIn)return tr(TN_TEXT("在设置中登录以查看设备"),TN_TEXT("Sign in from Settings to see devices"));
+    return tr(TN_TEXT("连接网络后查看设备"),TN_TEXT("Connect to see devices"));
+}
+bool Devices::canChange(Control c) const {
+    if(!networkEditable()||!networkControl(c)||c>Control::ShieldsUp)return false;
+    switch(c){
+    case Control::ExitLAN:return prefs->usingExit();
+    case Control::ExitNode:return !prefs->advertiseExit||prefs->usingExit();
+    case Control::AdvertiseExit:return !prefs->usingExit()||prefs->advertiseExit;
+    case Control::BypassRoutes:return bypassEditable();
+    default:return true;
+    }
+}
+NativeString Devices::networkHint(Control c) const {
+    if(!networkEditable())return unavailable.get();
+    switch(c){
+    case Control::ExitNode:
+        if(!canChange(c))return tr(TN_TEXT("请先关闭本机出口"),TN_TEXT("Stop offering this device as an exit first"));
+        return exitLabel();
+    case Control::ExitLAN:
+        if(!canChange(c))return tr(TN_TEXT("需先选择出口节点"),TN_TEXT("Choose an exit node first"));
+        break;
+    case Control::BypassRoutes:return bypassLabel();
+    case Control::AdvertiseExit:
+        if(!canChange(c))return tr(TN_TEXT("请先取消所选出口节点"),TN_TEXT("Clear the selected exit node first"));
+        if(prefs->advertiseExit)return tr(TN_TEXT("已发布 · 请在管理台检查审批"),TN_TEXT("Advertised · Check approval in admin"));
+        return tr(TN_TEXT("未启用 · 发布后需审批"),TN_TEXT("Off · Requires admin approval"));
+    case Control::AdvertiseRoutes:
+        if(!prefs->routes.empty())return NativeString(tr(TN_TEXT("请核对审批 · "),TN_TEXT("Check approval · ")))+routeLabel();
+        return routeLabel();
+    default:break;
+    }
+    return prefs->enabled(setting(c))?tr(TN_TEXT("已启用"),TN_TEXT("On")):tr(TN_TEXT("未启用"),TN_TEXT("Off"));
+}
+
 NativeString Devices::exitPeerLabel(const ExitPeer& node){
     auto text=node.name+nativeString(" · ")+nativeString(node.address());
     if(!node.online)text+=tr(TN_TEXT(" · 离线"),TN_TEXT(" · offline"));

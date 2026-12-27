@@ -4,6 +4,7 @@
 #include "../../../desktop/common/clipboard.hpp"
 #include "queue.hpp"
 #include "../common/desktop-status.hpp"
+#include "../common/desktop-ui.hpp"
 #include "../../../desktop/common/status-events.hpp"
 #include "transport.hpp"
 #include <atomic>
