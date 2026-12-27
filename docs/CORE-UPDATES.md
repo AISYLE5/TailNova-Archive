@@ -61,7 +61,7 @@ go -C tools/android/core test -mod=readonly -count=1 ./bridge
 python3 tests/android/check_core.py dist --seed build/seed-bin/tailscaled-arm64
 ```
 
-[android-core-update.yml](../.github/workflows/android-core-update.yml) 每日 16:00 UTC（北京时间次日 00:00）解析上游稳定 Release；定时任务只有版本高于已发布清单或清单明确尚未发布时才构建。手动触发可指定 `tag`，留空解析最新稳定 Release。
+[core-update.yml](../.github/workflows/core-update.yml) 每日 16:00 UTC（北京时间次日 00:00）解析上游稳定 Release；定时任务只有版本高于已发布清单或清单明确尚未发布时才构建。手动触发时选择 `platform=android` 或 `both`，可指定 `version`（可带 v 前缀），留空解析最新稳定 Release。
 
 构建作业仅需内容读取权限，运行 Go 主机回归、归档夹具、移植构建和核心成品检查，生成 `android-core-candidate`。手动触发的 `publish` 默认 true；仅构建验证时选择 false。发布作业从最新 main 复核候选，更新成功后追加 `tailscale_<版本>_arm64.tgz` 及 `.sha256`、`.LICENSE`、`.json` 三个同名附属资产；最后用 [feed.py](../tools/android/core/feed.py) 在候选元数据上补充 `repo`、`publishedAtEpoch` 并推进公开清单。手动构建可上传旧版本资产，但不会回退清单；相同版本不修改发布时间。故障报告作业独立拥有 Issue 写权限。
 
@@ -101,11 +101,11 @@ Windows 的 [安装事务](../desktop/windows/install-transaction.ps1) 与核心
 
 ### 桌面候选包和工作流
 
-[desktop-core-update.yml](../.github/workflows/desktop-core-update.yml) 支持三类触发：
+[core-update.yml](../.github/workflows/core-update.yml) 支持三类触发：
 
 - 定时（每日 16:00 UTC）：检查上游稳定 Release，候选必须不低于构建锁、且比公开清单更新；
 - 正式应用 Release 发布（排除 prerelease 和 `core`）：按构建锁版本、修订 r1 判断是否需要核心候选；
-- 手动：指定 version（留空使用构建锁）、revision（默认 1）及 publish（默认 true；只验证时设 false）。
+- 手动：选择 `platform=desktop` 或 `both`，指定 version（留空时仅桌面端使用构建锁，双端使用上游最新稳定版）、revision（默认 1）及 publish（默认 true；只验证时设 false）。
 
 准备作业只解析一次版本和锁，执行共享打包及更新器测试。四平台矩阵使用同一锁编译核心和生成 ZIP；原生 Windows ARM64 对真实候选包执行更新事务测试及 CLI/daemon 冒烟；汇总作业校验四平台资产、构建清单，并在 Linux AMD64 执行更新事务测试。所有步骤成功才上传 `desktop-core-release-candidate` 供发布作业消费。工作流不修改仓库中已提交的构建锁。
 
@@ -123,9 +123,9 @@ python tools/desktop/release.py feed 1.106.6 1 dist/core-v1.106.6-r1
 
 ## 公开发布的一致性
 
-两工作流的发布作业使用共同并发组 `tailnova-core-publication`，且只有发布作业拥有内容写权限。[core_release.py](../tools/core_release.py) 初次创建非 Latest 的预发行草稿，读取并核对远端资产，上传缺失的版本化资产，确认 GitHub 返回的大小、SHA-256 和 uploaded 状态后公开草稿。已存在同名资产必须完全匹配，绝不覆盖；固定 Release 必须允许追加，不可变 Release 将导致发布失败。
+定时任务只解析一次上游版本，Android 和桌面端分别判断是否需要构建。手动触发默认选择 `both`。两端共用一个发布作业，使用并发组 `tailnova-core-publication`，且只有发布作业拥有内容写权限。[core_release.py](../tools/core_release.py) 初次创建非 Latest 的预发行草稿，读取并核对远端资产，上传缺失的版本化资产，确认 GitHub 返回的大小、SHA-256 和 uploaded 状态后公开草稿。已存在同名资产必须完全匹配，绝不覆盖；固定 Release 必须允许追加，不可变 Release 将导致发布失败。
 
-资产验证完成后，从最新 main 复核并推进对应公开清单。分支在此期间被推进时，最多尝试三次，均从新 main 重查，不强制推送、不降低版本（桌面含修订）。桌面旧版或相同版本/修订不进入发布。两条工作流不删除历史资产、不替换应用安装包，也不会在核心发布失败时推进清单。
+发布作业从最新 main 复核各端已验证的资产，将有更新的清单合并为一次提交。单端构建或资产发布失败时，另一端仍可独立更新。没有清单变化时不提交。分支在此期间被推进时，最多尝试三次，均从新 main 重查，不强制推送、不降低版本（桌面含修订）。桌面旧版或相同版本/修订不进入发布。工作流保留历史资产和应用安装包。
 
 ## 更新验证
 

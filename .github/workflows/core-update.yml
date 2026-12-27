@@ -1,5 +1,4 @@
-name: desktop-core-update
-# Build and verify privately; publish only after every target passes.
+name: core-update
 on:
   release:
     types: [published]
@@ -8,8 +7,13 @@ on:
     - cron: '0 16 * * *'
   workflow_dispatch:
     inputs:
+      platform:
+        description: 'Core targets'
+        type: choice
+        options: [both, android, desktop]
+        default: both
       version:
-        description: 'Stable Tailscale x.y.z; blank uses the reviewed desktop lock'
+        description: 'Stable x.y.z or vx.y.z; blank uses latest except desktop-only (reviewed lock)'
         required: false
       revision:
         description: 'Packaging revision within this upstream version'
@@ -21,8 +25,90 @@ on:
         default: true
 permissions: {contents: read}
 jobs:
-  prepare:
+  resolve:
     if: github.event_name != 'release' || (!github.event.release.prerelease && github.event.release.tag_name != 'core')
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.src.outputs.version }}
+    steps:
+      - name: Resolve upstream version once for both platforms
+        id: src
+        env:
+          EVENT: ${{ github.event_name }}
+          PLATFORM: ${{ inputs.platform }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$VERSION" && ( "$EVENT" == release || "$PLATFORM" == desktop ) ]]; then
+            exit 0
+          fi
+          tag="$VERSION"
+          if [ -z "$tag" ]; then
+            url=$(curl --retry 2 --max-time 30 -fsSL -o /dev/null -w '%{url_effective}' \
+              https://github.com/tailscale/tailscale/releases/latest)
+            tag="${url##*/}"
+          fi
+          tag="v${tag#v}"
+          [[ "$tag" =~ ^v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]] || { echo "Invalid stable upstream tag" >&2; exit 1; }
+
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+  android:
+    needs: resolve
+    if: github.event_name != 'release' && inputs.platform != 'desktop'
+    runs-on: ubuntu-latest
+    outputs:
+      needed: ${{ steps.src.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: Check Android feed
+        id: src
+        env:
+          EVENT: ${{ github.event_name }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          needed=true
+          if [ "$EVENT" = schedule ]; then
+            state=$(python3 tools/android/core/feed.py compare "$VERSION" feeds/android-core-update.json "$GITHUB_REPOSITORY")
+            if [ "$state" != newer ]; then needed=false; fi
+          fi
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v5
+        if: steps.src.outputs.needed == 'true'
+        with:
+          go-version-file: tools/android/core/go.mod
+          cache: false
+
+      - name: Build and verify binaries
+        if: steps.src.outputs.needed == 'true'
+        env:
+          TAG: v${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          go -C tools/android/core test -mod=readonly -count=1 ./bridge
+          python3 tests/android/artifact-fixture.py
+          ./tools/android/core/build-binaries.sh "$TAG"
+          python3 tests/android/check_core.py dist --seed build/seed-bin/tailscaled-arm64
+          cp LICENSE dist/
+
+      - uses: actions/upload-artifact@v4
+        if: steps.src.outputs.needed == 'true'
+        with:
+          name: android-core-candidate
+          path: |
+            dist/tailscale_*.tgz
+            dist/SHA256SUMS
+            dist/latest.json
+            dist/LICENSE
+          if-no-files-found: error
+          compression-level: 0
+
+  prepare:
+    needs: resolve
+    if: inputs.platform != 'android'
     runs-on: ubuntu-24.04
     outputs:
       needed: ${{ steps.gate.outputs.needed }}
@@ -35,17 +121,12 @@ jobs:
         id: gate
         env:
           EVENT: ${{ github.event_name }}
-          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_VERSION: ${{ needs.resolve.outputs.version }}
         run: |
           set -euo pipefail
           needed=true
-          requested="${INPUT_VERSION:-}"
+          requested="$INPUT_VERSION"
           if [ "$EVENT" = schedule ]; then
-            url=$(curl --retry 2 --max-time 30 -fsSL -o /dev/null -w '%{url_effective}' \
-              https://github.com/tailscale/tailscale/releases/latest)
-            tag="${url##*/}"
-            [[ "$tag" =~ ^v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]] || { echo "Invalid stable upstream tag" >&2; exit 1; }
-            requested="${tag#v}"
             needed=$(python3 - "$requested" <<'PY'
           import json, sys
           from tools.desktop.release import needs_upstream_candidate
@@ -62,11 +143,7 @@ jobs:
           PY
             )
           fi
-          [[ -z "$requested" || "$requested" =~ ^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$ ]] || { echo "Invalid stable version" >&2; exit 1; }
-          {
-            echo "needed=$needed"
-            echo "requested=$requested"
-          } >> "$GITHUB_OUTPUT"
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
           echo "Requested upstream: ${requested:-reviewed lock} (build: $needed)"
       - uses: actions/setup-go@v5
         if: steps.gate.outputs.needed == 'true'
@@ -77,7 +154,7 @@ jobs:
         if: steps.gate.outputs.needed == 'true'
         id: lock
         env:
-          VERSION: ${{ steps.gate.outputs.requested }}
+          VERSION: ${{ needs.resolve.outputs.version }}
           REVISION: ${{ inputs.revision || '1' }}
         run: |
           set -euo pipefail
@@ -198,8 +275,14 @@ jobs:
           compression-level: 0
 
   publish:
-    needs: [prepare, assemble]
-    if: needs.prepare.outputs.needed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.publish == false)
+    needs: [resolve, android, prepare, assemble]
+    if: >-
+      !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.publish) &&
+      ((needs.android.result == 'success' && needs.android.outputs.needed == 'true') ||
+       needs.assemble.result == 'success')
+    outputs:
+      android: ${{ steps.android.outputs.verified }}
+      committed: ${{ steps.feeds.outcome }}
     runs-on: ubuntu-24.04
     permissions: {contents: write}
     concurrency:
@@ -209,28 +292,45 @@ jobs:
       - uses: actions/checkout@v4
         with: {persist-credentials: false}
       - uses: actions/checkout@v4
+        id: main
         with:
           ref: main
           path: feed-main
       - uses: actions/download-artifact@v4
-        with: {name: desktop-core-release-candidate, path: dist-core}
-      - name: Check candidate against current feed
-        id: candidate
+        id: android-artifact
+        if: needs.android.result == 'success' && needs.android.outputs.needed == 'true'
+        with: {name: android-core-candidate, path: dist}
+      - name: Verify and publish Android assets
+        id: android
+        if: steps.android-artifact.outcome == 'success'
         env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          REVISION: ${{ needs.prepare.outputs.revision }}
+          TAG: v${{ needs.resolve.outputs.version }}
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # Recompute the feed from the exact archives handed to publication.
-          python3 tools/desktop/release.py feed "$VERSION" "$REVISION" dist-core
-          state=$(python3 tools/desktop/release.py pointer plan dist-core/desktop-core-update.json feed-main/feeds/desktop-core-update.json)
-          publish=false
-          if [ "$state" = newer ]; then publish=true; fi
-          echo "publish=$publish" >> "$GITHUB_OUTPUT"
-          echo "Candidate: $state (publish: $publish)"
+          python3 tests/android/check_core.py dist
+          state=$(python3 tools/android/core/feed.py plan dist/latest.json feed-main/feeds/android-core-update.json "$GITHUB_REPOSITORY")
+          [[ "v$(python3 -c 'import json; print(json.load(open("dist/latest.json"))["version"])')" = "$TAG" ]] || { echo "Candidate version mismatch" >&2; exit 1; }
+          if [ "$EVENT" = schedule ] && [ "$state" != newer ]; then
+            echo "verified=covered" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          asset=$(python3 -c 'import json; print(json.load(open("dist/latest.json"))["assets"]["arm64"])')
+          cp dist/SHA256SUMS "dist/$asset.sha256"
+          cp dist/LICENSE "dist/$asset.LICENSE"
+          cp dist/latest.json "dist/$asset.json"
+          python3 tools/core_release.py "dist/$asset" "dist/$asset.sha256" "dist/$asset.LICENSE" "dist/$asset.json"
+          echo "verified=true" >> "$GITHUB_OUTPUT"
 
-      - name: Publish and verify shared core assets
-        if: steps.candidate.outputs.publish == 'true'
+      - uses: actions/download-artifact@v4
+        id: desktop-artifact
+        if: "!cancelled() && steps.main.outcome == 'success' && needs.assemble.result == 'success'"
+        with: {name: desktop-core-release-candidate, path: dist-core}
+      - name: Verify and publish desktop assets
+        id: desktop
+        if: "!cancelled() && steps.desktop-artifact.outcome == 'success'"
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           REVISION: ${{ needs.prepare.outputs.revision }}
@@ -238,22 +338,28 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # Recompute the feed from the exact archives handed to publication.
+          python3 tools/desktop/release.py feed "$VERSION" "$REVISION" dist-core
+          state=$(python3 tools/desktop/release.py pointer plan dist-core/desktop-core-update.json feed-main/feeds/desktop-core-update.json)
+          if [ "$state" != newer ]; then exit 0; fi
           manifest="dist-core/desktop-core-v$VERSION-r$REVISION.json"
           cp dist-core/desktop-core-update.json "$manifest"
-          remote=$(mktemp)
-          trap 'rm -f -- "$remote"' EXIT
+          remote="$RUNNER_TEMP/desktop-core-assets.json"
           python3 tools/core_release.py --report "$remote" "$manifest" \
             "dist-core/tailnova-core-windows-amd64-v$VERSION-r$REVISION.zip" \
             "dist-core/tailnova-core-windows-arm64-v$VERSION-r$REVISION.zip" \
             "dist-core/tailnova-core-linux-amd64-v$VERSION-r$REVISION.zip" \
             "dist-core/tailnova-core-linux-arm64-v$VERSION-r$REVISION.zip"
           python3 tools/desktop/release.py check-release published dist-core/desktop-core-update.json "$remote"
+          echo "verified=true" >> "$GITHUB_OUTPUT"
 
-      - name: Advance the public core feed
-        if: steps.candidate.outputs.publish == 'true'
+      - name: Commit verified feeds together
+        id: feeds
+        if: "!cancelled() && (steps.android.outputs.verified == 'true' || steps.desktop.outputs.verified == 'true')"
         env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          REVISION: ${{ needs.prepare.outputs.revision }}
+          ANDROID: ${{ steps.android.outputs.verified }}
+          DESKTOP: ${{ steps.desktop.outputs.verified }}
+          VERSION: ${{ needs.resolve.outputs.version || needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           git -C feed-main config user.name github-actions[bot]
@@ -261,14 +367,54 @@ jobs:
           for attempt in 1 2 3; do
             git -C feed-main fetch --no-tags origin main
             git -C feed-main reset --hard FETCH_HEAD
-            state=$(python3 tools/desktop/release.py pointer advance dist-core/desktop-core-update.json feed-main/feeds/desktop-core-update.json)
-            if [ "$state" != newer ]; then
-              echo "Current feed already covers $VERSION r$REVISION; leaving it unchanged."
-              exit 0
+            if [ "$ANDROID" = true ]; then
+              python3 tools/android/core/feed.py advance dist/latest.json feed-main/feeds/android-core-update.json "$GITHUB_REPOSITORY"
             fi
-            git -C feed-main add feeds/desktop-core-update.json
-            git -C feed-main commit -m "desktop core $VERSION r$REVISION is the current build"
+            if [ "$DESKTOP" = true ]; then
+              python3 tools/desktop/release.py pointer advance dist-core/desktop-core-update.json feed-main/feeds/desktop-core-update.json
+            fi
+            git -C feed-main add feeds/android-core-update.json feeds/desktop-core-update.json
+            if git -C feed-main diff --cached --quiet; then exit 0; fi
+            git -C feed-main commit -m "chore(core): 更新内核至 v$VERSION"
             if git -C feed-main push origin HEAD:main; then exit 0; fi
             echo "Publication push failed (attempt $attempt); retrying from main." >&2
           done
           exit 1
+
+  report-failure:
+    needs: [resolve, android, publish]
+    if: >-
+      always() && needs.android.outputs.needed == 'true' &&
+      (github.event_name != 'workflow_dispatch' || inputs.publish) &&
+      (needs.android.result == 'failure' ||
+       (needs.publish.result == 'failure' &&
+        (needs.publish.outputs.android == '' || needs.publish.outputs.committed == 'failure')))
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Report the failed stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.resolve.outputs.version }}
+          BUILD_RESULT: ${{ needs.android.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          label=()
+          if [ "$BUILD_RESULT" = failure ]; then
+            TITLE="Android port does not build against Tailscale $TAG"
+            BODY="Android build or verification failed. Review the port and test steps."
+            label=(--label port-failure)
+          else
+            TITLE="Android core publication failed for Tailscale $TAG"
+            BODY="The Android build passed, but the release or feed publication failed. Review the publication steps."
+          fi
+          BODY="$BODY"$'\n\n'"Run: $RUN_URL"
+          existing=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number')
+          if [[ "$existing" =~ ^[1-9][0-9]*$ ]]; then
+            gh issue comment "$existing" --body "$BODY"
+          else
+            gh issue create --title "$TITLE" --body "$BODY" "${label[@]}"
+          fi
