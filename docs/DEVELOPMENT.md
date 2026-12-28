@@ -190,3 +190,14 @@ Linux GTK 测试由 [gtk-fixture.sh](../tests/desktop/linux/gtk-fixture.sh) 隔�
 - 完整 Android 包模拟安装（Linux）：`bash tests/android/install.sh dist/TailNova-1.0.0-full.zip`（按实际应用版本替换文件名）。Android 核心、Windows 安装包架构、Linux DEB 静态校验及真实 daemon 夹具见[制品与专用环境验收](../tests/README.md#制品与专用环境验收)。
 - 使用专用设备验证重启、Root/桌面授权、账号切换、地址变化与隧道重建、核心更新/恢复、锁屏/解锁、多个发送目标、文本与文件并发、取消、端口被阻止、同名收件、绕行与 Taildrive 读写权限。涉及真实系统服务、官方核心冲突或安装器的测试应在快照/测试机运行。
 - 协议及安全边界见[剪贴板直传](ARCHITECTURE.md#剪贴板直传)。核对实际接收内容与发送结果；网络可达性、真实传输速度及资源消耗需通过目标环境实测，不由源码回归推断。
+
+### Android 收件核对
+
+若发布后确认结果不明，先核对收件目录和源文件，确认当前账号。完整列表不再包含该名称时会自动解除暂停。仍有源文件且需要重新导出时，可在 Android Root 终端按来源执行其中一条命令。命令只解除指定文件名的暂停并请求重新收件，可能产生带编号的副本，不覆盖已有文件。收件忙时待当前批次完成再操作。
+
+```sh
+/data/adb/tailscale/bin/tn-guard api receive-retry account 'video.mp4'
+/data/adb/tailscale/bin/tn-guard api receive-retry local 'video.mp4'
+```
+
+`account` 对应当前账号的 LocalAPI 等待列表，`local` 对应模块私有 incoming 目录。

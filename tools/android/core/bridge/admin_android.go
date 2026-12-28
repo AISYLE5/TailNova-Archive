@@ -37,6 +37,39 @@ func (s *service) admin(w io.Writer, args []string) {
 	args = args[2:]
 	op := args[0]
 	switch op {
+	case "receive-retry":
+		if s == nil || len(args) != 3 || args[2] == "" {
+			fail("invalid command")
+			return
+		}
+		dir := localReceipts
+		switch args[1] {
+		case "account":
+			id := s.deliveryAccount()
+			if id == "" {
+				fail("no account")
+				return
+			}
+			dir = accountReceipts(id)
+		case "local":
+		default:
+			fail("invalid command")
+			return
+		}
+		s.delivery.Lock()
+		if s.delivery.active {
+			s.delivery.Unlock()
+			fail("delivery busy")
+			return
+		}
+		err := clearReceipt(receiptPath(dir, args[2]))
+		s.delivery.Unlock()
+		if err != nil {
+			fail("receipt unavailable")
+			return
+		}
+		go s.deliver(args[1] == "account")
+		enc.Encode(document{"ok": true})
 	case "receive-dir":
 		if len(args) != 2 {
 			fail("invalid storage path")
@@ -139,7 +172,7 @@ func (s *service) admin(w io.Writer, args []string) {
 	} else if wanted() {
 		daemon, backend = "starting", "Starting"
 	}
-	doc := document{"ok": true, "bridge": false, "daemon": daemon, "backend": backend, "module": meta[3], "udpPort": meta[1], "adbPort": adb, "supervisor": supervisor, "version": version.Short(), "self": document{}, "tailnet": document{}, "peers": []string{}, "prefs": document{}, "exitNode": nil}
+	doc := document{"ok": true, "abi": abi, "bridge": false, "daemon": daemon, "backend": backend, "module": meta[3], "udpPort": meta[1], "adbPort": adb, "supervisor": supervisor, "version": version.Short(), "self": document{}, "tailnet": document{}, "peers": []string{}, "prefs": document{}, "exitNode": nil}
 	cachedRelease(doc)
 	enc.Encode(doc)
 }

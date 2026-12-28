@@ -65,7 +65,7 @@ python3 tests/android/check_core.py dist --seed build/seed-bin/tailscaled-arm64
 
 [core-update.yml](../.github/workflows/core-update.yml) 每日 16:00 UTC（北京时间次日 00:00）解析上游稳定 Release；定时任务只有版本高于已发布清单或清单明确尚未发布时才构建。手动触发时选择 `platform=android` 或 `both`，可指定 `version`（可带 v 前缀），留空解析最新稳定 Release。
 
-构建作业仅需内容读取权限，运行 Go 主机回归、归档夹具、移植构建和核心成品检查，生成 `android-core-candidate`。手动触发的 `publish` 默认 true；仅构建验证时选择 false。发布作业从最新 main 复核候选，更新成功后追加 `tailscale_<版本>_arm64.tgz` 及 `.sha256`、`.LICENSE`、`.json` 三个同名附属资产；最后用 [feed.py](../tools/android/core/feed.py) 在候选元数据上补充 `repo`、`publishedAtEpoch` 并推进公开清单。手动构建可上传旧版本资产，但不会回退清单；相同版本不修改发布时间。故障报告作业独立拥有 Issue 写权限。
+构建作业仅需内容读取权限，运行 Go 主机回归、归档夹具、移植构建和核心成品检查，生成 `android-core-candidate`。手动触发的 `publish` 默认 true；仅构建验证时选择 false。发布作业从最新 main 复核候选，更新成功后追加 `tailscale_<版本>_arm64.tgz` 及 `.sha256`、`.LICENSE`、`.json` 三个同名附属资产；最后用 [feed.py](../tools/android/core/feed.py) 在候选元数据上补充 `repo`、`publishedAtEpoch` 并推进公开清单。手动构建可上传旧版本资产，但不会回退清单；同一版本和 ABI 重复发布不修改发布时间。ABI 升级时允许同一上游提交使用独立资产名重新发布，发布工具仅在比较现有清单时识别此前的资产名。APK、模块、核心和更新清单必须配套，先发布核心并核验在线清单，再分发精简模块。故障报告作业独立拥有 Issue 写权限。
 
 ## 桌面更新
 

@@ -27,6 +27,7 @@ expect_invalid() {
 feed='{"repo":"owner/project","version":"1.2.3","tag":"core","assets":{"arm64":"tailscale_1.2.3_arm64.tgz"}}'
 expect_version "$feed" 1.2.3 Owner/Project
 expect_invalid "$feed" Another/Project "repository mismatch"
+expect_invalid "$(printf '%s' "$feed" | sed 's/_abi2//')" owner/project "incompatible core ABI"
 expect_invalid "$(printf '%s' "$feed" | sed 's/_arm64/_arm/')" owner/project "asset name mismatch"
 expect_invalid "$(printf '%s' "$feed" | sed 's/"version"/"status":"unpublished","version"/')" owner/project "unpublished feed"
 expect_invalid "$(printf '%s' "$feed" | sed 's/"core"/"wrong"/')" owner/project "tag mismatch"

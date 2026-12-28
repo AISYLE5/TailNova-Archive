@@ -79,17 +79,36 @@ func unpackCore(src io.Reader, dst io.Writer) error {
 }
 
 func writeSetting(path, value string) error {
+	return writeAtomic(path, value, false)
+}
+
+func writeAtomic(path, value string, durable bool) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".setting-")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
 	_, err = f.WriteString(value + "\n")
+	if durable && err == nil {
+		err = f.Sync()
+	}
 	closeErr := f.Close()
 	if err != nil || closeErr != nil {
 		return errors.Join(err, closeErr)
 	}
-	return os.Rename(f.Name(), path)
+	if err = os.Rename(f.Name(), path); err != nil || !durable {
+		return err
+	}
+	return syncDirectory(filepath.Dir(path))
+}
+
+func syncDirectory(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 func releaseWindow(published, now int64, newer bool) (int64, bool) {

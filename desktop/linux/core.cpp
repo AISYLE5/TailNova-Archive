@@ -7,6 +7,7 @@
 #include <algorithm>
 
 #include "../common/status-events.hpp"
+#include "../common/files.hpp"
 namespace tn { void watchStatus(int cancel,const std::function<void(StatusEvent,bool)>& changed); }
 #ifdef GDK_WINDOWING_WAYLAND
 #include <gdk/wayland/gdkwayland.h>
@@ -542,6 +543,16 @@ void Core::startCollector() {
         settings.receiveDir, [this](const string& why) {
             if (!quitting && !stopped()) notify(why, tr("自动收件", "Auto-receive"), true);
         });
+    collector->waitForLogin=[](int cancel){
+        struct Ready {};
+        try{
+            watchStatus(cancel,[](StatusEvent,bool){
+                // Recheck the initial snapshot too, in case login raced subscription.
+                if(inboxReady(status()))throw Ready{};
+            });
+        }catch(const Ready&){return;}
+        throw Error{};
+    };
     collector->start();
 }
 

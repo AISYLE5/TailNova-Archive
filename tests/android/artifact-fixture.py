@@ -190,6 +190,12 @@ class FeedFixtures(unittest.TestCase):
             "gitCommit": commit, "longVersion": f"{version}-t{commit[:9]}",
             "assets": {"arm64": f"tailscale_{version}_arm64.tgz"}}), encoding="utf8")
 
+    def test_new_abi_has_distinct_immutable_asset(self):
+        feed.advance(self.candidate, self.current, self.repo)
+        self.current.write_text(self.current.read_text().replace("_abi2_arm64", "_arm64"))
+        self.assertEqual(feed.advance(self.candidate, self.current, self.repo), "newer")
+        self.assertEqual(feed.advance(self.candidate, self.current, self.repo), "same")
+
     def test_first_publication_and_unchanged_timestamp(self):
         self.assertEqual(feed.compare("1.10.0", feed.published(self.current, self.repo)), "newer")
         self.assertEqual(feed.plan(self.candidate, self.current, self.repo)[0], "newer")

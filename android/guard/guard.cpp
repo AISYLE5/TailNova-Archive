@@ -529,7 +529,7 @@ int supervise(int ready) {
     bool disabled=access(disable,F_OK)==0,pending=false,pull=false,arrival=false;
     auto scanDeliveries=[&](){
         if(direct<0) direct=inotify_add_watch(files,drop,changes);
-        if(waiting("files",true)) pending=pull=true;
+        if(waiting("files",true)||waiting("receipts",true)) pending=pull=true;
         else if(waiting(drop)) pending=true;
     };
     long maintain=now()+maintenanceInterval,recover=now(),started=0;

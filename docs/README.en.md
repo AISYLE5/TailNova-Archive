@@ -6,7 +6,7 @@ Cross-platform file and text transfer and WebDAV sharing powered by Tailscale. S
 
 ## Installation
 
-Android requires a rooted ARM64 device running Android 8.0 or later. Install the module using Magisk or KernelSU Manager.
+Android requires a rooted ARM64 device running Android 8.0 or later. Install the module using Magisk or KernelSU Manager. Use the APK and module from the same release. If the lightweight installer cannot verify a matching core from the online feed, use the full module.
 
 | File | Description |
 | --- | --- |
@@ -25,7 +25,7 @@ Both sending and receiving devices must be signed in to the same Tailscale accou
 - Android: Send content from TailNova or share content to TailNova from other apps.
 - Windows / Linux: Copy content and send it using a keyboard shortcut or the system tray menu.
 
-Desktop folder uploads allow up to 100,000 entries including the root and 32 MiB of combined paths. Windows requires a writable destination that supports Zone.Identifier. If a delivery is incomplete, check saved files, free space and folder permissions. An uncertain acknowledgement puts the name on hold to prevent duplicate copies.
+Desktop folder uploads allow up to 100,000 entries including the root and 32 MiB of combined paths. Windows requires a writable destination that supports Zone.Identifier. If a delivery is incomplete, check saved files, free space and folder permissions. An uncertain acknowledgement puts the name on hold to prevent duplicate copies. The hold clears when a complete inbox listing no longer includes that name. On Android, you can also [retry after checking the saved file](DEVELOPMENT.md#android-收件核对).
 
 On Android, check for core updates on the System page. You can confirm installation six hours after publication. The service may restart during installation.
 

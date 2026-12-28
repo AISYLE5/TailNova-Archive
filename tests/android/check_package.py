@@ -1,4 +1,5 @@
 """Validate the built module ZIPs and their embedded Binder DEX."""
+from io import BytesIO
 from pathlib import Path
 import re
 import sys
@@ -50,6 +51,15 @@ def check(path, expected):
         raise ValueError("Unexpected Android module update feed")
     if CORE_FEED_PATH not in files["customize.sh"] or CORE_RELEASE_PATH.rstrip(b"/") not in files["customize.sh"]:
         raise ValueError("Module does not use the current Android core update feed")
+
+    if b"TailNova-ABI-1 " not in files["customize.sh"] or any(
+            b"_arm64.tgz" not in files[name]
+            for name in ("customize.sh", "tailscale/scripts/release.sh")):
+        raise ValueError("Installer ABI does not match the release channel")
+    with ZipFile(BytesIO(files["app/TailNova.apk"])) as apk:
+        if not any(b"TailNova-ABI-1\0" in apk.read(name)
+                   for name in apk.namelist() if re.fullmatch(r"classes\d*\.dex", name)):
+            raise ValueError("APK targets a different core ABI")
 
     guard = files["tailscale/bin/tn-guard-arm64"]
     check_android_elf(guard, "tn-guard")

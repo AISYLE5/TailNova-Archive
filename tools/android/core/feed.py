@@ -29,7 +29,7 @@ def read(path):
     return result
 
 
-def release_metadata(data):
+def release_metadata(data, *, published_asset=False):
     version = data["version"]
     version_tuple(version)
     commit = data["gitCommit"]
@@ -38,6 +38,9 @@ def release_metadata(data):
     expected = {"version": version, "tag": "core",
                 "longVersion": f"{version}-t{commit[:9]}", "gitCommit": commit,
                 "assets": {"arm64": f"tailscale_{version}_arm64.tgz"}}
+    # Only the publication gate reads the existing immutable channel head.
+    if published_asset and data.get("assets") == {"arm64": f"tailscale_{version}_arm64.tgz"}:
+        expected["assets"] = data["assets"]
     if any(data.get(key) != value for key, value in expected.items()):
         raise ValueError("Inconsistent core release metadata")
     return expected
@@ -55,7 +58,7 @@ def published(path, repo):
     epoch = data.get("publishedAtEpoch")
     if type(epoch) is not int or epoch <= 0:
         raise ValueError("Invalid feed publication time")
-    return release_metadata(data)
+    return release_metadata(data, published_asset=True)
 
 
 def compare(version, current):
@@ -63,6 +66,8 @@ def compare(version, current):
     if current is None:
         return "newer"
     existing = version_tuple(current["version"])
+    if proposed == existing and current["assets"]["arm64"] == f"tailscale_{version}_arm64.tgz":
+        return "newer"
     return "newer" if proposed > existing else "older" if proposed < existing else "same"
 
 
@@ -70,7 +75,7 @@ def plan(candidate_path, feed_path, repo):
     candidate = release_metadata(read(candidate_path))
     current = published(feed_path, repo)
     state = compare(candidate["version"], current)
-    if state == "same" and candidate != current:
+    if current and candidate["version"] == current["version"] and candidate["gitCommit"] != current["gitCommit"]:
         raise ValueError("Published version has different upstream metadata")
     return state, candidate
 

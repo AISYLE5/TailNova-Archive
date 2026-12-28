@@ -61,6 +61,14 @@ Android 应用生产目录不再存放 JVM/SDK 测试代码。Go 的 `*_test.go`
 
 桌面集成测试模拟不可用文件名、后续两项成功、确认响应丢失与同名替换，检查冲突名、ZIP 预算及传输时间边界。Android SDK 测试覆盖声明长度和取消，bridge 测试覆盖复制中断、重名竞争、六小时边界及持续进度。Guard 会话拒绝未指定版本的手动安装。
 
+Linux 上可离线运行完整包和精简包的安装夹具。精简包使用本地候选归档模拟下载，校验解压结果与构建种子一致。小文件基准包含每项 1 KiB 写入、同步、发布和私有确认记录的落盘与清理，不含网络。将 TMPDIR 指向测试文件系统。
+
+```bash
+bash tests/android/install.sh dist/TailNova-1.0.0-full.zip
+bash tests/android/install.sh dist/TailNova-1.0.0.zip dist
+go -C tools/android/core test -run '^$' -bench '^BenchmarkSmallDelivery$' -benchtime=10000x -benchmem ./bridge
+```
+
 Linux 可对本地构建的同架构核心候选 ZIP 运行以下隔离测试，`TAILNOVA_TEST_ARCHIVE` 使用绝对路径。
 
 ```bash

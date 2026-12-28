@@ -12,6 +12,10 @@ constexpr unsigned collectorRetryMaxMs = 60000;
 constexpr unsigned collectorWaitSeconds = 3600;
 
 struct ReceiveNameError {};
+struct InboxIdle {};
+inline bool inboxReady(const Network& net){
+    return net.hasAccount && (net.backend.empty() || net.backend=="Running") && validPeerKey(net.identity);
+}
 // The daemon exposes no immutable delivery ID. Pending names are a hold,
 // never evidence that a later item may be deleted.
 string pendingReceipts(const string& identity);

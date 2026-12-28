@@ -9,6 +9,7 @@ public:
     FileCollector(string directory, std::function<void(const string&)> onError);
     ~FileCollector();
     void start();
+    std::function<void(int)> waitForLogin;
     void stop();
 
 private:

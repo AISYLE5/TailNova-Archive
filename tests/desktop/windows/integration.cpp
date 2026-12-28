@@ -476,7 +476,7 @@ int wmain(int argc, wchar_t** argv)
          require(existing);writeAll(existing,"existing",8);}
         inbox.exercise(dir);
         require(readFile(dir+L"\\B",4)=="x"&&readFile(dir+L"\\C",4)=="x");
-        inbox.shortBody=true;tn::test::rejects([&]{collectInbox(dir,nullptr);});
+        inbox.shortBody=true;require(!collectInbox(dir,nullptr));
         require(!inbox.deleted&&GetFileAttributesW((dir+L"\\collected (1).txt").c_str())==INVALID_FILE_ATTRIBUTES);
         inbox.shortBody=false;require(collectInbox(dir,nullptr)&&inbox.deleted);
         require(readFile(dir+L"\\collected.txt",32)=="existing");

@@ -17,8 +17,18 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func deliveryReceipt(key string) string {
-	return fmt.Sprintf("%s/receive-%x", home, sha256.Sum256([]byte(key)))
+const receiptRoot = home + "/receipts"
+const localReceipts = receiptRoot + "/local"
+
+func (s *service) deliveryAccount() string {
+	st := s.lb.Status()
+	if st.Self == nil || st.Self.ID == "" || !wanted() {
+		return ""
+	}
+	return fmt.Sprintf("%d:%s", st.Self.UserID, st.Self.ID)
+}
+func accountReceipts(id string) string {
+	return fmt.Sprintf("%s/%x", receiptRoot, sha256.Sum256([]byte(id)))
 }
 
 func copyDelivery(dst *os.Root, dir, name string, src io.Reader, size int64, record string, validate func() error) error {
@@ -39,7 +49,21 @@ func copyDelivery(dst *os.Root, dir, name string, src io.Reader, size int64, rec
 			if err != nil {
 				return err
 			}
-			err = writeSetting(record, string(data))
+			parent := filepath.Dir(record)
+			if _, err = os.Stat(parent); os.IsNotExist(err) {
+				if err = os.MkdirAll(parent, 0700); err != nil {
+					return err
+				}
+				if err = syncDirectory(home); err != nil {
+					return err
+				}
+				if err = syncDirectory(receiptRoot); err != nil {
+					return err
+				}
+			} else if err != nil {
+				return err
+			}
+			err = writeAtomic(record, string(data), true)
 			recorded = err == nil
 			return err
 		},
@@ -55,7 +79,9 @@ func copyDelivery(dst *os.Root, dir, name string, src io.Reader, size int64, rec
 	}
 	err = exportWith(dst, dir, name, src, size, hooks)
 	if err != nil && recorded {
-		os.Remove(record)
+		if cleanup := clearReceipt(record); cleanup != nil {
+			return fmt.Errorf("%w: receipt cleanup: %v", err, cleanup)
+		}
 	}
 	return err
 }
@@ -71,7 +97,7 @@ func moveDelivery(dst *os.Root, dir, path string) error {
 		return os.ErrInvalid
 	}
 	name := filepath.Base(path)
-	record := deliveryReceipt("local:" + name)
+	record := receiptPath(localReceipts, name)
 	if e = recoverStage(dst, record); e != nil {
 		return e
 	}
@@ -113,7 +139,7 @@ func moveDelivery(dst *os.Root, dir, path string) error {
 	if e = os.Remove(path); e != nil {
 		return e
 	}
-	return os.Remove(record)
+	return clearReceipt(record)
 }
 
 // Only enumerate the private inbox. Recover public temps by exact private record.
@@ -164,7 +190,20 @@ func (s *service) drain(pull bool) {
 		return
 	}
 	failed = false
-	entries, _ := os.ReadDir(dropDir)
+	entries, listErr := os.ReadDir(dropDir)
+	if listErr == nil {
+		names := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		if err := reconcileReceipts(localReceipts, names); err != nil {
+			failed = true
+			fmt.Fprintln(os.Stderr, err)
+		}
+	} else if !os.IsNotExist(listErr) {
+		failed = true
+		fmt.Fprintln(os.Stderr, listErr)
+	}
 	for _, entry := range entries {
 		if !entry.Type().IsRegular() || strings.HasSuffix(entry.Name(), ".partial") {
 			continue
@@ -177,14 +216,11 @@ func (s *service) drain(pull bool) {
 		}
 	}
 	if pull {
-		account := func() string {
-			st := s.lb.Status()
-			if st.Self == nil || st.Self.ID == "" || !wanted() {
-				return ""
-			}
-			return fmt.Sprintf("%d:%s", st.Self.UserID, st.Self.ID)
-		}
+		account := s.deliveryAccount
 		id := account()
+		if id == "" {
+			return
+		}
 		validate := func() error {
 			if id == "" || account() != id {
 				return os.ErrPermission
@@ -198,6 +234,17 @@ func (s *service) drain(pull bool) {
 			failed = true
 			fmt.Fprintln(os.Stderr, "Taildrop list:", listErr)
 		}
+		receipts := accountReceipts(id)
+		if listErr == nil && validate() == nil {
+			names := make([]string, 0, len(pending))
+			for _, item := range pending {
+				names = append(names, item.Name)
+			}
+			if err := reconcileReceipts(receipts, names); err != nil {
+				failed = true
+				fmt.Fprintln(os.Stderr, err)
+			}
+		}
 		for _, item := range pending {
 			if validate() != nil || listErr != nil {
 				break
@@ -205,7 +252,7 @@ func (s *service) drain(pull bool) {
 			if filepath.Base(item.Name) != item.Name {
 				continue
 			}
-			record := deliveryReceipt(id + ":" + item.Name)
+			record := receiptPath(receipts, item.Name)
 			if err := recoverStage(dst, record); err != nil {
 				failed = true
 				fmt.Fprintln(os.Stderr, "Taildrop recovery:", err)
@@ -229,25 +276,22 @@ func (s *service) drain(pull bool) {
 				continue
 			}
 			count++
-			if !s.accountLock.TryLock() {
-				failed = true
-				break
-			}
-			if validate() != nil {
-				s.accountLock.Unlock()
-				failed = true
-				break
-			}
-			ack, stop := context.WithTimeout(ctx, 10*time.Second)
-			err = s.client.DeleteWaitingFile(ack, item.Name)
-			stop()
-			s.accountLock.Unlock()
+			// A concurrent preference edit is bounded by the admin deadline.
+			// Wait for it, then revalidate before issuing a name-only DELETE.
+			err = acknowledge(&s.accountLock, validate, func() error {
+				ack, stop := context.WithTimeout(ctx, 10*time.Second)
+				defer stop()
+				return s.client.DeleteWaitingFile(ack, item.Name)
+			})
 			if err != nil {
 				failed = true
 				fmt.Fprintln(os.Stderr, "Taildrop acknowledgement:", err)
-				break
+				continue
 			}
-			os.Remove(record)
+			if err := clearReceipt(record); err != nil {
+				failed = true
+				fmt.Fprintln(os.Stderr, err)
+			}
 		}
 	}
 }

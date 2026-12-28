@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 func numbered(name string, n int) string {
@@ -24,7 +25,20 @@ func numbered(name string, n int) string {
 	if ext == name {
 		ext = ""
 	}
-	return fmt.Sprintf("%s-%d%s", strings.TrimSuffix(name, ext), n, ext)
+	stem := strings.TrimSuffix(name, ext)
+	tag := fmt.Sprintf(" (%d)", n)
+	// Keep the extension intact unless it alone consumes the component budget.
+	if len(ext)+len(tag)+utf8.UTFMax > 255 {
+		stem, ext = name, ""
+	}
+	limit := 255 - len(tag) - len(ext)
+	if len(stem) > limit {
+		stem = stem[:limit]
+		for len(stem) > 0 && !utf8.ValidString(stem) {
+			stem = stem[:len(stem)-1]
+		}
+	}
+	return stem + tag + ext
 }
 
 // The destination name is never visible until the entire payload is durable.

@@ -125,7 +125,7 @@ class PackageCLI(unittest.TestCase):
             seed.write_bytes(valid + b"tailscale.com/feature/tailnova.(*service).taildrive")
             with self.assertRaises(ValueError):
                 android.read_module_core()
-            for obsolete in (b"TailNova-ABI-5", b"TailNova-ABI-10"):
+            for obsolete in (b"TailNova-ABI-3", b"TailNova-ABI-5", b"TailNova-ABI-10"):
                 seed.write_bytes(valid.replace(b"TailNova-ABI-1", obsolete))
                 with self.assertRaisesRegex(ValueError, "TailNova-ABI-1"):
                     android.read_module_core()

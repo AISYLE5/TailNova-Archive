@@ -50,7 +50,7 @@ inline void response(string_view wire,unsigned expected,const LocalSink& sink,
 struct Inbox {
     std::atomic_bool deleted=false;
     bool shortBody=false,batch=false,lost=false;
-    bool switchDuringRead=false;
+    bool switchDuringRead=false,failRead=false,failAck=false;
     std::atomic_bool switched=false;
     unsigned reads=0,acks=0;
     void exercise(const NativeString& dir){
@@ -89,12 +89,20 @@ struct Inbox {
         switchDuringRead=false;
         batch=false;
         lost=true;
-        failed=false;
-        try{collectInbox(dir,noLocalCancel);}catch(const Error&){failed=true;}
-        require(failed&&reads==4&&acks==3);
+        require(!collectInbox(dir,noLocalCancel)&&reads==4&&acks==3);
         // A same-name replacement after a lost DELETE response is ambiguous.
         require(!collectInbox(dir,noLocalCancel)&&reads==4&&acks==3);
         lost=false;
+        batch=true;
+        failRead=true;
+        require(!collectInbox(dir,noLocalCancel)&&reads==6&&acks==4);
+        failRead=false;
+        failAck=true;
+        require(!collectInbox(dir,noLocalCancel)&&reads==8&&acks==6);
+        failAck=false;
+        require(!collectInbox(dir,noLocalCancel)&&reads==9&&acks==7);
+        batch=false;
+        require(!inboxReady(Network{}));
         for(unsigned i=0;i<1000;++i)
             require(std::filesystem::create_directory(root/numberedReceiveName(TN_TEXT("occupied"),i)));
         bool exhausted=false;
@@ -116,12 +124,13 @@ struct Inbox {
             }else if(request.starts_with("GET ")){
                 require(length==1);
                 ++reads;
+                if(failRead&&request.find("/files/B ")!=request.npos)throw Error{};
                 consume("x");
                 if(switchDuringRead)switched=true;
             }else{
                 require(request.starts_with("DELETE ")&&expected==204);
                 ++acks;
-                if(lost)throw Error{};
+                if(lost||(failAck&&request.find("/files/B ")!=request.npos))throw Error{};
             }
             return true;
         }

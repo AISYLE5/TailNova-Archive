@@ -73,6 +73,18 @@ void FileCollector::run() {
     while(!stopping(0)){
         try{
             if(collectInbox(directory,cancel.get())){warned=false;backoff=collectorRetryMs;continue;}
+        }catch(const InboxIdle&){
+            warned=false;
+            try{
+                if(waitForLogin){
+                    waitForLogin(cancel.get());
+                    backoff=collectorRetryMs;
+                    continue;
+                }
+            }catch(...){}
+            if(stopping(backoff))return;
+            backoff=std::min(backoff*2,collectorRetryMaxMs);
+            continue;
         }catch(...){}
         if(!warned&&!stopping(0)&&onError){
             onError(tr("自动收件未完成。请检查文件名、收件目录并核对已保存的文件。",

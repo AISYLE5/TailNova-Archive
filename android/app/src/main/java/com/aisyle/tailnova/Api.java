@@ -72,6 +72,8 @@ final class Api {
 		if (!o.optBoolean("ok", false)) {
 			throw new IllegalStateException(o.optString("error", "unknown error"));
 		}
+		if (o.has("bridge") && !"TailNova-ABI-1".equals(o.optString("abi")))
+			throw new ApiBroken("incompatible TailNova core");
 		return o;
 	}
 

@@ -82,7 +82,7 @@ func TestDeliveryCollision(t *testing.T) {
 			t.Fatalf("export %q: %v", content, e)
 		}
 	}
-	for name, want := range map[string]string{"sample.tar.gz": "original", "sample-1.tar.gz": "new"} {
+	for name, want := range map[string]string{"sample.tar.gz": "original", "sample (1).tar.gz": "new"} {
 		data, e := dst.ReadFile(name)
 		if e != nil || string(data) != want {
 			t.Fatalf("%s = %q, %v; want %q", name, data, e, want)
@@ -169,7 +169,7 @@ func TestInterruptedDelivery(t *testing.T) {
 	if err := exportWith(dst, ".", "report", strings.NewReader("complete"), 8, hooks); err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]string{"report": "competitor", "report-1": "complete"} {
+	for name, want := range map[string]string{"report": "competitor", "report (1)": "complete"} {
 		if data, err := dst.ReadFile(name); err != nil || string(data) != want {
 			t.Fatal(name, string(data), err)
 		}

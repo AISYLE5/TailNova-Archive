@@ -162,11 +162,12 @@ bool sendFiles(const Payload& item,const string& key,std::shared_ptr<SendProgres
 bool collectInbox(const NativeString& directory,WatchCancel cancel){
     cancellation(cancel);
     auto snapshot=status();
-    require(snapshot.hasAccount&&validPeerKey(snapshot.identity));
+    if(!inboxReady(snapshot))throw InboxIdle{};
     auto identity=snapshot.identity;
     auto validate=[&]{
         cancellation(cancel);
-        auto current=status();require(current.hasAccount&&current.identity==identity);
+        auto current=status();if(!inboxReady(current))throw InboxIdle{};
+        require(current.identity==identity);
     };
     string json;
     auto endpoint="/localapi/v0/files/?waitsec="+std::to_string(collectorWaitSeconds);
@@ -196,23 +197,41 @@ bool collectInbox(const NativeString& directory,WatchCancel cancel){
         }
         if(&file!=&waiting.front())validate();
         auto path="/localapi/v0/files/"+urlFileSegment(file.name);
-        bool recorded=false;
+        bool recorded=false,reading=false;
         try{
             receiveFileAtomically(directory,nativeString(file.name),[&](const LocalSink& write){
+                reading=true;
                 localExchange(localHttpRequest("GET",path),nowMs()+transferTimeoutMs,
-                    cancel,200,{},write,file.size);
+                    cancel,200,{},[&](string_view data){
+                        reading=false; // A destination write failure affects the whole batch.
+                        write(data);
+                        reading=true;
+                    },file.size);
+                reading=false;
             },[&]{
                 validate();
                 saveReceipts(identity,remaining+file.name+"\n");
                 recorded=true;
             });
+        }catch(const Error&){
+            if(!reading)throw;
+            validate();
+            ok=false;
+            continue;
         }catch(const ReceiveNameError&){
             if(recorded)saveReceipts(identity,remaining);
             ok=false;
             continue;
         }
         validate();
-        localExchange(localHttpRequest("DELETE",path),nowMs()+5000,cancel,204,{},{});
+        try{
+            localExchange(localHttpRequest("DELETE",path),nowMs()+5000,cancel,204,{},{});
+        }catch(const Error&){
+            validate();
+            remaining+=file.name+"\n"; // Preserve this hold when recording the next file.
+            ok=false;
+            continue;
+        }
         saveReceipts(identity,remaining);
     }
     return ok;

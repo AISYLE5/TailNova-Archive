@@ -2,11 +2,13 @@
 # Exercise the packaged installer with fake Android commands in a private tree.
 set -euo pipefail
 
-if [[ $# != 1 || ! -f "$1" ]]; then
-    echo "usage: $0 FULL_ZIP" >&2
+if [[ $# -lt 1 || $# -gt 2 || ! -f "$1" ]]; then
+    echo "usage: $0 FULL_ZIP | SLIM_ZIP CORE_DIR" >&2
     exit 2
 fi
 ZIPFILE="$(realpath "$1")"
+candidate=""
+if [[ $# == 2 ]]; then candidate="$(realpath "$2")"; fi
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$root"
 # Installing changes POSIX modes; a Windows shared folder may not unlink read-only files.
@@ -57,18 +59,37 @@ set_perm() {
 set_perm_recursive() { test -d "$1" || fail "set_perm_recursive target missing: $1"; }
 ln() { printf '%s\n' "$*" >> links; }
 
-# Pretend the ARM64 tailscaled is a shell stub that answers the ABI probe.
+# Keep all HTTP requests offline. For the slim module, serve the actual
+# candidate bytes, then stub only execution of the verified ARM64 binary.
+curl() {
+    [[ -n "$candidate" ]] || return 1
+    local url="${!#}"
+    case "$url" in
+        */feeds/android-core-update.json)
+            python3 -c 'import json,sys; print(json.dumps(dict(json.load(open(sys.argv[1])),repo="AISYLE5/TailNova")))' "$candidate/latest.json" ;;
+        */core/*.tgz.sha256) cat "$candidate/SHA256SUMS" ;;
+        */core/*.tgz) cat "$candidate/${url##*/}" ;;
+        *) return 1 ;;
+    esac
+}
+stub() {
+    mv "$1" "$1.elf"
+    printf '%s\n' '#!/bin/sh' \
+        'case "$1" in --tailnova-info) echo TailNova-ABI-1 1.2.3 ;; *) exit 1 ;; esac' > "$1"
+}
+tar() {
+    command tar "$@" || return 1
+    cmp "$stage/tailscaled" "$root/build/seed-bin/tailscaled-arm64" || return 1
+    stub "$stage/tailscaled"
+}
 unzip() {
     command unzip "$@" || return 1
     if [[ ${3:-} == 'tailscale/bin/*-arm64' ]]; then
-        local binary
-        for binary in tailscaled; do
-            test -s "$5/$binary-arm64" || return 1
-            mv "$5/$binary-arm64" "$5/$binary.elf"
-            printf '%s\n' '#!/bin/sh' \
-                'case "$1" in --tailnova-info) echo TailNova-ABI-1 1.2.3 ;; *) exit 1 ;; esac' \
-                > "$5/$binary-arm64"
-        done
+        if [[ -n "$candidate" ]]; then
+            [[ ! -e "$5/tailscaled-arm64" ]] || return 1
+        else
+            stub "$5/tailscaled-arm64"
+        fi
     fi
 }
 

@@ -30,6 +30,9 @@ void collectFiles(HANDLE rebind) {
                 backoff=collectorRetryMs;
                 continue;
             }
+        }catch(const InboxIdle&){
+            warned=false;
+            source=Backend::Unavailable; // Session watcher signals rebind on login.
         }catch(...){}
         if(stopped())break;
         if(!warned&&source!=Backend::Unavailable&&(!rebind||WaitForSingleObject(rebind,0)==WAIT_TIMEOUT)){

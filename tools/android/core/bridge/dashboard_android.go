@@ -87,7 +87,7 @@ func (s *service) dashboard(w io.Writer, meta []string) bool {
 		return false
 	}
 	peers, nodes := dashboardPeers(st)
-	doc := map[string]any{"ok": true, "daemon": "running", "bridge": true,
+	doc := map[string]any{"ok": true, "abi": abi, "daemon": "running", "bridge": true,
 		"supervisor": meta[0], "udpPort": meta[1], "adbPort": meta[2], "module": meta[3],
 		"backend": st.BackendState, "version": version.Short(), "exitNode": nil, "self": map[string]any{}, "tailnet": map[string]string{},
 		"prefs": map[string]bool{"accept-routes": prefs.RouteAll(), "shields-up": prefs.ShieldsUp(), "run-ssh": prefs.RunSSH(), "run-webclient": prefs.RunWebClient(),
