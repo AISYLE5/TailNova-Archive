@@ -69,7 +69,7 @@
 	<string name="send_background">Continue in background</string>
 	<string name="send_view_progress">View sending progress</string>
 	<string name="send_notification_channel">Sending</string>
-	<string name="send_notification_desc">Progress and controls for active transfers</string>
+	<string name="send_notification_desc">Transfer progress, controls and results</string>
 	<string name="send_background_unavailable">Could not start background sending. Try again while TailNova is open.</string>
 	<string name="send_done">Sent</string>
 	<string name="send_progress_staging">Preparing…</string>
@@ -226,7 +226,6 @@
 	<string name="clip_send">Send text</string>
 	<string name="clip_paste">Paste</string>
 	<string name="clip_empty">No readable content on the clipboard</string>
-	<string name="clip_send_n">Send text (%1$d)</string>
 	<string name="clip_progress_counts">Device %1$d/%2$d · Confirmed %3$d/%4$d</string>
 	<string name="clip_batch_success">Text accepted by %1$d devices</string>
 	<string name="clip_peer_unavailable">Device offline or does not support text reception</string>

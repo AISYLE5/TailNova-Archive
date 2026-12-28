@@ -265,7 +265,7 @@ struct ProgressWindow::View {
         dispatch->visible=gtk_widget_get_visible(GTK_WIDGET(win));
         bool autoHide=!manual&&!listing.active&&!listing.queued&&!listing.failed&&!listing.rows.empty();
         if(autoHide&&!hide){
-            hide=g_timeout_add(2600,+[](gpointer ptr)->gboolean{
+            hide=g_timeout_add(ProgressListing::autoHideMs,+[](gpointer ptr)->gboolean{
                 auto self=static_cast<View*>(ptr);self->hide=0;self->dismiss();return G_SOURCE_REMOVE;
             },this);
         }else if(!autoHide&&hide){g_source_remove(hide);hide=0;}

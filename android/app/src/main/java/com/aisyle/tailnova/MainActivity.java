@@ -251,7 +251,6 @@ public class MainActivity extends Activity {
 		setIntent(intent);
 		captureShare(intent);
 		tab(TAB_SEND);
-		if (resumed && SendService.OPEN.equals(intent.getAction()) && SendService.current() != null) showSend(SendService.current());
 	}
 
 	@Override
@@ -291,7 +290,10 @@ public class MainActivity extends Activity {
 	protected void onResume() {
 		super.onResume();
 		resumed = true;
-		if (SendService.current() != null) showSend(SendService.current());
+		android.content.Intent intent = getIntent();
+		boolean openProgress = intent != null && SendService.OPEN.equals(intent.getAction());
+		if (openProgress) intent.setAction(null);
+		observeSend(SendService.current(), openProgress);
 		schedulePagePreparation();
 		monitor.start();
 	}
@@ -1359,7 +1361,6 @@ public class MainActivity extends Activity {
 				return;
 			}
 			chosen.retainAll(onlinePeers);
-			clipboard.updateLabel();
 			if (SendService.busy()) {
 				sendBtn.setEnabled(true);
 				sendBtn.setTextColor(Theme.primary);
@@ -1424,7 +1425,7 @@ public class MainActivity extends Activity {
 		if (setClipboard(text)) toast(getString(R.string.copied, text));
 	}
 
-	private final ClipboardPanel clipboard = new ClipboardPanel(this, this::currentTextTargets, this::addClipboardFiles, this::showSend);
+	private final ClipboardPanel clipboard = new ClipboardPanel(this, this::currentTextTargets, this::addClipboardFiles, this::sendStarted);
 
 	private List<Api.Peer> currentTextTargets() {
 		List<Api.Peer> selected = new ArrayList<>();
@@ -1439,13 +1440,19 @@ public class MainActivity extends Activity {
 	private TransferDialog sendDialog;
 	private final java.util.function.Consumer<SendService.State> sendObserver = this::onSendState;
 
-	private void showSend(SendService.Job job) {
+	private void sendStarted(SendService.Job job) {
+		android.widget.Toast.makeText(this, R.string.send_progress_title, android.widget.Toast.LENGTH_SHORT).show();
+		observeSend(job, false);
+	}
+
+	private void observeSend(SendService.Job job, boolean showProgress) {
 		if (job == null || isDestroyed() || isFinishing()) return;
 		if (observedSend != job) {
 			detachSend();
 			observedSend = job;
 		}
-		if (sendDialog == null) sendDialog = new TransferDialog(this, job, this::hideSendDialog);
+		if (showProgress && !job.state.finished && sendDialog == null)
+			sendDialog = new TransferDialog(this, job, this::hideSendDialog);
 		job.observe(sendObserver);
 		sendPage.updateButton();
 	}
@@ -1468,17 +1475,14 @@ public class MainActivity extends Activity {
 			clipboard.complete(job, state);
 			job.consume();
 			observedSend = null;
-			SendService.clearResultNotification(this);
-			if (sendDialog == null && state.success) toast(state.label);
-			else if (sendDialog == null) sendDialog = new TransferDialog(this, job, this::hideSendDialog);
-			if (sendDialog != null) sendDialog.render(state);
+			hideSendDialog();
 			sendPage.updateButton();
 			refresh();
 		} else if (sendDialog != null) sendDialog.render(state);
 	}
 
 	private void onSendPressed() {
-		if (SendService.busy()) { showSend(SendService.current()); return; }
+		if (SendService.busy()) { observeSend(SendService.current(), true); return; }
 		List<String> to = currentTargets();
 		if (to.isEmpty()) {
 			toast(getString(R.string.pick_a_device));
@@ -1591,7 +1595,7 @@ public class MainActivity extends Activity {
 	}
 
 	private boolean dispatch(List<Uri> uris, List<String> to) {
-		if (SendService.busy()) { showSend(SendService.current()); return false; }
+		if (SendService.busy()) { observeSend(SendService.current(), true); return false; }
 		List<String> targets = new ArrayList<>();
 		for (String id : to) if (id != null && !id.isEmpty() && !targets.contains(id)) targets.add(id);
 		if (targets.isEmpty() || uris.isEmpty()) {
@@ -1603,7 +1607,7 @@ public class MainActivity extends Activity {
 			toast(getString(R.string.send_background_unavailable));
 			return false;
 		}
-		showSend(job);
+		sendStarted(job);
 		return true;
 	}
 

@@ -33,7 +33,6 @@ final class ClipboardPanel {
 	private void toast(String text) { Snack.show(activity, text); }
 
 	private EditText clipInput;
-	private TextView sendButton;
 	private SendService.Job submitted;
 	private String submittedText;
 
@@ -69,8 +68,6 @@ final class ClipboardPanel {
 		paste.setBackground(Ui.groupedRow(activity, true, true));
 		paste.setOnClickListener(v -> pasteClipboard());
 		TextView send = Ui.tonal(activity, activity.getString(R.string.clip_send));
-		sendButton = send;
-		updateLabel();
 		send.setBackground(Ui.primaryButton(activity, true));
 		send.setTextColor(Theme.primary);
 		send.setOnClickListener(v -> sendClipboard());
@@ -83,12 +80,6 @@ final class ClipboardPanel {
 			buttons.addView(button, lp);
 		}
 		panel.addView(buttons);
-	}
-
-	void updateLabel() {
-		if (sendButton == null) return;
-		int count = targets.get().size();
-		sendButton.setText(count > 1 ? activity.getString(R.string.clip_send_n, count) : activity.getString(R.string.clip_send));
 	}
 
 	void acceptSharedText(String text) {
@@ -129,7 +120,7 @@ final class ClipboardPanel {
 	}
 
 	private void sendClipboard() {
-		if (SendService.busy()) { started.accept(SendService.current()); return; }
+		if (SendService.busy()) { toast(activity.getString(R.string.send_progress_title)); return; }
 		List<Api.Peer> selected = targets.get();
 		boolean eligible = false;
 		for (Api.Peer peer : selected) if (peer.online && ClipRequest.clipboardPeer(peer.os)) eligible = true;

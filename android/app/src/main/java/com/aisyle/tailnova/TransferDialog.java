@@ -8,7 +8,6 @@ import android.graphics.drawable.Drawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -17,24 +16,17 @@ import android.widget.TextView;
 final class TransferDialog {
 	private final Activity a;
 	private final Sheet sheet;
-	private final LinearLayout column, progress, result;
-	private final TextView title, sent, sub, detail, bytes, cancel, summary, done;
+	private final TextView title, sub, detail, bytes, cancel;
 	private final ProgressBar bar;
-	private final Runnable close;
-	private boolean finished;
 
 	TransferDialog(Activity a, SendService.Job job, Runnable background) {
 		this.a = a;
 		sheet = Sheet.card(a);
-		close = sheet::dismiss;
-		column = stack();
-		FrameLayout heading = new FrameLayout(a);
+		LinearLayout column = new LinearLayout(a);
+		column.setOrientation(LinearLayout.VERTICAL);
 		title = heading(R.string.send_progress_title, R.drawable.ic_send);
-		sent = heading(R.string.send_done, R.drawable.ic_check);
-		sent.setVisibility(View.INVISIBLE);
-		heading.addView(title);
-		heading.addView(sent);
-		column.addView(heading);
+		column.setGravity(Gravity.CENTER_HORIZONTAL);
+		column.addView(title, new LinearLayout.LayoutParams(-2, -2));
 		sub = line(14, Theme.text2);
 		sub.setSingleLine(true);
 		sub.setEllipsize(TextUtils.TruncateAt.MIDDLE);
@@ -48,49 +40,25 @@ final class TransferDialog {
 		track.topMargin = dp(14);
 		column.addView(bar, track);
 
-		// INVISIBLE keeps the measured height, including wrapped localized labels.
-		FrameLayout footer = new FrameLayout(a);
-		progress = stack();
 		bytes = line(12, Theme.text2);
 		detail = line(12, Theme.hint);
-		progress.addView(bytes);
-		progress.addView(detail);
+		column.addView(bytes);
+		column.addView(detail);
 		LinearLayout buttons = new LinearLayout(a);
 		cancel = button(R.string.send_cancel);
-		cancel.setOnClickListener(v -> {
-			if (!finished) job.requestCancel();
-		});
+		cancel.setOnClickListener(v -> job.requestCancel());
 		buttons.addView(cancel, new LinearLayout.LayoutParams(0, -1, 1));
 		TextView minimize = button(R.string.send_background);
-		minimize.setOnClickListener(v -> {
-			if (!finished) background.run();
-		});
+		minimize.setOnClickListener(v -> background.run());
 		LinearLayout.LayoutParams secondary = new LinearLayout.LayoutParams(0, -1, 1);
 		secondary.setMarginStart(dp(8));
 		buttons.addView(minimize, secondary);
-		progress.addView(buttons, buttonParams());
-		footer.addView(progress);
-
-		result = stack();
-		summary = line(14, Theme.text2);
-		result.addView(summary, new LinearLayout.LayoutParams(-1, -2, 1));
-		done = button(R.string.done);
-		done.setOnClickListener(v -> dismiss());
-		result.addView(done, buttonParams());
-		result.setVisibility(View.INVISIBLE);
-		footer.addView(result);
-		column.addView(footer);
+		column.addView(buttons, buttonParams());
 		sheet.add(column);
 		sheet.locked().show();
 	}
 
 	private int dp(int size) { return Sheet.dp(a, size); }
-
-	private LinearLayout stack() {
-		LinearLayout layout = new LinearLayout(a);
-		layout.setOrientation(LinearLayout.VERTICAL);
-		return layout;
-	}
 
 	private LinearLayout.LayoutParams buttonParams() {
 		LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
@@ -114,7 +82,6 @@ final class TransferDialog {
 		symbol.setBounds(0, 0, dp(21), dp(21));
 		view.setCompoundDrawablesRelative(symbol, null, null, null);
 		view.setCompoundDrawablePadding(dp(8));
-		view.setLayoutParams(new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
 		return view;
 	}
 
@@ -127,27 +94,6 @@ final class TransferDialog {
 	}
 
 	void render(SendService.State state) {
-		if (finished) return;
-		if (state.finished) {
-			finished = true;
-			if (state.success) complete(state.label);
-			else {
-				title.setCompoundDrawables(null, null, null, null);
-				title.setText(state.heading);
-				sub.setVisibility(View.GONE);
-				bar.setVisibility(View.GONE);
-				progress.setVisibility(View.GONE);
-				summary.setText(state.label);
-				if (!TextUtils.isEmpty(state.detail)) {
-					TextView problems = line(12, Theme.hint);
-					problems.setText(state.detail);
-					result.addView(problems, 1);
-				}
-				done.setText(android.R.string.ok);
-				result.setVisibility(View.VISIBLE);
-			}
-			return;
-		}
 		title.setText(state.heading);
 		sub.setText(state.label);
 		detail.setText(state.detail);
@@ -159,32 +105,7 @@ final class TransferDialog {
 		cancel.setAlpha(cancel.isEnabled() ? 1f : 0.55f);
 	}
 
-	private void complete(String label) {
-		summary.setText(label);
-		bar.setIndeterminate(false);
-		bar.setProgress(100, column.isLaidOut());
-		if (!column.isLaidOut() && TextUtils.isEmpty(sub.getText())) sub.setVisibility(View.GONE);
-		crossfade(title, sent);
-		crossfade(progress, result);
-		column.postDelayed(close, 1000);
-	}
-
-	private void crossfade(View from, View to) {
-		boolean animate = column.isLaidOut() && android.animation.ValueAnimator.areAnimatorsEnabled();
-		to.setAlpha(animate ? 0f : 1f);
-		to.setVisibility(View.VISIBLE);
-		if (!animate) {
-			from.setVisibility(View.INVISIBLE);
-			return;
-		}
-		// Both layers stay measured. Start them on the same frame with no empty interval.
-		from.animate().alpha(0f).setDuration(160).setInterpolator(Ui.STANDARD)
-				.withEndAction(() -> from.setVisibility(View.INVISIBLE)).start();
-		to.animate().alpha(1f).setDuration(160).setInterpolator(Ui.STANDARD).start();
-	}
-
 	void dismiss() {
-		column.removeCallbacks(close);
 		sheet.dismiss();
 	}
 }

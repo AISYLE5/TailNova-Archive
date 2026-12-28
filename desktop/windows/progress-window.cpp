@@ -161,7 +161,7 @@ struct ProgressWindow::View {
         }else listing=book.listing(4,manual);
         if(requested&&!locked)SetForegroundWindow(hwnd);
         bool autoHide=!manual&&!listing.active&&!listing.queued&&!listing.failed&&!listing.rows.empty();
-        if(autoHide&&!hideArmed){hideArmed=SetTimer(hwnd,hideTimer,2600,nullptr)!=0;}
+        if(autoHide&&!hideArmed){hideArmed=SetTimer(hwnd,hideTimer,ProgressListing::autoHideMs,nullptr)!=0;}
         else if(!autoHide&&hideArmed){KillTimer(hwnd,hideTimer);hideArmed=false;}
         bool speed=dispatch->visible&&std::any_of(listing.rows.begin(),listing.rows.end(),[](const SendInfo& row){return row.speed.has_value();});
         if(speed&&!speedArmed)speedArmed=SetTimer(hwnd,speedTimer,1000,nullptr)!=0;

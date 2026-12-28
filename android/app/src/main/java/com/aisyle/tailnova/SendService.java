@@ -134,7 +134,7 @@ public final class SendService extends Service {
 			state = next;
 			if (!next.finished && next.rate >= 0) MAIN.postDelayed(expireRate, 2500);
 			Consumer<State> listener = observer;
-			if (owner != null) owner.changed(this, next, listener != null);
+			if (owner != null) owner.changed(this, next);
 			if (listener != null) listener.accept(next);
 		}
 	}
@@ -277,7 +277,7 @@ public final class SendService extends Service {
 		return b.build();
 	}
 
-	private void changed(Job job, State state, boolean observed) {
+	private void changed(Job job, State state) {
 		if (running != job) return;
 		Context ctx = AppLanguage.localized(getApplicationContext());
 		NotificationManager manager = getSystemService(NotificationManager.class);
@@ -286,7 +286,7 @@ public final class SendService extends Service {
 			job.owner = null;
 			releaseWake();
 			stopForeground(STOP_FOREGROUND_REMOVE);
-			if (!observed) try { manager.notify(NOTIFICATION, notification(ctx, job, state)); }
+			try { manager.notify(NOTIFICATION, notification(ctx, job, state)); }
 			catch (RuntimeException ignored) {}
 			stopSelfResult(latestStartId);
 			return;
@@ -297,11 +297,6 @@ public final class SendService extends Service {
 			try { manager.notify(NOTIFICATION, notification(ctx, job, state)); }
 			catch (RuntimeException ignored) {}
 		}
-	}
-
-	static void clearResultNotification(Context ctx) {
-		NotificationManager manager = ctx.getSystemService(NotificationManager.class);
-		if (!busy() && manager != null) manager.cancel(NOTIFICATION);
 	}
 
 	private void releaseWake() {

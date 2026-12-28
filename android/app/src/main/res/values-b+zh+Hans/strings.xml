@@ -69,7 +69,7 @@
 	<string name="send_background">后台发送</string>
 	<string name="send_view_progress">查看发送进度</string>
 	<string name="send_notification_channel">发送进度</string>
-	<string name="send_notification_desc">显示正在发送的进度和取消操作</string>
+	<string name="send_notification_desc">显示发送进度、取消操作和发送结果</string>
 	<string name="send_background_unavailable">无法启动后台发送，请在 TailNova 打开时重试。</string>
 	<string name="send_done">已发送</string>
 	<string name="send_progress_staging">正在准备…</string>
@@ -226,7 +226,6 @@
 	<string name="clip_send">发送文本</string>
 	<string name="clip_paste">粘贴</string>
 	<string name="clip_empty">剪贴板中没有可读取的内容</string>
-	<string name="clip_send_n">发送文本（%1$d 台）</string>
 	<string name="clip_progress_counts">设备 %1$d/%2$d · 已确认 %3$d/%4$d</string>
 	<string name="clip_batch_success">已确认 %1$d 台设备接收文本</string>
 	<string name="clip_peer_unavailable">设备已离线或不支持接收文本</string>

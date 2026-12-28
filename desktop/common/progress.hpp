@@ -89,6 +89,7 @@ private:
 };
 
 struct ProgressListing {
+    static constexpr unsigned autoHideMs=1000;
     vector<SendInfo> rows;
     size_t active=0,queued=0,hidden=0;
     bool failed=false;
