@@ -33,6 +33,7 @@ void receiveFileAtomically(const NativeString& path,const NativeString& name,
 #ifdef SYS_renameat2
         rc=int(::syscall(SYS_renameat2,dir.get(),temp.c_str(),dir.get(),target.c_str(),RENAME_NOREPLACE));
         if(rc==0){require(::fsync(dir.get())==0);return;}
+        if(errno==ENAMETOOLONG)throw ReceiveNameError{};
         if(errno==EEXIST)continue;
         if(errno!=ENOSYS&&errno!=EINVAL&&errno!=EOPNOTSUPP)throw Error{};
 #endif
@@ -43,9 +44,10 @@ void receiveFileAtomically(const NativeString& path,const NativeString& name,
             require(::unlinkat(dir.get(),temp.c_str(),0)==0&&::fsync(dir.get())==0);
             return;
         }
+        if(errno==ENAMETOOLONG)throw ReceiveNameError{};
         if(errno!=EEXIST)throw Error{};
     }
-    require(false,tr("无法为接收的文件选择无冲突文件名。","Cannot choose a non-conflicting receive filename."));
+    throw ReceiveNameError{};
 }
 
 FileCollector::FileCollector(string directory, std::function<void(const string&)> onError)
@@ -67,13 +69,16 @@ void FileCollector::run() {
         int n;do{n=::poll(events,2,timeout);}while(n<0&&errno==EINTR);return n!=0;
     };
     unsigned backoff=collectorRetryMs;
+    bool warned=false;
     while(!stopping(0)){
         try{
-            if(collectInbox(directory,cancel.get())){backoff=collectorRetryMs;continue;}
-        }catch(const std::exception& exc){
-            if(!stopping(0)&&onError)onError(exc.what()&&*exc.what()?exc.what():
-                tr("Taildrop 自动收件暂不可用。","Taildrop auto-receive temporarily unavailable."));
+            if(collectInbox(directory,cancel.get())){warned=false;backoff=collectorRetryMs;continue;}
         }catch(...){}
+        if(!warned&&!stopping(0)&&onError){
+            onError(tr("自动收件未完成。请检查文件名、收件目录并核对已保存的文件。",
+                       "Auto-receive incomplete. Check filenames, folder access and saved files."));
+            warned=true;
+        }
         if(stopping(backoff))return;
         backoff=std::min(backoff*2,collectorRetryMaxMs);
     }

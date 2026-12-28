@@ -4,6 +4,7 @@
 #include "protocol.hpp"
 #include <algorithm>
 #include <limits>
+#include <unordered_set>
 
 namespace tn {
 namespace {
@@ -81,8 +82,15 @@ NativeString numberedReceiveName(const NativeString& name,unsigned n){
             if(pos>=4&&name.substr(pos-4,4)==TN_TEXT(".tar"))pos-=4;
         }
     }
-    return name.substr(0,pos)+TN_TEXT(" (")+nativeString(std::to_string(n))+TN_TEXT(")")+
-           (pos==name.npos?NativeString{}:name.substr(pos));
+    auto stem=utf8(name.substr(0,pos));
+    auto suffix=" ("+std::to_string(n)+")"+(pos==name.npos?string{}:utf8(name.substr(pos)));
+    if(suffix.size()>=255)throw ReceiveNameError{};
+    if(stem.size()>255-suffix.size()){
+        stem.resize(255-suffix.size());
+        while(!stem.empty()&&!validUtf8(stem))stem.pop_back();
+    }
+    if(stem.empty()||!validTaildropName(stem+suffix))throw ReceiveNameError{};
+    return nativeString(stem+suffix);
 }
 bool sendFiles(const Payload& item,const string& key,std::shared_ptr<SendProgress> progress){
     vector<SendItem> files;
@@ -165,21 +173,47 @@ bool collectInbox(const NativeString& directory,WatchCancel cancel){
     localExchange(localHttpRequest("GET",endpoint),nowMs()+collectorWaitSeconds*1000ULL+10000,
         cancel,200,{},[&](string_view p){json.append(p);});
     auto waiting=parseWaitingFiles(json);
-    if(waiting.empty())return true;
-    bool ok=true;
+    validate();
+    auto held=pendingReceipts(identity);
+    std::unordered_set<string> blocked;
+    for(size_t start=0;start<held.size();){
+        auto end=held.find('\n',start);
+        require(end!=string::npos);
+        blocked.insert(held.substr(start,end-start));
+        start=end+1;
+    }
+    string remaining;
+    for(const auto& file:waiting){
+        if(blocked.contains(file.name))remaining+=file.name+"\n";
+    }
+    if(remaining!=held)saveReceipts(identity,remaining);
+    bool ok=remaining.empty();
     for(auto& file:waiting){
-        validate();
-        if(!validTaildropName(file.name)){ok=false;continue;} // leave unsafe names on daemon
+        cancellation(cancel);
+        if(!validTaildropName(file.name)||blocked.contains(file.name)){
+            ok=false;
+            continue;
+        }
+        if(&file!=&waiting.front())validate();
         auto path="/localapi/v0/files/"+urlFileSegment(file.name);
-        // Receive into a private temporary file, validate before publish and
-        // delete only after fsync + no-replace publish succeeded.
-        auto before=[&]{validate();};
-        receiveFileAtomically(directory,nativeString(file.name),[&](const LocalSink& write){
-            localExchange(localHttpRequest("GET",path),nowMs()+transferTimeoutMs,
-                cancel,200,{},write,file.size);
-        },before);
+        bool recorded=false;
+        try{
+            receiveFileAtomically(directory,nativeString(file.name),[&](const LocalSink& write){
+                localExchange(localHttpRequest("GET",path),nowMs()+transferTimeoutMs,
+                    cancel,200,{},write,file.size);
+            },[&]{
+                validate();
+                saveReceipts(identity,remaining+file.name+"\n");
+                recorded=true;
+            });
+        }catch(const ReceiveNameError&){
+            if(recorded)saveReceipts(identity,remaining);
+            ok=false;
+            continue;
+        }
         validate();
         localExchange(localHttpRequest("DELETE",path),nowMs()+5000,cancel,204,{},{});
+        saveReceipts(identity,remaining);
     }
     return ok;
 }

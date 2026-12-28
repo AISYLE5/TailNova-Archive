@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "../common/ui.hpp"
+#include "../common/files.hpp"
 #include <iphlpapi.h>
 
 namespace tn {
@@ -175,8 +176,33 @@ static void startReceiver() {
 void ensureReceiver() {
     if (!receiverRunning()) startReceiver();
 }
+string pendingReceipts(const string& id){
+    auto key=L"receive-"+wide(id);
+    DWORD size=0;
+    auto rc=RegGetValueW(HKEY_CURRENT_USER,settings,key.c_str(),RRF_RT_REG_BINARY,nullptr,nullptr,&size);
+    if(rc==ERROR_FILE_NOT_FOUND)return {};
+    require(rc==ERROR_SUCCESS&&size<=16*1024*1024);
+    string data(size,0);
+    require(RegGetValueW(HKEY_CURRENT_USER,settings,key.c_str(),RRF_RT_REG_BINARY,nullptr,data.data(),&size)==ERROR_SUCCESS);
+    return data;
+}
+void saveReceipts(const string& id,const string& data){
+    auto key=L"receive-"+wide(id);
+    require(data.size()<=16*1024*1024&&RegSetKeyValueW(HKEY_CURRENT_USER,settings,key.c_str(),
+        REG_BINARY,data.data(),DWORD(data.size()))==ERROR_SUCCESS);
+}
 void setReceiveDir(const string& dir) {
     require(!dir.empty() && dir.size()<30000,tr(L"收件文件夹无效。",L"Invalid receive folder."));
+    try{
+        auto path=wide(dir);
+        auto attrs=GetFileAttributesW(path.c_str());
+        require(attrs!=INVALID_FILE_ATTRIBUTES&&(attrs&FILE_ATTRIBUTE_DIRECTORY));
+        receiveFileAtomically(path,L"probe",{},{});
+    }
+    catch(...){
+        throw Error{tr(L"请更换为可写且支持 Zone.Identifier 安全标记的收件目录。",
+                       L"Choose a writable folder that supports Zone.Identifier security marks.")};
+    }
     writeString(settings,L"receiveDir",wide(dir));
     if(auto receiver=FindWindowExW(HWND_MESSAGE,nullptr,L"TailNova.Receiver",shortcutName))
         require(PostMessageW(receiver,receiveDirChangedMessage,0,0),ui::transferFailed.get());

@@ -31,8 +31,8 @@ struct Folder {
     void writeTo(const std::function<void(string_view)>& sink,SendProgress* progress=nullptr) const;
 };
 
-void enumerateChildren(const NativeString& dir, const string& prefix, vector<Entry>& entries,SendProgress* progress=nullptr);
-void appendEntry(vector<Entry>& entries, const string& prefix, const string& child, bool directory);
+void enumerateChildren(const NativeString& dir, const string& prefix, vector<Entry>& entries, size_t& pathBytes,SendProgress* progress=nullptr);
+void appendEntry(vector<Entry>& entries, size_t& pathBytes, const string& prefix, const string& child, bool directory);
 InputFile openEntry(const Folder& folder, Entry& entry);
 size_t readEntry(InputFile& file, unsigned char* data, size_t size);
 void verifyEntry(InputFile& file,const Entry& entry);

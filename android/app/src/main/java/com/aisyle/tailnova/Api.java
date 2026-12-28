@@ -170,11 +170,8 @@ final class Api {
 		return !p.isEmpty();
 	}
 
-	// Match the core's transfer deadline and allow time for su startup.
-	static long sendBudgetMs(long bytes) {
-		long seconds = bytes > 40_000_000 ? Math.min(14_400, bytes / 100_000 + 300) : 300;
-		return (seconds + 30) * 1000;
-	}
+	// The core enforces idle timeouts. Give it time to return the final result.
+	static final long SEND_LIMIT_MS = 86_430_000L;
 
 	/** Apply a preference. Returns the refreshed status document. */
 	static JSONObject set(String key, String value) throws Exception {
@@ -193,8 +190,8 @@ final class Api {
 	 * window. It gets its own budget so the short read timeout does not kill it
 	 * halfway and leave the module in an unknown state.
 	 */
-	static JSONObject update() throws Exception {
-		return call(600_000, "update");
+	static JSONObject update(String version) throws Exception {
+		return version == null ? call("update-check") : call(600_000, "update", version);
 	}
 
 	static JSONObject login() throws Exception {

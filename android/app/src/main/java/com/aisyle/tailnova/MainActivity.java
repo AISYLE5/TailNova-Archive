@@ -45,21 +45,18 @@ public class MainActivity extends Activity {
 
 	private static final String TAG = "TailNova";
 
-	private static final String CONSOLE_URL = "https://login.tailscale.com/admin/machines";
-	private static final String DNS_CONSOLE_URL = "https://login.tailscale.com/admin/dns";
 	private static final int TAB_SEND = 0;
-	private static final int TAB_NETWORK = 1;
-	private static final int TAB_SETTINGS = 2;
-	private static final int TAB_SYSTEM = 3;
+	static final int TAB_NETWORK = 1;
+	static final int TAB_SETTINGS = 2;
+	static final int TAB_SYSTEM = 3;
 	private static final int TAB_COUNT = 4;
 	private static final String STATE_TAB = "mainTab";
 	private static final String[] TAB_KEYS = { "send", "network", "settings", "system" };
-	private static final String GITHUB_URL = "https://github.com/AISYLE5/TailNova";
 	private static final int REQ_PICK = 1001;
 	/** SAF tree picker for the Taildrop receive folder. */
 	private static final int REQ_TREE = 1002;
 
-	private final Handler ui = new Handler(Looper.getMainLooper());
+	final Handler ui = new Handler(Looper.getMainLooper());
 
 	private final StatusMonitor monitor = new StatusMonitor(ui, new StatusMonitor.Listener() {
 		@Override public void updated(JSONObject st) {
@@ -84,27 +81,22 @@ public class MainActivity extends Activity {
 	private View dotView;
 
 	private LinearLayout pSend, sendFooter;
-	private final PeerAdapter peerAdapter = new PeerAdapter();
-	private int footerCount = -1;
-	private boolean footerSignedIn;
-	private LinearLayout pNetwork;
-	private final ControlMutation controlMutation = new ControlMutation();
+	LinearLayout pNetwork;
+	final ControlMutation controlMutation = new ControlMutation();
 	private final List<java.util.function.Consumer<JSONObject>> networkBindings = new ArrayList<>();
 	private final List<java.util.function.Consumer<JSONObject>> settingsBindings = new ArrayList<>();
 	private final List<java.util.function.Consumer<JSONObject>> systemBindings = new ArrayList<>();
-	private LinearLayout pSettings;
-	private LinearLayout pSystem;
+	LinearLayout pSettings;
+	LinearLayout pSystem;
 	private final View[] navs = new View[TAB_COUNT];
 	private int currentTab = TAB_SEND;
 
-	private TextView sendBtn;
-	/** row that offers the software update once a newer build is known. */
-	private View updateRow;
-	private TextView updateTitle;
-	private TextView updateSub;
+	final NetworkPage networkPage = new NetworkPage(this);
+	private final SettingsPage settingsPage = new SettingsPage(this);
+	private final SystemPage systemPage = new SystemPage(this);
 
-	private JSONObject status;
-	private PageAvailability pageAvailability = PageAvailability.LOADING;
+	JSONObject status;
+	PageAvailability pageAvailability = PageAvailability.LOADING;
 	private int pendingRestoredTab = TAB_SEND;
 	/** Which tab bodies are stale. Only the visible one is rebuilt. */
 	private final boolean[] dirty = new boolean[TAB_COUNT];
@@ -129,7 +121,6 @@ public class MainActivity extends Activity {
 			schedulePagePreparation();
 		}
 	};
-	private volatile String latestVersion = "";
 
 	private final List<Uri> pendingUris = new ArrayList<>();
 	/** Destinations of the in-flight picker, handed straight to dispatch. */
@@ -159,9 +150,9 @@ public class MainActivity extends Activity {
 		list.setItemsCanFocus(true);
 		list.addHeaderView(pSend, null, false);
 		list.addFooterView(sendFooter, null, false);
-		list.setAdapter(peerAdapter);
+		list.setAdapter(sendPage.peerAdapter);
 		pNetwork = findViewById(R.id.pNetwork);
-		buildNetwork(null);
+		networkPage.build(null);
 		pSettings = findViewById(R.id.pSettings);
 		pSystem = findViewById(R.id.pSystem);
 		styleChrome();
@@ -379,7 +370,7 @@ public class MainActivity extends Activity {
 	private void addClipboardFiles(List<Uri> uris, boolean image) {
 		if (!image) {
 			pendingUris.addAll(uris);
-			buildSend();
+			sendPage.build();
 			return;
 		}
 		new Thread(() -> {
@@ -391,7 +382,7 @@ public class MainActivity extends Activity {
 					runOnUiThread(() -> {
 						if (isDestroyed() || isFinishing()) { Stage.discard(file); return; }
 						pendingUris.add(Uri.fromFile(file));
-						buildSend();
+						sendPage.build();
 					});
 				} catch (Exception error) {
 					runOnUiThread(() -> {
@@ -484,7 +475,7 @@ public class MainActivity extends Activity {
 	 * every surface with a generated colour is set here, once, before the
 	 * screens are built. Anything built in code reads {@link Theme} directly.
 	 */
-	private void styleChrome() {
+	void styleChrome() {
 		View root = findViewById(R.id.root);
 		if (root != null) {
 			root.setBackgroundColor(Theme.surface);
@@ -515,7 +506,7 @@ public class MainActivity extends Activity {
 	}
 
 
-	private void openTaildropFolder() {
+	void openTaildropFolder() {
 		try {
 			Intent files = ReceiveFolderOpener.openIntent(this);
 			if (files != null) {
@@ -532,7 +523,7 @@ public class MainActivity extends Activity {
 	}
 
 	/** The receive folder, explained and changeable in one small sheet. */
-	private void showReceiveFolderSheet() {
+	void showReceiveFolderSheet() {
 		Sheet s = Sheet.bottom(this)
 				.title(getString(R.string.receive_folder_title))
 				.message(getString(R.string.receive_folder_body) + "\n\n"
@@ -735,7 +726,7 @@ public class MainActivity extends Activity {
 	}
 
 	// Use the same policy for taps, swipes, scrubbing and restored pages.
-	private boolean tabAvailable(int index) {
+	boolean tabAvailable(int index) {
 		return pageAvailability.allows(index);
 	}
 
@@ -752,8 +743,6 @@ public class MainActivity extends Activity {
 		monitor.invalidate();
 		JSONObject old = status;
 		status = st;
-		String latest = st.optString("latest");
-		latestVersion = latest.equals(st.optString("version")) ? "" : latest;
 		pSend.setGravity(Gravity.NO_GRAVITY);
 		pageAvailability = PageAvailability.READY;
 		updateNavigation();
@@ -770,7 +759,7 @@ public class MainActivity extends Activity {
 		dirty[TAB_SEND] |= changed || different(old, st, "daemon") || signedIn(old) != signedIn(st);
 		dirty[TAB_NETWORK] |= different(old, st, "prefs", "backend", "daemon", "network", "exitNode");
 		dirty[TAB_SETTINGS] |= different(old, st, "prefs", "backend", "daemon", "adbPort", "self", "account");
-		dirty[TAB_SYSTEM] |= different(old, st, "daemon", "module", "version", "latest", "self", "tailnet", "exitNode", "network");
+		dirty[TAB_SYSTEM] |= different(old, st, "daemon", "module", "version", "latest", "available", "installable", "installAfter", "self", "tailnet", "exitNode", "network");
 		if (pendingRestoredTab != TAB_SEND) {
 			int restored = pendingRestoredTab;
 			pendingRestoredTab = TAB_SEND;
@@ -817,7 +806,7 @@ public class MainActivity extends Activity {
 		}
 	}
 
-	private void bind(int tab, JSONObject initial, java.util.function.Consumer<JSONObject> binding) {
+	void bind(int tab, JSONObject initial, java.util.function.Consumer<JSONObject> binding) {
 		bindings(tab).add(binding);
 		binding.accept(initial);
 	}
@@ -836,14 +825,14 @@ public class MainActivity extends Activity {
 
 	private boolean buildTab(int tab) {
 		if (status == null || !dirty[tab]) return false;
-		if (tab == TAB_SEND) buildSend();
+		if (tab == TAB_SEND) sendPage.build();
 		else if (built[tab]) bindPage(tab, status);
 		else {
 			bindings(tab).clear();
 			switch (tab) {
-				case TAB_NETWORK: buildNetwork(status); break;
-				case TAB_SETTINGS: buildSettings(status); break;
-				case TAB_SYSTEM: buildSystem(status); break;
+				case TAB_NETWORK: networkPage.build(status); break;
+				case TAB_SETTINGS: settingsPage.build(status); break;
+				case TAB_SYSTEM: systemPage.build(status); break;
 				default: return false;
 			}
 		}
@@ -862,7 +851,7 @@ public class MainActivity extends Activity {
 		}
 	}
 
-	private void refresh() { monitor.refresh(); }
+	void refresh() { monitor.refresh(); }
 
 	private void applyHeader(JSONObject st) {
 		String backend = st.optString("backend", "");
@@ -922,15 +911,11 @@ public class MainActivity extends Activity {
 		if (!tabAvailable(currentTab)) tab(TAB_SEND, false);
 		pSend.removeAllViews();
 		sendFooter.removeAllViews();
-		footerCount = -1;
-		peerAdapter.submit(java.util.Collections.emptyList());
-		buildNetwork(null);
+		sendPage.detach();
+		networkPage.build(null);
 		pSettings.removeAllViews();
 		pSystem.removeAllViews();
-		sendBtn = null;
-		updateRow = null;
-		updateTitle = null;
-		updateSub = null;
+		systemPage.detach();
 
 		LinearLayout box = new LinearLayout(this);
 		box.setOrientation(LinearLayout.VERTICAL);
@@ -1016,11 +1001,11 @@ public class MainActivity extends Activity {
 		pSend.addView(box, boxLp);
 	}
 
-	private static boolean daemonUp(JSONObject st) {
+	static boolean daemonUp(JSONObject st) {
 		return st != null && "running".equals(st.optString("daemon", ""));
 	}
 
-	private static boolean daemonStarting(JSONObject st) {
+	static boolean daemonStarting(JSONObject st) {
 		return st != null && "starting".equals(st.optString("daemon", ""));
 	}
 
@@ -1029,358 +1014,403 @@ public class MainActivity extends Activity {
 	}
 
 
-	private void buildSend() {
-		pSend.removeAllViews();
+	private final SendPage sendPage = new SendPage();
 
-		if (chosen.isEmpty() && !defaultTargets.isEmpty()) {
-			for (String n : defaultTargets.split(",")) {
-				if (onlinePeers.contains(n)) {
-					chosen.add(n);
+	private final class SendPage {
+		void detach() {
+			footerCount = -1;
+			peerAdapter.submit(java.util.Collections.emptyList());
+			sendBtn = null;
+		}
+
+		private final PeerAdapter peerAdapter = new PeerAdapter();
+		private int footerCount = -1;
+		private boolean footerSignedIn;
+		private TextView sendBtn;
+		private void build() {
+			pSend.removeAllViews();
+
+			if (chosen.isEmpty() && !defaultTargets.isEmpty()) {
+				for (String n : defaultTargets.split(",")) {
+					if (onlinePeers.contains(n)) {
+						chosen.add(n);
+					}
 				}
 			}
-		}
 
-		if (!daemonUp(status)) {
-			if (!daemonStarting(status)) stoppedCard();
-		} else if (!signedIn(status)) {
-			signInCard();
-		}
-
-		LinearLayout t = group(pSend, getString(R.string.choose_devices));
-		if (peerList.isEmpty()) {
-			emptyPeers(t);
-		} else {
-			// Device rows live in the adapter below the heading.
-			t.setVisibility(View.GONE);
-		}
-		peerAdapter.submit(peerList);
-		if (footerCount == pendingUris.size() && footerSignedIn == signedIn(status)) {
-			updateSendButton();
-			return;
-		}
-		footerCount = pendingUris.size();
-		footerSignedIn = signedIn(status);
-		sendFooter.removeAllViews();
-		LinearLayout content = group(sendFooter, getString(R.string.send_content));
-		content.setBackground(null);
-		content.setClipToOutline(false);
-		if (!pendingUris.isEmpty()) {
-			pendingCard(content);
-		}
-
-		// File selection and text transfer share the selected recipients above.
-		sendBtn = Ui.tonal(this, getString(R.string.send_files));
-		sendBtn.setCompoundDrawablePadding(dp(10));
-		sendBtn.setOnClickListener(v -> onSendPressed());
-		Ui.pressable(sendBtn);
-		LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-				ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
-		if (!pendingUris.isEmpty()) slp.topMargin = dp(8);
-		content.addView(sendBtn, slp);
-		if (signedIn(status)) {
-			clipboard.attach(content);
-		}
-
-		updateSendButton();
-	}
-
-	private void deviceInfo(JSONObject st) {
-		LinearLayout info = group(pSystem, getString(R.string.device_info));
-		View name = action(info, R.drawable.ic_device, getString(R.string.device_name), "—", null);
-		addressRow(info, R.string.ipv4, false, st);
-		addressRow(info, R.string.ipv6, true, st);
-		View exit = action(info, R.drawable.ic_globe, getString(R.string.system_exit_node), "—", null);
-		bind(TAB_SYSTEM, st, snapshot -> {
-			JSONObject self = snapshot.optJSONObject("self");
-			String host = self == null ? "" : self.optString("host");
-			setSubtitle(name, host.isEmpty() ? getString(R.string.this_device) : host);
-			String node = systemExitLabel(snapshot);
-			exit.setVisibility(node.isEmpty() ? View.GONE : View.VISIBLE);
-			setSubtitle(exit, node);
-		});
-	}
-
-	private void addressRow(LinearLayout info, int label, boolean ipv6, JSONObject st) {
-		LinearLayout row = copyRow(info, R.drawable.ic_route, label);
-		String copyLabel = getString(R.string.system_copy_address, getString(label));
-		bind(TAB_SYSTEM, st, snapshot -> {
-			String address = tsAddress(snapshot, ipv6);
-			setCopyValue(row, address);
-			row.setContentDescription(address.isEmpty() ? null : copyLabel + " " + address);
-		});
-	}
-
-	/** The device list with nothing in it still has to explain itself. */
-	private void emptyPeers(LinearLayout g) {
-		LinearLayout box = new LinearLayout(this);
-		box.setOrientation(LinearLayout.VERTICAL);
-		box.setGravity(Gravity.CENTER_HORIZONTAL);
-		box.setPadding(dp(28), dp(36), dp(28), dp(36));
-
-		box.addView(Ui.icon(this, R.drawable.ic_device, Theme.hint),
-				new LinearLayout.LayoutParams(dp(56), dp(56)));
-
-		TextView title = Ui.label(this, getString(R.string.no_peers_short), 18f, Theme.text);
-		title.setTypeface(null, android.graphics.Typeface.BOLD);
-		title.setGravity(Gravity.CENTER);
-		title.setPadding(0, dp(16), 0, 0);
-		box.addView(title);
-
-		TextView sub = Ui.label(this, getString(R.string.no_peers_body), 13.5f, Theme.text2);
-		sub.setGravity(Gravity.CENTER);
-		sub.setLineSpacing(dp(4), 1f);
-		sub.setPadding(dp(8), dp(7), dp(8), 0);
-		box.addView(sub);
-
-		g.addView(box);
-	}
-
-	/** What is waiting to go: the files that arrived through the share sheet. */
-	private void pendingCard(LinearLayout parent) {
-		LinearLayout card = new LinearLayout(this);
-		card.setOrientation(LinearLayout.HORIZONTAL);
-		card.setGravity(Gravity.CENTER_VERTICAL);
-		card.setPadding(dp(4), dp(8), dp(4), dp(8));
-		LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-				ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-		parent.addView(card, lp);
-
-		card.addView(Ui.icon(this, R.drawable.ic_send, Theme.accent), settingsIconParams());
-
-		LinearLayout col = col();
-		TextView t = Ui.label(this, getString(R.string.pending_ready, pendingUris.size()),
-				15f, Theme.text);
-		t.setTypeface(null, android.graphics.Typeface.BOLD);
-		col.addView(t);
-		TextView s = Ui.label(this, getString(R.string.pending_hint), 12.5f, Theme.text2);
-		s.setPadding(0, dp(3), 0, 0);
-		col.addView(s);
-		card.addView(col, new LinearLayout.LayoutParams(0,
-				ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-		TextView clear = chip(getString(R.string.clear));
-		clear.setOnClickListener(v -> {
-			releasePending();
-			buildSend();
-		});
-		card.addView(clear);
-	}
-
-	private void stoppedCard() {
-		LinearLayout card = stateCard(R.drawable.ic_power,
-				getString(R.string.daemon_stopped_card),
-				getString(R.string.daemon_stopped_card_body),
-				Theme.error, Theme.errorContainer);
-		LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-				ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-		lp.topMargin = dp(14);
-		pSend.addView(card, lp);
-
-		TextView go = Ui.button(this, getString(R.string.start_daemon), true);
-		go.setOnClickListener(v -> service("start"));
-		Ui.pressable(go);
-		LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
-				ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
-		glp.topMargin = dp(18);
-		card.addView(go, glp);
-	}
-
-	private void signInCard() {
-		boolean up = daemonUp(status);
-		LinearLayout card = stateCard(R.drawable.ic_person,
-				getString(R.string.not_signed_in),
-				getString(R.string.sign_in_card_body),
-				Theme.accent, Theme.primaryContainer);
-		LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-				ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-		lp.topMargin = dp(14);
-		pSend.addView(card, lp);
-
-		TextView go = Ui.button(this, getString(R.string.sign_in), true);
-		go.setOnClickListener(v -> doLogin());
-		Ui.pressable(go);
-		LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
-				ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
-		glp.topMargin = dp(18);
-		card.addView(go, glp);
-
-		if (!up) {
-			TextView hint = Ui.label(this, getString(R.string.sign_in_needs_daemon), 12.5f,
-					Theme.hint);
-			hint.setPadding(0, dp(12), 0, 0);
-			card.addView(hint);
-		}
-	}
-
-	/** A card that states one problem, then offers the one thing that fixes it. */
-	private LinearLayout stateCard(int icon, String title, String body, int tone, int container) {
-		LinearLayout card = new LinearLayout(this);
-		card.setOrientation(LinearLayout.VERTICAL);
-		card.setPadding(dp(20), dp(20), dp(20), dp(20));
-		card.setBackground(Ui.outlined(this,
-				Theme.mix(Theme.surfaceContainerHigh, container,
-						Theme.isDark ? 0.26f : 0.34f),
-				Theme.withAlpha(tone, 0x3D), 24f, 1f));
-		card.setClipToOutline(true);
-
-		LinearLayout head = new LinearLayout(this);
-		head.setOrientation(LinearLayout.HORIZONTAL);
-		head.setGravity(Gravity.CENTER_VERTICAL);
-		head.addView(Ui.icon(this, icon, tone),
-				settingsIconParams());
-
-		LinearLayout col = col();
-		TextView t = Ui.label(this, title, 17f, Theme.text);
-		t.setTypeface(null, android.graphics.Typeface.BOLD);
-		t.setLetterSpacing(-0.02f);
-		col.addView(t);
-		TextView d = Ui.label(this, body, 13.5f, Theme.text2);
-		d.setLineSpacing(dp(4), 1f);
-		d.setPadding(0, dp(5), 0, 0);
-		col.addView(d);
-		head.addView(col, new LinearLayout.LayoutParams(0,
-				ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-		card.addView(head);
-		return card;
-	}
-
-	private String lastSeenLabel(String iso) {
-		if (iso == null || iso.isEmpty() || iso.startsWith("0001-")) {
-			return "";
-		}
-		long then;
-		try {
-			then = java.time.Instant.parse(iso.replaceAll("\\.[0-9]+Z?$", "Z")).toEpochMilli();
-		} catch (Exception e) {
-			return "";
-		}
-		long mins = (System.currentTimeMillis() - then) / 60000L;
-		if (mins < 1) {
-			return getString(R.string.time_now);
-		}
-		if (mins < 60) {
-			return mins + getString(R.string.time_min);
-		}
-		long hours = mins / 60;
-		if (hours < 24) {
-			return hours + getString(R.string.time_hour);
-		}
-		return (hours / 24) + getString(R.string.time_day);
-	}
-
-	private final class PeerAdapter extends android.widget.BaseAdapter {
-		private List<Api.Peer> items = java.util.Collections.emptyList();
-
-		void submit(List<Api.Peer> peers) {
-			items = peers;
-			notifyDataSetChanged();
-		}
-
-		@Override public int getCount() { return items.size(); }
-		@Override public Api.Peer getItem(int index) { return items.get(index); }
-		@Override public long getItemId(int index) { return index; }
-		@Override public View getView(int index, View recycled, ViewGroup parent) {
-			PeerRow holder = recycled == null ? new PeerRow() : (PeerRow) recycled.getTag();
-			holder.bind(getItem(index), index == 0, index == getCount() - 1);
-			return holder.row;
-		}
-	}
-
-	private final class PeerRow {
-		final LinearLayout row = row();
-		final ImageView device = new ImageView(MainActivity.this);
-		final TextView name = Ui.label(MainActivity.this, "", 15.5f, Theme.text);
-		final TextView address = Ui.label(MainActivity.this, "", 13f, Theme.text2);
-		final TextView state = Ui.label(MainActivity.this, "", 13f, Theme.text2);
-		final Ui.Toggle toggle = Ui.toggle(MainActivity.this, false);
-		final ImageView send;
-		Api.Peer item;
-		boolean enabled, top, bottom;
-
-		PeerRow() {
-			row.setTag(this);
-			row.setPaddingRelative(dp(16), dp(12), dp(4), dp(12));
-			row.addView(device, new LinearLayout.LayoutParams(dp(28), dp(28)));
-			LinearLayout labels = col();
-			labels.setPaddingRelative(dp(12), 0, dp(4), 0);
-			name.setTypeface(null, android.graphics.Typeface.BOLD);
-			address.setTextDirection(View.TEXT_DIRECTION_LTR);
-			for (TextView label : new TextView[]{name, address, state}) {
-				label.setSingleLine(true);
-				label.setEllipsize(android.text.TextUtils.TruncateAt.END);
-				if (label != name) label.setPadding(0, dp(3), 0, 0);
-				labels.addView(label);
+			if (!daemonUp(status)) {
+				if (!daemonStarting(status)) stoppedCard();
+			} else if (!signedIn(status)) {
+				signInCard();
 			}
-			row.addView(labels, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-			row.addView(toggle);
-			send = (ImageView) iconButton(R.drawable.ic_send, Theme.accent, R.string.send,
-					v -> launchPicker(java.util.Collections.singletonList(item.id)));
-			row.addView(send, new LinearLayout.LayoutParams(dp(44), dp(44)));
-			row.setOnClickListener(v -> select());
-			toggle.setOnCheckedChangeListener(on -> select());
-		}
 
-		void select() {
-			if (!enabled || !onlinePeers.contains(item.id)) {
-				toast(getString(R.string.peer_offline_toast));
+			LinearLayout t = group(pSend, getString(R.string.choose_devices));
+			if (peerList.isEmpty()) {
+				emptyPeers(t);
+			} else {
+				// Device rows live in the adapter below the heading.
+				t.setVisibility(View.GONE);
+			}
+			peerAdapter.submit(peerList);
+			if (footerCount == pendingUris.size() && footerSignedIn == signedIn(status)) {
+				updateButton();
 				return;
 			}
-			boolean now = chosen.add(item.id);
-			if (!now) chosen.remove(item.id);
-			toggle.setChecked(now);
-			saveTargets();
-			updateSendButton();
+			footerCount = pendingUris.size();
+			footerSignedIn = signedIn(status);
+			sendFooter.removeAllViews();
+			LinearLayout content = group(sendFooter, getString(R.string.send_content));
+			content.setBackground(null);
+			content.setClipToOutline(false);
+			if (!pendingUris.isEmpty()) {
+				pendingCard(content);
+			}
+
+			// File selection and text transfer share the selected recipients above.
+			sendBtn = Ui.tonal(MainActivity.this, getString(R.string.send_files));
+			sendBtn.setCompoundDrawablePadding(dp(10));
+			sendBtn.setOnClickListener(v -> onSendPressed());
+			Ui.pressable(sendBtn);
+			LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+					ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+			if (!pendingUris.isEmpty()) slp.topMargin = dp(8);
+			content.addView(sendBtn, slp);
+			if (signedIn(status)) {
+				clipboard.attach(content);
+			}
+
+			updateButton();
 		}
 
-		void bind(Api.Peer p, boolean first, boolean last) {
-			if (item == null || first != top || last != bottom) {
-				top = first;
-				bottom = last;
-				row.setBackground(Ui.groupedRow(MainActivity.this, top, bottom));
+		/** The device list with nothing in it still has to explain itself. */
+		private void emptyPeers(LinearLayout g) {
+			LinearLayout box = new LinearLayout(MainActivity.this);
+			box.setOrientation(LinearLayout.VERTICAL);
+			box.setGravity(Gravity.CENTER_HORIZONTAL);
+			box.setPadding(dp(28), dp(36), dp(28), dp(36));
+
+			box.addView(Ui.icon(MainActivity.this, R.drawable.ic_device, Theme.hint),
+					new LinearLayout.LayoutParams(dp(56), dp(56)));
+
+			TextView title = Ui.label(MainActivity.this, getString(R.string.no_peers_short), 18f, Theme.text);
+			title.setTypeface(null, android.graphics.Typeface.BOLD);
+			title.setGravity(Gravity.CENTER);
+			title.setPadding(0, dp(16), 0, 0);
+			box.addView(title);
+
+			TextView sub = Ui.label(MainActivity.this, getString(R.string.no_peers_body), 13.5f, Theme.text2);
+			sub.setGravity(Gravity.CENTER);
+			sub.setLineSpacing(dp(4), 1f);
+			sub.setPadding(dp(8), dp(7), dp(8), 0);
+			box.addView(sub);
+
+			g.addView(box);
+		}
+
+		/** What is waiting to go: the files that arrived through the share sheet. */
+		private void pendingCard(LinearLayout parent) {
+			LinearLayout card = new LinearLayout(MainActivity.this);
+			card.setOrientation(LinearLayout.HORIZONTAL);
+			card.setGravity(Gravity.CENTER_VERTICAL);
+			card.setPadding(dp(4), dp(8), dp(4), dp(8));
+			LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+					ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+			parent.addView(card, lp);
+
+			card.addView(Ui.icon(MainActivity.this, R.drawable.ic_send, Theme.accent), settingsIconParams());
+
+			LinearLayout col = col();
+			TextView t = Ui.label(MainActivity.this, getString(R.string.pending_ready, pendingUris.size()),
+					15f, Theme.text);
+			t.setTypeface(null, android.graphics.Typeface.BOLD);
+			col.addView(t);
+			TextView s = Ui.label(MainActivity.this, getString(R.string.pending_hint), 12.5f, Theme.text2);
+			s.setPadding(0, dp(3), 0, 0);
+			col.addView(s);
+			card.addView(col, new LinearLayout.LayoutParams(0,
+					ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+			TextView clear = chip(getString(R.string.clear));
+			clear.setOnClickListener(v -> {
+				releasePending();
+				build();
+			});
+			card.addView(clear);
+		}
+
+		private void stoppedCard() {
+			LinearLayout card = stateCard(R.drawable.ic_power,
+					getString(R.string.daemon_stopped_card),
+					getString(R.string.daemon_stopped_card_body),
+					Theme.error, Theme.errorContainer);
+			LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+					ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+			lp.topMargin = dp(14);
+			pSend.addView(card, lp);
+
+			TextView go = Ui.button(MainActivity.this, getString(R.string.start_daemon), true);
+			go.setOnClickListener(v -> service("start"));
+			Ui.pressable(go);
+			LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
+					ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+			glp.topMargin = dp(18);
+			card.addView(go, glp);
+		}
+
+		private void signInCard() {
+			boolean up = daemonUp(status);
+			LinearLayout card = stateCard(R.drawable.ic_person,
+					getString(R.string.not_signed_in),
+					getString(R.string.sign_in_card_body),
+					Theme.accent, Theme.primaryContainer);
+			LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+					ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+			lp.topMargin = dp(14);
+			pSend.addView(card, lp);
+
+			TextView go = Ui.button(MainActivity.this, getString(R.string.sign_in), true);
+			go.setOnClickListener(v -> doLogin());
+			Ui.pressable(go);
+			LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
+					ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+			glp.topMargin = dp(18);
+			card.addView(go, glp);
+
+			if (!up) {
+				TextView hint = Ui.label(MainActivity.this, getString(R.string.sign_in_needs_daemon), 12.5f,
+						Theme.hint);
+				hint.setPadding(0, dp(12), 0, 0);
+				card.addView(hint);
 			}
-			boolean up = p.online && peers.containsKey(p.id);
-			toggle.bindChecked(up && chosen.contains(p.id));
-			if (item == p && enabled == up) return;
-			enabled = up;
-			item = p;
-			device.setImageResource(Ui.deviceIcon(p.os, p.name));
-			device.setColorFilter(up ? Theme.text : Theme.hint);
-			name.setText(p.name);
-			name.setTextColor(up ? Theme.text : Theme.text2);
-			toggle.setEnabled(up);
-			toggle.setAlpha(up ? 1f : 0.4f);
-			send.setEnabled(up);
-			send.setAlpha(up ? 1f : 0.35f);
-			send.setColorFilter(up ? Theme.accent : Theme.hint);
-			String when = up ? "" : lastSeenLabel(p.lastSeen);
-			String link;
-			switch (p.link) {
-				case "direct": link = getString(R.string.link_direct); break;
-				case "derp": link = "DERP " + p.relay; break;
-				case "peer": link = getString(R.string.link_peer); break;
-				case "idle": link = getString(R.string.link_idle); break;
-				default: link = getString(R.string.link_unknown);
+		}
+
+		/** A card that states one problem, then offers the one thing that fixes it. */
+		private LinearLayout stateCard(int icon, String title, String body, int tone, int container) {
+			LinearLayout card = new LinearLayout(MainActivity.this);
+			card.setOrientation(LinearLayout.VERTICAL);
+			card.setPadding(dp(20), dp(20), dp(20), dp(20));
+			card.setBackground(Ui.outlined(MainActivity.this,
+					Theme.mix(Theme.surfaceContainerHigh, container,
+							Theme.isDark ? 0.26f : 0.34f),
+					Theme.withAlpha(tone, 0x3D), 24f, 1f));
+			card.setClipToOutline(true);
+
+			LinearLayout head = new LinearLayout(MainActivity.this);
+			head.setOrientation(LinearLayout.HORIZONTAL);
+			head.setGravity(Gravity.CENTER_VERTICAL);
+			head.addView(Ui.icon(MainActivity.this, icon, tone),
+					settingsIconParams());
+
+			LinearLayout col = col();
+			TextView t = Ui.label(MainActivity.this, title, 17f, Theme.text);
+			t.setTypeface(null, android.graphics.Typeface.BOLD);
+			t.setLetterSpacing(-0.02f);
+			col.addView(t);
+			TextView d = Ui.label(MainActivity.this, body, 13.5f, Theme.text2);
+			d.setLineSpacing(dp(4), 1f);
+			d.setPadding(0, dp(5), 0, 0);
+			col.addView(d);
+			head.addView(col, new LinearLayout.LayoutParams(0,
+					ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+			card.addView(head);
+			return card;
+		}
+
+		private String lastSeenLabel(String iso) {
+			if (iso == null || iso.isEmpty() || iso.startsWith("0001-")) {
+				return "";
 			}
-			address.setText(p.ip + (p.os.isEmpty() ? "" : "  ·  " + p.os));
-			state.setTextColor(up ? Theme.success : Theme.text2);
-			state.setText(up ? getString(R.string.peer_online) + "  ·  " + link
-					: getString(R.string.peer_offline_label) + (when.isEmpty() ? "" : "  ·  " + when));
+			long then;
+			try {
+				then = java.time.Instant.parse(iso.replaceAll("\\.[0-9]+Z?$", "Z")).toEpochMilli();
+			} catch (Exception e) {
+				return "";
+			}
+			long mins = (System.currentTimeMillis() - then) / 60000L;
+			if (mins < 1) {
+				return getString(R.string.time_now);
+			}
+			if (mins < 60) {
+				return mins + getString(R.string.time_min);
+			}
+			long hours = mins / 60;
+			if (hours < 24) {
+				return hours + getString(R.string.time_hour);
+			}
+			return (hours / 24) + getString(R.string.time_day);
+		}
+
+		private final class PeerAdapter extends android.widget.BaseAdapter {
+			private List<Api.Peer> items = java.util.Collections.emptyList();
+
+			void submit(List<Api.Peer> peers) {
+				items = peers;
+				notifyDataSetChanged();
+			}
+
+			@Override public int getCount() { return items.size(); }
+			@Override public Api.Peer getItem(int index) { return items.get(index); }
+			@Override public long getItemId(int index) { return index; }
+			@Override public View getView(int index, View recycled, ViewGroup parent) {
+				PeerRow holder = recycled == null ? new PeerRow() : (PeerRow) recycled.getTag();
+				holder.bind(getItem(index), index == 0, index == getCount() - 1);
+				return holder.row;
+			}
+		}
+
+		private final class PeerRow {
+			final LinearLayout row = row();
+			final ImageView device = new ImageView(MainActivity.this);
+			final TextView name = Ui.label(MainActivity.this, "", 15.5f, Theme.text);
+			final TextView address = Ui.label(MainActivity.this, "", 13f, Theme.text2);
+			final TextView state = Ui.label(MainActivity.this, "", 13f, Theme.text2);
+			final Ui.Toggle toggle = Ui.toggle(MainActivity.this, false);
+			final ImageView send;
+			Api.Peer item;
+			boolean enabled, top, bottom;
+
+			PeerRow() {
+				row.setTag(this);
+				row.setPaddingRelative(dp(16), dp(12), dp(4), dp(12));
+				row.addView(device, new LinearLayout.LayoutParams(dp(28), dp(28)));
+				LinearLayout labels = col();
+				labels.setPaddingRelative(dp(12), 0, dp(4), 0);
+				name.setTypeface(null, android.graphics.Typeface.BOLD);
+				address.setTextDirection(View.TEXT_DIRECTION_LTR);
+				for (TextView label : new TextView[]{name, address, state}) {
+					label.setSingleLine(true);
+					label.setEllipsize(android.text.TextUtils.TruncateAt.END);
+					if (label != name) label.setPadding(0, dp(3), 0, 0);
+					labels.addView(label);
+				}
+				row.addView(labels, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+				row.addView(toggle);
+				send = (ImageView) iconButton(R.drawable.ic_send, Theme.accent, R.string.send,
+						v -> launchPicker(java.util.Collections.singletonList(item.id)));
+				row.addView(send, new LinearLayout.LayoutParams(dp(44), dp(44)));
+				row.setOnClickListener(v -> select());
+				toggle.setOnCheckedChangeListener(on -> select());
+			}
+
+			void select() {
+				if (!enabled || !onlinePeers.contains(item.id)) {
+					toast(getString(R.string.peer_offline_toast));
+					return;
+				}
+				boolean now = chosen.add(item.id);
+				if (!now) chosen.remove(item.id);
+				toggle.setChecked(now);
+				saveTargets();
+				updateButton();
+			}
+
+			void bind(Api.Peer p, boolean first, boolean last) {
+				if (item == null || first != top || last != bottom) {
+					top = first;
+					bottom = last;
+					row.setBackground(Ui.groupedRow(MainActivity.this, top, bottom));
+				}
+				boolean up = p.online && peers.containsKey(p.id);
+				toggle.bindChecked(up && chosen.contains(p.id));
+				if (item == p && enabled == up) return;
+				enabled = up;
+				item = p;
+				device.setImageResource(Ui.deviceIcon(p.os, p.name));
+				device.setColorFilter(up ? Theme.text : Theme.hint);
+				name.setText(p.name);
+				name.setTextColor(up ? Theme.text : Theme.text2);
+				toggle.setEnabled(up);
+				toggle.setAlpha(up ? 1f : 0.4f);
+				send.setEnabled(up);
+				send.setAlpha(up ? 1f : 0.35f);
+				send.setColorFilter(up ? Theme.accent : Theme.hint);
+				String when = up ? "" : lastSeenLabel(p.lastSeen);
+				String link;
+				switch (p.link) {
+					case "direct": link = getString(R.string.link_direct); break;
+					case "derp": link = "DERP " + p.relay; break;
+					case "peer": link = getString(R.string.link_peer); break;
+					case "idle": link = getString(R.string.link_idle); break;
+					default: link = getString(R.string.link_unknown);
+				}
+				address.setText(p.ip + (p.os.isEmpty() ? "" : "  ·  " + p.os));
+				state.setTextColor(up ? Theme.success : Theme.text2);
+				state.setText(up ? getString(R.string.peer_online) + "  ·  " + link
+						: getString(R.string.peer_offline_label) + (when.isEmpty() ? "" : "  ·  " + when));
+			}
+		}
+
+		private View iconButton(int drawable, int color, int label, View.OnClickListener l) {
+			ImageView v = new ImageView(MainActivity.this);
+			v.setImageResource(drawable);
+			v.setColorFilter(color);
+			v.setContentDescription(getString(label));
+			v.setPadding(dp(12), dp(12), dp(12), dp(12));
+			v.setClickable(true);
+			v.setFocusable(true);
+			v.setBackground(Ui.press(MainActivity.this, 999f));
+			v.setOnClickListener(l);
+			return v;
+		}
+
+
+		private void updateButton() {
+			if (sendBtn == null) {
+				return;
+			}
+			chosen.retainAll(onlinePeers);
+			clipboard.updateLabel();
+			if (SendService.busy()) {
+				sendBtn.setEnabled(true);
+				sendBtn.setTextColor(Theme.primary);
+				sendBtn.setBackground(Ui.primaryButton(MainActivity.this, true));
+				sendBtn.setText(R.string.send_view_progress);
+				android.graphics.drawable.Drawable icon = getResources().getDrawable(R.drawable.ic_send, getTheme()).mutate();
+				icon.setBounds(0, 0, dp(19), dp(19));
+				icon.setTint(Theme.primary);
+				sendBtn.setCompoundDrawables(icon, null, null, null);
+				return;
+			}
+			int n = chosen.size();
+			boolean on = signedIn(status) && n > 0;
+			boolean hasFiles = !pendingUris.isEmpty();
+			sendBtn.setEnabled(on);
+			int foreground = on ? Theme.primary : Theme.onSurfaceVariant;
+			sendBtn.setTextColor(foreground);
+			sendBtn.setBackground(hasFiles ? Ui.primaryButton(MainActivity.this, on) : Ui.groupedRow(MainActivity.this, true, true));
+			android.graphics.drawable.Drawable action = getResources().getDrawable(
+					hasFiles ? R.drawable.ic_send : R.drawable.ic_folder, getTheme()).mutate();
+			action.setBounds(0, 0, dp(19), dp(19));
+			action.setTint(foreground);
+			sendBtn.setCompoundDrawables(action, null, null, null);
+			if (hasFiles && n == 1) {
+				sendBtn.setText(getString(R.string.send_to, peers.get(chosen.iterator().next()).name));
+			} else if (hasFiles && n > 1) {
+				sendBtn.setText(getString(R.string.send_to_n, n));
+			} else if (!signedIn(status)) {
+				sendBtn.setText(getString(R.string.send_need_signin));
+			} else if (onlinePeers.isEmpty()) {
+				sendBtn.setText(getString(R.string.send_no_online));
+			} else if (n == 0) {
+				sendBtn.setText(getString(R.string.pick_a_device));
+			} else {
+				sendBtn.setText(getString(R.string.send_files));
+			}
+		}
+
+		private TextView chip(CharSequence label) {
+			TextView b = Ui.label(MainActivity.this, label, 13f, Theme.onSecondaryContainer);
+			b.setTypeface(null, android.graphics.Typeface.BOLD);
+			b.setGravity(Gravity.CENTER);
+			b.setMinHeight(dp(38));
+			b.setPadding(dp(16), dp(9), dp(16), dp(9));
+			b.setBackground(Ui.textButton(MainActivity.this));
+			b.setClickable(true);
+			b.setFocusable(true);
+			Ui.pressable(b);
+			return b;
 		}
 	}
-
-	private View iconButton(int drawable, int color, int label, View.OnClickListener l) {
-		ImageView v = new ImageView(this);
-		v.setImageResource(drawable);
-		v.setColorFilter(color);
-		v.setContentDescription(getString(label));
-		v.setPadding(dp(12), dp(12), dp(12), dp(12));
-		v.setClickable(true);
-		v.setFocusable(true);
-		v.setBackground(Ui.press(this, 999f));
-		v.setOnClickListener(l);
-		return v;
-	}
-
 
 	private boolean setClipboard(String text) {
 		android.content.ClipboardManager cm = (android.content.ClipboardManager)
@@ -1417,7 +1447,7 @@ public class MainActivity extends Activity {
 		}
 		if (sendDialog == null) sendDialog = new TransferDialog(this, job, this::hideSendDialog);
 		job.observe(sendObserver);
-		updateSendButton();
+		sendPage.updateButton();
 	}
 
 	private void hideSendDialog() {
@@ -1442,7 +1472,7 @@ public class MainActivity extends Activity {
 			if (sendDialog == null && state.success) toast(state.label);
 			else if (sendDialog == null) sendDialog = new TransferDialog(this, job, this::hideSendDialog);
 			if (sendDialog != null) sendDialog.render(state);
-			updateSendButton();
+			sendPage.updateButton();
 			refresh();
 		} else if (sendDialog != null) sendDialog.render(state);
 	}
@@ -1457,7 +1487,7 @@ public class MainActivity extends Activity {
 		if (!pendingUris.isEmpty()) {
 			if (dispatch(new ArrayList<>(pendingUris), to)) {
 				pendingUris.clear();
-				buildSend();
+				sendPage.build();
 			}
 			return;
 		}
@@ -1509,50 +1539,6 @@ public class MainActivity extends Activity {
 		return new ArrayList<>(chosen);
 	}
 
-	private void updateSendButton() {
-		if (sendBtn == null) {
-			return;
-		}
-		chosen.retainAll(onlinePeers);
-		clipboard.updateLabel();
-		if (SendService.busy()) {
-			sendBtn.setEnabled(true);
-			sendBtn.setTextColor(Theme.primary);
-			sendBtn.setBackground(Ui.primaryButton(this, true));
-			sendBtn.setText(R.string.send_view_progress);
-			android.graphics.drawable.Drawable icon = getResources().getDrawable(R.drawable.ic_send, getTheme()).mutate();
-			icon.setBounds(0, 0, dp(19), dp(19));
-			icon.setTint(Theme.primary);
-			sendBtn.setCompoundDrawables(icon, null, null, null);
-			return;
-		}
-		int n = chosen.size();
-		boolean on = signedIn(status) && n > 0;
-		boolean hasFiles = !pendingUris.isEmpty();
-		sendBtn.setEnabled(on);
-		int foreground = on ? Theme.primary : Theme.onSurfaceVariant;
-		sendBtn.setTextColor(foreground);
-		sendBtn.setBackground(hasFiles ? Ui.primaryButton(this, on) : Ui.groupedRow(this, true, true));
-		android.graphics.drawable.Drawable action = getResources().getDrawable(
-				hasFiles ? R.drawable.ic_send : R.drawable.ic_folder, getTheme()).mutate();
-		action.setBounds(0, 0, dp(19), dp(19));
-		action.setTint(foreground);
-		sendBtn.setCompoundDrawables(action, null, null, null);
-		if (hasFiles && n == 1) {
-			sendBtn.setText(getString(R.string.send_to, peers.get(chosen.iterator().next()).name));
-		} else if (hasFiles && n > 1) {
-			sendBtn.setText(getString(R.string.send_to_n, n));
-		} else if (!signedIn(status)) {
-			sendBtn.setText(getString(R.string.send_need_signin));
-		} else if (onlinePeers.isEmpty()) {
-			sendBtn.setText(getString(R.string.send_no_online));
-		} else if (n == 0) {
-			sendBtn.setText(getString(R.string.pick_a_device));
-		} else {
-			sendBtn.setText(getString(R.string.send_files));
-		}
-	}
-
 	private void launchPicker(List<String> ids) {
 		if (ids.isEmpty()) {
 			toast(getString(R.string.pick_a_device));
@@ -1599,7 +1585,7 @@ public class MainActivity extends Activity {
 		}
 		if (!dispatch(uris, new ArrayList<>(lastPick))) {
 			pendingUris.addAll(uris);
-			buildSend();
+			sendPage.build();
 		}
 		lastPick.clear();
 	}
@@ -1621,240 +1607,12 @@ public class MainActivity extends Activity {
 		return true;
 	}
 
-	private void addBypassRules(LinearLayout use) {
-		action(use, R.drawable.ic_route, getString(R.string.bypass_title),
-				getString(R.string.bypass_summary), v -> BypassActivity.openList(this));
+	void rebuildSettings() {
+		dirty[TAB_SETTINGS] = true;
+		buildTab(TAB_SETTINGS);
 	}
 
-	private void buildNetwork(JSONObject st) {
-		pNetwork.removeAllViews();
-		if (st == null) {
-			// A timed-out, previously verified module can still use its local bypass lane.
-			if (tabAvailable(TAB_NETWORK)) addBypassRules(group(pNetwork, getString(R.string.network_use)));
-			note(pNetwork, getString(pageAvailability == PageAvailability.LOADING
-					? R.string.loading : R.string.network_unavailable));
-			return;
-		}
-		LinearLayout use = group(pNetwork, getString(R.string.network_use));
-		View exit = action(use, R.drawable.ic_globe, getString(R.string.network_choose_exit),
-				exitNodeLabel(st.optJSONObject("network")), v -> chooseExitNode());
-		bind(TAB_NETWORK, st, snapshot -> {
-			JSONObject network = snapshot.optJSONObject("network");
-			setSubtitle(exit, exitNodeLabel(network));
-			setActionAvailable(exit, daemonUp(snapshot) && network != null);
-		});
-		addToggle(TAB_NETWORK, use, R.drawable.ic_wifi, "exit-node-allow-lan-access", getString(R.string.network_exit_lan),
-				getString(R.string.network_exit_lan_sub), st);
-		addBypassRules(use);
-		addToggle(TAB_NETWORK, use, R.drawable.ic_globe, "accept-dns", getString(R.string.network_accept_dns),
-				getString(R.string.network_accept_dns_sub), st);
-		addToggle(TAB_NETWORK, use, R.drawable.ic_route, "accept-routes", getString(R.string.t_accept_routes),
-				getString(R.string.t_accept_routes_sub), st);
-		addToggle(TAB_NETWORK, use, R.drawable.ic_shield, "shields-up", getString(R.string.t_shields_up),
-				getString(R.string.t_shields_up_sub), st);
-
-		LinearLayout publish = group(pNetwork, getString(R.string.network_publish));
-		View subnets = action(publish, R.drawable.ic_globe, getString(R.string.network_advertise_routes),
-				getString(R.string.network_no_routes), v -> editSubnetRoutes());
-		bind(TAB_NETWORK, st, snapshot -> {
-			JSONObject network = snapshot.optJSONObject("network");
-			String routes = advertisedRoutes(network);
-			setSubtitle(subnets, routes.isEmpty() ? getString(R.string.network_no_routes) : routes);
-			setActionAvailable(subnets, daemonUp(snapshot) && network != null);
-		});
-		addToggle(TAB_NETWORK, publish, R.drawable.ic_globe, "advertise-exit-node", getString(R.string.network_advertise_exit),
-				getString(R.string.network_advertise_exit_sub), st);
-		TextView notice = note(pNetwork, "");
-		bind(TAB_NETWORK, st, snapshot -> setText(notice, getString(daemonUp(snapshot)
-				&& snapshot.optJSONObject("network") != null ? R.string.network_approval : R.string.network_unavailable)));
-	}
-
-	private static String advertisedRoutes(JSONObject network) {
-		JSONArray routes = network == null ? null : network.optJSONArray("advertiseRoutes");
-		List<String> values = new ArrayList<>();
-		if (routes != null) {
-			for (int i = 0; i < routes.length(); i++) {
-				String route = routes.optString(i, "");
-				if (!route.isEmpty()) values.add(route);
-			}
-		}
-		return android.text.TextUtils.join(", ", values);
-	}
-
-	private String exitPeerLabel(JSONObject peer) {
-		String id = peer.optString("id");
-		String host = peer.optString("host", id);
-		String ip = peer.optString("ip");
-		return (host.isEmpty() ? id : host) + (ip.isEmpty() ? "" : " · " + ip)
-				+ (peer.optBoolean("online") ? "" : " · " + getString(R.string.peer_offline));
-	}
-
-	private String exitNodeLabel(JSONObject network) {
-		if (network == null) return getString(R.string.network_unavailable);
-		String id = network.optString("exitNodeID");
-		String ip = network.optString("exitNodeIP");
-		String automatic = network.optString("autoExitNode");
-		if (!automatic.isEmpty()) return getString(R.string.network_exit_auto, automatic);
-		JSONObject peer = findExitPeer(network, id, ip);
-		if (peer != null) return exitPeerLabel(peer);
-		String configured = id.isEmpty() ? ip : id;
-		return configured.isEmpty() ? getString(R.string.network_no_exit)
-				: getString(R.string.network_exit_unavailable, configured);
-	}
-
-	private static JSONObject findExitPeer(JSONObject network, String id, String ip) {
-		JSONArray nodes = network == null ? null : network.optJSONArray("exitNodes");
-		if (nodes == null || (id.isEmpty() && ip.isEmpty())) return null;
-		for (int i = 0; i < nodes.length(); i++) {
-			JSONObject p = nodes.optJSONObject(i);
-			if (p != null && ((!id.isEmpty() && id.equals(p.optString("id")))
-					|| (!ip.isEmpty() && ip.equals(p.optString("ip"))))) return p;
-		}
-		return null;
-	}
-
-	private String systemExitLabel(JSONObject snapshot) {
-		JSONObject network = snapshot.optJSONObject("network");
-		JSONObject exit = snapshot.optJSONObject("exitNode");
-		if (exit == null) {
-			if (network == null) return "";
-			String automatic = network.optString("autoExitNode");
-			if (!automatic.isEmpty()) return getString(R.string.network_exit_auto, automatic);
-		}
-		String id = exit == null ? network.optString("exitNodeID") : exit.optString("id");
-		String ip = exit == null ? network.optString("exitNodeIP") : exit.optString("ip");
-		JSONObject peer = findExitPeer(network, id, ip);
-		String host = peer == null ? "" : peer.optString("host");
-		if (ip.isEmpty() && peer != null) ip = peer.optString("ip");
-		if (host.isEmpty()) return ip.isEmpty() ? id : ip;
-		return ip.isEmpty() ? host : host + " · " + ip;
-	}
-
-	private void chooseExitNode() {
-		if (controlMutation.active() || status == null) return;
-		JSONObject network = status.optJSONObject("network");
-		if (network == null) return;
-		String id = network.optString("exitNodeID");
-		String ip = network.optString("exitNodeIP");
-		boolean automatic = !network.optString("autoExitNode").isEmpty();
-		List<String> ids = new ArrayList<>();
-		List<String> labels = new ArrayList<>();
-		ids.add("");
-		labels.add(getString(R.string.network_no_exit));
-		int selected = id.isEmpty() && ip.isEmpty() && !automatic ? 0 : -1;
-		JSONArray nodes = network.optJSONArray("exitNodes");
-		if (nodes != null) {
-			for (int i = 0; i < nodes.length(); i++) {
-				JSONObject p = nodes.optJSONObject(i);
-				if (p == null || p.optString("id").isEmpty()) continue;
-				if (!automatic && (id.equals(p.optString("id"))
-						|| (!ip.isEmpty() && ip.equals(p.optString("ip"))))) selected = ids.size();
-				ids.add(p.optString("id"));
-				labels.add(exitPeerLabel(p));
-			}
-		}
-		final int current = selected;
-		Sheet.choice(this, getString(R.string.network_choose_exit), labels.toArray(new String[0]), selected, which -> {
-			if (which != current && !isFinishing() && !isDestroyed())
-				applyPref("exit-node", ids.get(which), getString(R.string.network_choose_exit));
-		});
-	}
-
-	private void editSubnetRoutes() {
-		if (controlMutation.active() || status == null) return;
-		JSONObject network = status.optJSONObject("network");
-		if (network == null) return;
-		android.widget.EditText input = new android.widget.EditText(this);
-		input.setTextColor(Theme.text);
-		input.setHintTextColor(Theme.hint);
-		input.setTextSize(15f);
-		input.setPadding(dp(14), dp(9), dp(14), dp(9));
-		input.setBackground(Ui.fieldBg(this));
-		input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
-				| android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-		input.setSingleLine(true);
-		input.setHint("192.168.1.0/24, 10.0.0.0/8");
-		input.setContentDescription(getString(R.string.network_advertise_routes));
-		input.setText(advertisedRoutes(network));
-		Sheet.card(this).title(getString(R.string.network_advertise_routes))
-				.subtitle(getString(R.string.network_routes_help))
-				.add(input).primary(getString(R.string.bypass_save), () ->
-						applyPref("advertise-routes", input.getText().toString().trim(),
-								getString(R.string.network_advertise_routes)))
-				.secondary(getString(android.R.string.cancel)).show();
-	}
-
-	private void buildSettings(JSONObject st) {
-		pSettings.removeAllViews();
-		LinearLayout c2 = group(pSettings, getString(R.string.services));
-		addToggle(TAB_SETTINGS, c2, R.drawable.ic_terminal, "run-ssh", getString(R.string.t_ssh),
-				getString(R.string.t_ssh_sub), st);
-		addWirelessAdb(c2, st);
-		addToggle(TAB_SETTINGS, c2, R.drawable.ic_globe, "run-webclient", getString(R.string.t_webclient),
-				getString(R.string.t_webclient_sub), st);
-
-		buildTaildropSettings(st);
-		buildTaildriveSettings();
-
-		// Appearance sits last on purpose: it is the group someone goes
-		// looking for once, not the one they came to this tab for.
-		LinearLayout ap = group(pSettings, getString(R.string.appearance));
-		action(ap, R.drawable.ic_palette, getString(R.string.theme_mode),
-				themeLabels()[selectedTheme()], v -> chooseTheme());
-		action(ap, R.drawable.ic_globe, getString(R.string.app_language),
-				languageLabels()[AppLanguage.selected(this)], v -> chooseLanguage());
-		boolean dark = Theme.darkNow(this);
-		Ui.Toggle black = addSwitch(ap, R.drawable.ic_moon, getString(R.string.amoled),
-				dark ? getString(R.string.amoled_sub) : getString(R.string.amoled_needs_dark),
-				dark && Theme.amoled(this), on -> {
-					Theme.applyAmoled(this, on);
-					styleChrome();
-				});
-		setRowEnabled(black, dark, dark);
-		TextView offline = note(pSettings, getString(R.string.daemon_stopped_note));
-		bind(TAB_SETTINGS, st, snapshot -> offline.setVisibility(daemonUp(snapshot) ? View.GONE : View.VISIBLE));
-	}
-
-	private String[] languageLabels() {
-		return new String[] { getString(R.string.app_language_system),
-				getString(R.string.app_language_chinese), getString(R.string.app_language_english) };
-	}
-
-	private void chooseLanguage() {
-		Sheet.choice(this, getString(R.string.app_language), languageLabels(),
-				AppLanguage.selected(this), choice -> {
-					if (!isFinishing() && !isDestroyed()) {
-						AppLanguage.select(this, choice);
-					}
-				});
-	}
-
-	private static final int[] THEME_MODES = { Theme.MODE_SYSTEM, Theme.MODE_LIGHT, Theme.MODE_DARK };
-
-	private String[] themeLabels() {
-		return new String[] { getString(R.string.theme_system),
-				getString(R.string.theme_light), getString(R.string.theme_dark) };
-	}
-
-	private int selectedTheme() {
-		int mode = Theme.mode(this);
-		for (int i = 0; i < THEME_MODES.length; i++) {
-			if (THEME_MODES[i] == mode) return i;
-		}
-		return 0;
-	}
-
-	private void chooseTheme() {
-		Sheet.choice(this, getString(R.string.theme_mode), themeLabels(),
-				selectedTheme(), choice -> {
-					if (!isFinishing() && !isDestroyed() && Theme.mode(this) != THEME_MODES[choice]) {
-						Theme.setMode(this, THEME_MODES[choice]);
-						recreate();
-					}
-				});
-	}
-
-	private void addToggle(int tab, LinearLayout g, int icon, String key, String label,
+	void addToggle(int tab, LinearLayout g, int icon, String key, String label,
 			String desc, JSONObject initial) {
 		JSONObject flags = initial.optJSONObject("prefs");
 		Ui.Toggle sw = addSwitch(g, icon, label, desc, flags != null && flags.optBoolean(key),
@@ -1869,7 +1627,7 @@ public class MainActivity extends Activity {
 	}
 
 	/** Pending writes lock inputs without fading every control on the page. */
-	private void setRowEnabled(Ui.Toggle sw, boolean enabled, boolean available) {
+	void setRowEnabled(Ui.Toggle sw, boolean enabled, boolean available) {
 		sw.setEnabled(enabled);
 		View row = sw.getParent() instanceof View ? (View) sw.getParent() : null;
 		if (row != null) {
@@ -1878,16 +1636,16 @@ public class MainActivity extends Activity {
 		}
 	}
 
-	private void setActionAvailable(View row, boolean available) {
+	void setActionAvailable(View row, boolean available) {
 		row.setEnabled(available && !controlMutation.active());
 		row.setAlpha(available ? 1f : 0.52f);
 	}
 
-	private static void setText(TextView view, String text) {
+	static void setText(TextView view, String text) {
 		if (view != null && !android.text.TextUtils.equals(view.getText(), text)) view.setText(text);
 	}
 
-	private static void setSubtitle(View row, String text) {
+	static void setSubtitle(View row, String text) {
 		TextView sub = row.findViewById(R.id.rowSub);
 		if (sub == null) return;
 		setText(sub, text);
@@ -1909,7 +1667,7 @@ public class MainActivity extends Activity {
 		refresh();
 	}
 
-	private void applyPref(String key, String value, String label) {
+	void applyPref(String key, String value, String label) {
 		Boolean requested = "true".equals(value) ? Boolean.TRUE : "false".equals(value) ? Boolean.FALSE : null;
 		if (status == null || !daemonUp(status) || !controlMutation.begin(key, requested)) {
 			syncControls();
@@ -1936,7 +1694,7 @@ public class MainActivity extends Activity {
 	}
 
 	// Keep raw daemon and server diagnostics in the underlying exceptions, outside the translated UI.
-	private String errorText(Throwable e) {
+	String errorText(Throwable e) {
 		String m = e.getMessage();
 		int id = 0;
 		if (e instanceof Root.Denied) id = R.string.err_root;
@@ -1966,129 +1724,7 @@ public class MainActivity extends Activity {
 		return getString(id);
 	}
 
-	private void buildSystem(JSONObject st) {
-		pSystem.removeAllViews();
-		updateRow = null;
-		updateTitle = null;
-		updateSub = null;
-
-		deviceInfo(st);
-
-		// The daemon lives with the rest of the system controls. It used to
-		// be repeated on the Send screen as well, which put two Start/Stop
-		// switches in front of the one thing Send is for.
-		LinearLayout d = group(pSystem, getString(R.string.services));
-		Ui.Toggle serviceSwitch = addSwitch(d, R.drawable.ic_power, getString(R.string.service),
-				getString(R.string.service_sub), daemonUp(st) || daemonStarting(st),
-				on -> service(on ? "start" : "stop"));
-		bind(TAB_SYSTEM, st, snapshot -> {
-			serviceSwitch.setChecked(controlMutation.shown("service", daemonUp(snapshot) || daemonStarting(snapshot)));
-			setRowEnabled(serviceSwitch, !controlMutation.active(), true);
-		});
-		View restart = action(d, R.drawable.ic_refresh, getString(R.string.restart), null, v -> service("restart"));
-		bind(TAB_SYSTEM, st, snapshot -> setActionAvailable(restart, true));
-
-		LinearLayout a1 = group(pSystem, getString(R.string.account));
-		TextView account = value(a1, R.drawable.ic_person, getString(R.string.tailnet), "");
-		bind(TAB_SYSTEM, st, snapshot -> {
-			String name = tailnetName(snapshot);
-			setText(account, name.isEmpty() ? getString(R.string.not_signed_in) : name);
-		});
-		action(a1, R.drawable.ic_globe, getString(R.string.console), null, v -> open(CONSOLE_URL));
-		action(a1, R.drawable.ic_globe, getString(R.string.dns_open_console), null, v -> open(DNS_CONSOLE_URL));
-		View sign = action(a1, R.drawable.ic_logout, "", null, v -> {
-			if (status != null && tailnetName(status).isEmpty()) doLogin(); else confirmSignOut();
-		});
-		bind(TAB_SYSTEM, st, snapshot -> setText(sign.findViewById(R.id.rowTitle),
-				getString(tailnetName(snapshot).isEmpty() ? R.string.sign_in : R.string.sign_out)));
-
-		LinearLayout u = group(pSystem, getString(R.string.software));
-		TextView module = value(u, R.drawable.ic_settings, getString(R.string.module_version), "");
-		TextView version = value(u, R.drawable.ic_terminal, getString(R.string.tailscaled_version), "");
-		bind(TAB_SYSTEM, st, snapshot -> {
-			setText(module, snapshot.optString("module", "—"));
-			setText(version, snapshot.optString("version", "—"));
-		});
-		updateRow = action(u, R.drawable.ic_download, getString(R.string.check_updates),
-				getString(R.string.update_check_hint), v -> updateNow());
-		updateTitle = updateRow.findViewById(R.id.rowTitle);
-		updateSub = updateRow.findViewById(R.id.rowSub);
-		bind(TAB_SYSTEM, st, snapshot -> paintUpdateRow());
-		action(u, R.drawable.ic_globe, getString(R.string.github_link), null, v -> open(GITHUB_URL));
-	}
-
-	private static String tailnetName(JSONObject st) {
-		JSONObject tailnet = st == null ? null : st.optJSONObject("tailnet");
-		return tailnet == null ? "" : tailnet.optString("name", "");
-	}
-
-	private void buildTaildropSettings(JSONObject st) {
-		// Taildrop gets its own group: the receive folder is a real setting,
-		// not a footnote under software updates. Everything here is about
-		// where arriving files go and how to get to them.
-		LinearLayout td = group(pSettings, getString(R.string.taildrop_group));
-		View folder = action(td, R.drawable.ic_folder, getString(R.string.receive_folder),
-				getString(R.string.receive_folder_sub, Store.receiveLabel(this)), v -> showReceiveFolderSheet());
-		bind(TAB_SETTINGS, st, snapshot -> setSubtitle(folder,
-				getString(R.string.receive_folder_sub, Store.receiveLabel(this))));
-		action(td, R.drawable.ic_send, getString(R.string.receive_open),
-				getString(R.string.taildrop_folder_sub),
-				v -> openTaildropFolder());
-		View viewer = action(td, R.drawable.ic_list, getString(R.string.folder_open_with),
-				ReceiveFolderOpener.label(this), v -> chooseFolderViewer());
-		bind(TAB_SETTINGS, st, snapshot -> setSubtitle(viewer, ReceiveFolderOpener.label(this)));
-	}
-
-	private void buildTaildriveSettings() {
-		LinearLayout drive = group(pSettings, getString(R.string.taildrive_group));
-		// Quad100's WebDAV endpoint is provided by the Tailscale daemon itself.
-		// A file manager talks to it directly; the APK never accesses the files.
-		setCopyValue(copyRow(drive, R.drawable.ic_folder, R.string.drive_copy_link),
-				"http://100.100.100.100:8080/");
-		note(pSettings, getString(R.string.drive_material_files));
-	}
-
-	private void chooseFolderViewer() {
-		Map<String, String> apps = ReceiveFolderOpener.choices(this);
-		List<String> keys = new ArrayList<>(apps.keySet());
-		int checked = keys.indexOf(Store.folderViewer(this));
-		Sheet.choice(this, getString(R.string.folder_open_with), apps.values().toArray(new String[0]), checked, choice -> {
-			if (isFinishing() || isDestroyed()) return;
-			Store.setFolderViewer(this, keys.get(choice));
-			dirty[TAB_SETTINGS] = true;
-			buildTab(TAB_SETTINGS);
-		});
-	}
-
-	private void addWirelessAdb(LinearLayout services, JSONObject st) {
-		Ui.Toggle sw = addSwitch(services, R.drawable.ic_wifi, getString(R.string.wireless_adb_switch),
-				"", Api.adbWirelessOn(st), this::setWirelessAdb);
-		bind(TAB_SETTINGS, st, snapshot -> {
-			boolean on = Api.adbWirelessOn(snapshot);
-			boolean shown = controlMutation.shown("adb", on);
-			String ip = tsAddress(snapshot, false);
-			String address = on && !ip.isEmpty() ? ip + ":" + snapshot.optString("adbPort").trim() : "";
-			sw.setChecked(shown);
-			setSubtitle((View) sw.getParent(), address);
-			setRowEnabled(sw, !controlMutation.active(), true);
-		});
-	}
-
-	private void paintUpdateRow() {
-		if (updateRow == null || updateTitle == null) {
-			return;
-		}
-		boolean has = !latestVersion.isEmpty();
-		setText(updateTitle, has ? getString(R.string.install_update, latestVersion)
-				: getString(R.string.check_updates));
-		if (updateSub != null) {
-			setText(updateSub, has
-					? getString(R.string.update_available, latestVersion)
-					: getString(R.string.update_check_hint));
-		}
-	}
-
-	private void service(String action) {
+	void service(String action) {
 		Boolean requested = "start".equals(action) ? Boolean.TRUE : "stop".equals(action) ? Boolean.FALSE : null;
 		if (status == null || !controlMutation.begin("service", requested)) { syncControls(); return; }
 		syncControls();
@@ -2108,41 +1744,7 @@ public class MainActivity extends Activity {
 		}, "tailnova-service").start();
 	}
 
-	private void updateNow() {
-		toast(getString(R.string.checking));
-		new Thread(() -> {
-			try {
-				final JSONObject res = Api.update();
-				final String cur = res.optString("current", "?");
-				final boolean moved = res.optBoolean("updated", false);
-				final String after = res.optString("after", cur);
-				ui.post(() -> {
-					latestVersion = "";
-					toast(moved
-							? getString(R.string.update_done, cur, after)
-							: getString(R.string.update_unchanged, after));
-					refresh();
-				});
-			} catch (Exception e) {
-				ui.post(() -> toast(getString(R.string.failed, errorText(e))));
-			}
-		}).start();
-	}
-
-	private TextView chip(CharSequence label) {
-		TextView b = Ui.label(this, label, 13f, Theme.onSecondaryContainer);
-		b.setTypeface(null, android.graphics.Typeface.BOLD);
-		b.setGravity(Gravity.CENTER);
-		b.setMinHeight(dp(38));
-		b.setPadding(dp(16), dp(9), dp(16), dp(9));
-		b.setBackground(Ui.textButton(this));
-		b.setClickable(true);
-		b.setFocusable(true);
-		Ui.pressable(b);
-		return b;
-	}
-
-	private void doLogin() {
+	void doLogin() {
 		toast(getString(R.string.working));
 		new Thread(() -> {
 			try {
@@ -2167,7 +1769,7 @@ public class MainActivity extends Activity {
 		}).start();
 	}
 
-	private void setWirelessAdb(boolean on) {
+	void setWirelessAdb(boolean on) {
 		if (status == null || !controlMutation.begin("adb", on)) { syncControls(); return; }
 		syncControls();
 		new Thread(() -> {
@@ -2196,7 +1798,7 @@ public class MainActivity extends Activity {
 		}, "tailnova-adb").start();
 	}
 
-	private String tsAddress(JSONObject st, boolean ipv6) {
+	String tsAddress(JSONObject st, boolean ipv6) {
 		JSONObject self = st == null ? null : st.optJSONObject("self");
 		if (self == null) {
 			return "";
@@ -2212,25 +1814,6 @@ public class MainActivity extends Activity {
 			}
 		}
 		return "";
-	}
-
-	private void confirmSignOut() {
-		Sheet.confirm(this, getString(R.string.sign_out),
-				getString(R.string.sign_out_confirm),
-				getString(R.string.sign_out), () -> {
-					new Thread(() -> {
-						try {
-							Api.logout();
-							ui.post(() -> {
-								toast(getString(R.string.signed_out));
-								refresh();
-							});
-						} catch (Exception e) {
-							ui.post(() -> toast(getString(R.string.failed,
-									errorText(e))));
-						}
-					}).start();
-				});
 	}
 
 	private void openRootManager() {
@@ -2265,7 +1848,7 @@ public class MainActivity extends Activity {
 		}
 	}
 
-	private void open(String url) {
+	void open(String url) {
 		try {
 			startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
 		} catch (Exception e) {
@@ -2273,7 +1856,7 @@ public class MainActivity extends Activity {
 		}
 	}
 
-	private LinearLayout group(LinearLayout parent, String heading) {
+	LinearLayout group(LinearLayout parent, String heading) {
 		boolean first = parent.getChildCount() == 0 && parent != sendFooter;
 		parent.addView(Ui.section(this, heading, first));
 		LinearLayout card = Ui.card(this);
@@ -2281,11 +1864,11 @@ public class MainActivity extends Activity {
 		return card;
 	}
 
-	private TextView value(LinearLayout g, String label, String v) {
+	TextView value(LinearLayout g, String label, String v) {
 		return value(g, 0, label, v);
 	}
 
-	private TextView value(LinearLayout g, int icon, String label, String v) {
+	TextView value(LinearLayout g, int icon, String label, String v) {
 		LinearLayout row = row();
 
 		if (icon != 0) {
@@ -2309,7 +1892,7 @@ public class MainActivity extends Activity {
 		return val;
 	}
 
-	private LinearLayout copyRow(LinearLayout group, int icon, int label) {
+	LinearLayout copyRow(LinearLayout group, int icon, int label) {
 		LinearLayout row = action(group, icon, getString(label), "—", null);
 		TextView value = row.findViewById(R.id.rowSub);
 		value.setTextDirection(View.TEXT_DIRECTION_LTR);
@@ -2328,7 +1911,7 @@ public class MainActivity extends Activity {
 		return row;
 	}
 
-	private static void setCopyValue(LinearLayout row, String value) {
+	static void setCopyValue(LinearLayout row, String value) {
 		boolean available = !android.text.TextUtils.isEmpty(value);
 		setText(row.findViewById(R.id.rowSub), available ? value : "—");
 		row.setClickable(available);
@@ -2336,11 +1919,11 @@ public class MainActivity extends Activity {
 		row.findViewById(android.R.id.icon).setVisibility(available ? View.VISIBLE : View.GONE);
 	}
 
-	private View action(LinearLayout g, String title, String sub, View.OnClickListener l) {
+	View action(LinearLayout g, String title, String sub, View.OnClickListener l) {
 		return action(g, 0, title, sub, l);
 	}
 
-	private LinearLayout action(LinearLayout g, int icon, String title, String sub,
+	LinearLayout action(LinearLayout g, int icon, String title, String sub,
 			View.OnClickListener l) {
 		LinearLayout row = row();
 
@@ -2382,12 +1965,12 @@ public class MainActivity extends Activity {
 		return row;
 	}
 
-	private Ui.Toggle addSwitch(LinearLayout g, String title, String sub, boolean on,
+	Ui.Toggle addSwitch(LinearLayout g, String title, String sub, boolean on,
 			OnChecked l) {
 		return addSwitch(g, 0, title, sub, on, l);
 	}
 
-	private Ui.Toggle addSwitch(LinearLayout g, int icon, String title, String sub, boolean on,
+	Ui.Toggle addSwitch(LinearLayout g, int icon, String title, String sub, boolean on,
 			OnChecked l) {
 		LinearLayout row = row();
 
@@ -2457,11 +2040,11 @@ public class MainActivity extends Activity {
 		return c;
 	}
 
-	private interface OnChecked {
+	interface OnChecked {
 		void on(boolean checked);
 	}
 
-	private TextView note(LinearLayout parent, String text) {
+	TextView note(LinearLayout parent, String text) {
 		TextView t = Ui.label(this, text, 13f, Theme.hint);
 		t.setLineSpacing(dp(4), 1f);
 		t.setPadding(dp(6), dp(16), dp(6), 0);
@@ -2469,11 +2052,11 @@ public class MainActivity extends Activity {
 		return t;
 	}
 
-	private void toast(String msg) {
+	void toast(String msg) {
 		Snack.show(this, msg);
 	}
 
-	private int dp(int v) {
+	int dp(int v) {
 		return (int) (v * getResources().getDisplayMetrics().density);
 	}
 }

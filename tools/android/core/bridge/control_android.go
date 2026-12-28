@@ -28,6 +28,7 @@ type service struct {
 	delivery    struct {
 		sync.Mutex
 		active, again, pull bool
+		warned              bool
 	}
 	lb         *ipnlocal.LocalBackend
 	client     local.Client

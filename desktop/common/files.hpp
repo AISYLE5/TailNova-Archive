@@ -5,12 +5,17 @@
 #include "local_http.hpp"
 
 namespace tn {
-constexpr unsigned transferTimeoutMs = 3600000;
+constexpr Deadline transferTimeoutMs = 24*60*60*1000;
 constexpr unsigned collectorRetryMs = 10000;
 constexpr unsigned collectorRetryMaxMs = 60000;
 // One long-poll request rather than waking a collector periodically.
 constexpr unsigned collectorWaitSeconds = 3600;
 
+struct ReceiveNameError {};
+// The daemon exposes no immutable delivery ID. Pending names are a hold,
+// never evidence that a later item may be deleted.
+string pendingReceipts(const string& identity);
+void saveReceipts(const string& identity,const string& data);
 struct WaitingFile {string name;uint64_t size=0;};
 vector<WaitingFile> parseWaitingFiles(string_view json);
 bool validTaildropName(string_view name);

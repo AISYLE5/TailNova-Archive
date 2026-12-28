@@ -53,16 +53,16 @@ flowchart TB
 
 ### 界面和状态
 
-[MainActivity](../android/app/src/main/java/com/aisyle/tailnova/MainActivity.java) 按需创建页面，复用设备列表行和已存在的控件。 [StatusMonitor](../android/app/src/main/java/com/aisyle/tailnova/StatusMonitor.java) 在前台维持一条状态订阅；[核心控制实现](../tools/android/core/bridge/control_android.go) 合并 300 毫秒窗口内的相关 IPN 事件并发送去重的完整 JSON 快照。断开时重新查询并按 2–60 秒退避；退出前台、Root 授权拒绝或明确停机时停止相应重连。
+[MainActivity](../android/app/src/main/java/com/aisyle/tailnova/MainActivity.java) 负责导航、生命周期和状态分发。SendPage、NetworkPage、SettingsPage 和 SystemPage 按需构建页面，CoreUpdate 管理手动检查和确认。 [StatusMonitor](../android/app/src/main/java/com/aisyle/tailnova/StatusMonitor.java) 在前台维持一条状态订阅；[核心控制实现](../tools/android/core/bridge/control_android.go) 合并 300 毫秒窗口内的相关 IPN 事件并发送去重的完整 JSON 快照。断开时重新查询并按 2–60 秒退避；退出前台、Root 授权拒绝或明确停机时停止相应重连。
 
 [PageAvailability](../android/app/src/main/java/com/aisyle/tailnova/PageAvailability.java) 以成功读取模块状态为依据控制页面开放。已确认模块后的单纯超时仍允许访问独立绕行管理入口。偏好更新只提交目标字段；[ControlMutation](../android/app/src/main/java/com/aisyle/tailnova/ControlMutation.java) 保留待确认状态，失败时恢复确认值。登录由 LocalAPI 授权事件驱动。连接状态来自 Tailscale，不额外探测网络健康。
 
 ### 发送与接收
 
 - 发送页同时支持多个在线目标，文件和文本共用所选设备。[SendService](../android/app/src/main/java/com/aisyle/tailnova/SendService.java) 仅在用户发起发送时运行 dataSync 前台服务，持有任务、URI 读取授权和唤醒锁；Activity 退出不会中断当前任务，完成后释放资源。应用不自动恢复中断的发送。
-- [Stage](../android/app/src/main/java/com/aisyle/tailnova/Stage.java) 对单目标、已知长度内容直接发送；多目标或未知长度内容暂存一次，SAF 文件夹打包 ZIP，剪贴板图片转 PNG。缓存随任务或不再使用的输入释放。[核心文件接口](../tools/android/core/bridge/file_android.go) 按节点 ID 校验目标，使用 Taildrop 通知提供进度，LocalAPI HTTP 响应确认完成。
+- [Stage](../android/app/src/main/java/com/aisyle/tailnova/Stage.java) 对单目标、已知长度内容直接发送；多目标或未知长度内容暂存一次，已知长度限定读取范围，提前 EOF 时整项失败，SAF 文件夹打包 ZIP，剪贴板图片转 PNG。缓存随任务或不再使用的输入释放。[核心文件接口](../tools/android/core/bridge/file_android.go) 按节点 ID 校验目标，使用 Taildrop 通知提供进度，LocalAPI HTTP 响应确认完成。
 - 文本通过 [ClipSubmit](../android/app/src/main/java/com/aisyle/tailnova/ClipSubmit.java) 和 [ClipBatch](../android/app/src/main/java/com/aisyle/tailnova/ClipBatch.java) 依次提交独立任务 ID；入队或完成回执丢失时关闭旧通道并查询原 ID，不重复提交正文。核心排队容量为 8 个任务（含执行中），保留有界的近期结果及取消记录。文件和文本均使用独立 TN1 取消请求；取消不能撤回已确认送达的内容。
-- [收件实现](../tools/android/core/bridge/delivery_android.go) 将模块专用 incoming 目录中的完整文件与 LocalAPI 等待文件导出至校验过的接收目录；新文件优先无覆盖重命名，必要时流式复制，成功导出后删除源。核心就绪、文件事件及 90 秒补扫触发收件；公开接收目录不作为扫描或暂存目录。导出完成后按需启动 [ReceiveNotifier](../android/app/src/main/java/com/aisyle/tailnova/ReceiveNotifier.java)。
+- [收件实现](../tools/android/core/bridge/delivery_android.go) 将模块专用 incoming 目录中的完整文件与 LocalAPI 等待文件导出至校验过的接收目录；新文件优先无覆盖重命名，必要时流式复制，成功导出后删除源。核心就绪、文件事件及 90 秒补扫触发收件；跨文件系统复制只在目标目录独占创建随机临时文件，核对长度、同步、关闭后无覆盖发布。恢复时根据模块私有记录核对路径、设备号和 inode，不枚举公开目录。导出完成后按需启动 [ReceiveNotifier](../android/app/src/main/java/com/aisyle/tailnova/ReceiveNotifier.java)。
 
 ### 设备配置
 
@@ -85,6 +85,10 @@ Android 支持出口节点、子网路由、DNS、入站限制及 SSH、Web 客�
 桌面发送支持「每次选择」和「按勾选」。勾选按账号与稳定节点 ID 保存（最多 32 台，含离线设备），临时选择不改变已保存目标；同一批次捕获一份剪贴板或文件路径列表，每个目标独立校验和发送。接收不受发送目标勾选限制。
 
 后台接收器独立于 GUI 窗口：关闭设置窗口释放可见界面及其状态订阅，不关闭托盘、快捷键、发送任务或接收；退出客户端才停止桌面收发，核心系统服务独立运行。自动收件使用 LocalAPI 长等待，不维持常驻收件 CLI；失败按 10、20、40、60 秒退避，成功或配置变更后重置。网络、服务及桌面会话事件驱动监听重绑。
+
+上游等待列表只提供名称和大小，删除接口按名称操作。桌面按账号在发布前记录待确认名，发布和确认前均复核身份。确认失败或进程中断后，即使同名项大小相同也不会重试删除。桌面在完整列表不再包含该名后解除暂停。Android 根据模块私有记录识别未发布临时文件，已无法判断是否发布时保留源项并提醒核对。人工核对后应先保存源内容并清理对应队列项。客户端无法保证上游查询与删除之间的原子性。
+
+桌面上传、ZIP 流和本地文件导出采用 5 分钟读写停滞限制，Android 上传依据管道读取和对端进度续期。单次传输总上限为 24 小时，Java 看门狗另留 30 秒。桌面删除确认最多等待 5 秒，Android 最多等待 10 秒。独立的收件长等待与传输期限分开。
 
 ### 平台适配与核心隔离
 

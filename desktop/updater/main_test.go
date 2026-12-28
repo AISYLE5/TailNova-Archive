@@ -278,6 +278,18 @@ func TestReleaseArchive(t *testing.T) {
 	if e = runUpdate(r, "", s, fixtureLock); e != nil {
 		t.Fatal(e)
 	}
+	if runtime.GOOS == "linux" {
+		for _, name := range append(files(), "seed.json", "") {
+			want := os.FileMode(0644)
+			if name == "" || strings.HasPrefix(name, "tailscale") {
+				want = 0755
+			}
+			info, err := os.Stat(filepath.Join(r, "core", name))
+			if err != nil || info.Mode().Perm() != want {
+				t.Fatalf("mode of %q should be %o: %v %v", name, want, info, err)
+			}
+		}
+	}
 	_, v, e := loadSeed(filepath.Join(r, "core"))
 	if e != nil || v.Revision != f.Revision || s.starts != 1 {
 		t.Fatal(v, e, s)

@@ -925,13 +925,14 @@ INT_PTR CALLBACK dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 #endif
         if((m==WM_SHOWWINDOW||m==TN_DRIVE_VISIBILITY) && !s->fixture){
             if(m==TN_DRIVE_VISIBILITY)s->pageVisible=wp!=0;
-            if(!wp){KillTimer(h,1);closeDraft(h,*s,false);}
-            else if(s->pageVisible&&!s->workspace()&&!s->job)SetTimer(h,1,8000,nullptr);
+            if(!wp)KillTimer(h,1);
+            else if(s->pageVisible&&!s->workspace()&&!s->job&&GetForegroundWindow()==GetAncestor(h,GA_ROOT))
+                SetTimer(h,1,60000,nullptr);
             if(m==TN_DRIVE_VISIBILITY)return TRUE;
         }
         if(m==TN_DRIVE_CHECK || (m==WM_TIMER && wp==1)){
-            if(m==WM_TIMER&&!IsWindowVisible(h)){KillTimer(h,1);return TRUE;}
-            if(!s->fixture&&!s->job&&!s->draft&&
+            if(m==WM_TIMER&&(!IsWindowVisible(h)||GetForegroundWindow()!=GetAncestor(h,GA_ROOT)||s->workspace())){KillTimer(h,1);return TRUE;}
+            if(!s->fixture&&s->pageVisible&&IsWindowVisible(h)&&!s->job&&!s->draft&&
                (m==TN_DRIVE_CHECK||(!s->workspace()&&IsWindowVisible(h)&&GetForegroundWindow()==GetAncestor(h,GA_ROOT))))
                 run(h,*s,TD_REFRESH);
             return TRUE;
@@ -977,7 +978,7 @@ INT_PTR CALLBACK dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                 set(h, TD_EMPTY, ui::share::noFolders.get());
             set(h, TD_MESSAGE, r->reading&&!s->capsKnown?ui::share::permissionsUnknown.get():r->note.c_str());
             layout(h,*s);
-            if(!s->fixture&&s->pageVisible&&!s->workspace()&&IsWindowVisible(h))SetTimer(h,1,8000,nullptr);
+            if(!s->fixture&&s->pageVisible&&!s->workspace()&&IsWindowVisible(h)&&GetForegroundWindow()==GetAncestor(h,GA_ROOT))SetTimer(h,1,60000,nullptr);
             return TRUE;
         }
         if (m == WM_CLOSE || (m == WM_COMMAND && LOWORD(wp) == IDCANCEL)) {

@@ -6,8 +6,13 @@
 namespace tn {
 static wstring absolute(const wstring& path) {
     require(!path.empty() && path.find_first_of(L"\"*?")==wstring::npos);
-    wstring resolved(32768,0);
-    DWORD size=GetFullPathNameW(path.c_str(),resolved.size(),resolved.data(),nullptr);
+    wstring resolved(MAX_PATH,0);
+    DWORD size=GetFullPathNameW(path.c_str(),DWORD(resolved.size()),resolved.data(),nullptr);
+    if(size>=resolved.size()){
+        require(size<=32768);
+        resolved.resize(size);
+        size=GetFullPathNameW(path.c_str(),DWORD(resolved.size()),resolved.data(),nullptr);
+    }
     require(size && size<resolved.size());
     resolved.resize(size);
     while (resolved.size()>3 && resolved.back()==L'\\') resolved.pop_back();
@@ -33,7 +38,7 @@ Folder::Folder(const wstring& path) {
     name=root+L".zip";
     parent=path.substr(0,path.size()-root.size());
 }
-void enumerateChildren(const wstring& dir, const string& prefix, vector<Entry>& entries,SendProgress* progress) {
+void enumerateChildren(const wstring& dir, const string& prefix, vector<Entry>& entries, size_t& pathBytes,SendProgress* progress) {
     require(!stopped() && (attributes(dir)&FILE_ATTRIBUTE_DIRECTORY));
     WIN32_FIND_DATAW fd{};
     auto h=FindFirstFileW((dir+L"\\*").c_str(),&fd);
@@ -48,7 +53,7 @@ void enumerateChildren(const wstring& dir, const string& prefix, vector<Entry>& 
         require(!(fd.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT),
             tr(L"文件夹包含链接，已取消打包。",L"Cannot pack folders containing links."));
         bool isDir=(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)!=0;
-        appendEntry(entries,prefix,utf8(child),isDir);
+        appendEntry(entries,pathBytes,prefix,utf8(child),isDir);
     } while (FindNextFileW(h,&fd));
     require(GetLastError()==ERROR_NO_MORE_FILES);
 }

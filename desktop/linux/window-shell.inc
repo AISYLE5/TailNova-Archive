@@ -11,7 +11,11 @@ void buildWindow(Core& core,const char* driveHelper) {
     gtk_widget_set_size_request(window,ui::minWidth,ui::minHeight);
     g_signal_connect(window, "close-request", G_CALLBACK(onCloseRequest), &core);
     g_signal_connect(window,"notify::is-active",G_CALLBACK(+[](GObject* w,GParamSpec*,gpointer data){
-        (void)w;static_cast<Core*>(data)->windowActivity();
+        static_cast<Core*>(data)->windowActivity();
+        if(auto drive=static_cast<DrivePane*>(g_object_get_data(w,"tn-sharing-pane"))){
+            if(gtk_window_is_active(GTK_WINDOW(w)))drive->refresh();
+            else drive->cancelRetry();
+        }
     }),&core);
 
     // Map/unmap covers explicit hide; toplevel state covers compositor minimize

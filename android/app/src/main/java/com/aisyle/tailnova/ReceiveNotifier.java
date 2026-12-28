@@ -26,14 +26,15 @@ public class ReceiveNotifier extends android.app.Activity {
 	private static final String TAG = "taildrop";
 	private static final int ID = 1;
 
+	private static final String REVIEW = "com.aisyle.tailnova.RECEIVE_REVIEW";
 	private static final String ACTION = "com.aisyle.tailnova.RECEIVED";
 
 	@Override
 	protected void onCreate(Bundle saved) {
 		super.onCreate(saved);
 		Intent intent = getIntent();
-		if (intent != null && ACTION.equals(intent.getAction())) {
-			post(getApplicationContext());
+		if (intent != null && (ACTION.equals(intent.getAction()) || REVIEW.equals(intent.getAction()))) {
+			post(getApplicationContext(), REVIEW.equals(intent.getAction()));
 		}
 		if (android.os.Build.VERSION.SDK_INT >= 34) {
 			overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0);
@@ -49,7 +50,7 @@ public class ReceiveNotifier extends android.app.Activity {
 		overridePendingTransition(0, 0);
 	}
 
-	private static void post(Context ctx) {
+	private static void post(Context ctx, boolean review) {
 		ctx = AppLanguage.localized(ctx);
 		NotificationManager nm =
 				(NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -73,7 +74,7 @@ public class ReceiveNotifier extends android.app.Activity {
 
 		Notification.Builder b = new Notification.Builder(ctx, CHANNEL)
 				.setSmallIcon(R.drawable.ic_folder)
-				.setContentTitle(ctx.getString(R.string.taildrop_title))
+				.setContentTitle(ctx.getString(review ? R.string.taildrop_review : R.string.taildrop_title))
 				.setAutoCancel(true)
 				.setContentIntent(pi);
 

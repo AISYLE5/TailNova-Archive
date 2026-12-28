@@ -124,3 +124,18 @@ func (f *fileTransfers) stop(id string) {
 		cancel()
 	}
 }
+
+// Activity comes from local pipe reads and validated peer progress. The
+// parent context independently bounds the total lifetime of a transfer.
+type activeReader struct {
+	io.Reader
+	idle *time.Timer
+}
+
+func (r activeReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		r.idle.Reset(5 * time.Minute)
+	}
+	return n, err
+}

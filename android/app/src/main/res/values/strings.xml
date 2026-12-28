@@ -295,4 +295,8 @@
     <string name="taildrive_group">Taildrive</string>
     <string name="drive_copy_link">Copy WebDAV link</string>
     <string name="drive_material_files">Use WebDAV clients such as Material Files to access shared folders.</string>
+	<string name="update_waiting">Version %1$s can be installed after %2$s</string>
+	<string name="update_installing">Installing…</string>
+	<string name="update_confirm">Update the core from %1$s to %2$s? The service will restart and connections may be interrupted.</string>
+	<string name="taildrop_review">Check the receive folder and saved files before retrying</string>
 </resources>

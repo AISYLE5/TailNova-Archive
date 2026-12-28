@@ -81,8 +81,9 @@ final class Stage {
 			if (in == null) throw new java.io.IOException();
 			BitmapFactory.decodeStream(in, null, bounds);
 		}
-		if (bounds.outWidth <= 0 || bounds.outHeight <= 0 ||
-				(long) bounds.outWidth * bounds.outHeight > 32L * 1024 * 1024)
+		Runtime runtime = Runtime.getRuntime();
+		long available = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory());
+		if (!imageFits(bounds.outWidth, bounds.outHeight, available))
 			throw new java.io.IOException("image too large");
 		File dir = new File(ctx.getCacheDir(), "share");
 		if (!dir.mkdirs() && !dir.isDirectory()) throw new java.io.IOException();
@@ -106,6 +107,12 @@ final class Stage {
 			discard(file);
 			throw new java.io.IOException("cannot stage clipboard image", failure);
 		} finally { if (bitmap != null) bitmap.recycle(); }
+	}
+
+	static boolean imageFits(int width, int height, long available) {
+		long pixels = (long) width * height;
+		// Allow for wide-gamut RGBA and reserve half the remaining heap for encoding and UI.
+		return width > 0 && height > 0 && pixels <= 32L * 1024 * 1024 && pixels <= available / 16;
 	}
 
 	// SAF trees do not have a single byte length. Create one local ZIP before
@@ -232,7 +239,7 @@ final class Stage {
 							file = unique(dir, name);
 							retain(file);
 							try (OutputStream out = new FileOutputStream(file)) {
-								copy(input, out, -1, new byte[COPY_BUFFER_SIZE], cancel, counter);
+								copy(input, out, length, new byte[COPY_BUFFER_SIZE], cancel, counter);
 							}
 							counter.finish();
 						}
@@ -264,7 +271,7 @@ final class Stage {
 		} catch (IOException ignored) {}
 	}
 
-	private static void copy(InputStream in, OutputStream out, long left, byte[] buf,
+	static void copy(InputStream in, OutputStream out, long left, byte[] buf,
 			SendCancellation cancel, LongConsumer copied) throws Exception {
 		while (left != 0) {
 			cancel.check();
@@ -294,7 +301,10 @@ final class Stage {
 		cancel.check();
 		String id = java.util.UUID.randomUUID().toString().replace("-", "");
 		Process channel = Root.channel(Root.Channel.file);
-		java.util.concurrent.ScheduledFuture<?> timeout = Root.after(Api.sendBudgetMs(length), channel::destroy);
+		java.util.concurrent.ScheduledFuture<?> timeout = Root.after(Api.SEND_LIMIT_MS, () -> {
+			channel.destroy();
+			quietlyClose(input);
+		});
 		boolean headerSent = false;
 		try (SendCancellation.Registration operation = cancel.onCancel(() -> {
 			try { Root.cancelTransfer(Root.channel(Root.Channel.cancel), "file", id); }
@@ -331,7 +341,10 @@ final class Stage {
 					}
 				} catch (Exception ignored) {
 				} finally {
-					if (!"ok".equals(terminal.get())) channel.destroy();
+					if (!"ok".equals(terminal.get())) {
+						channel.destroy();
+						quietlyClose(input);
+					}
 				}
 			}, "tailnova-file-progress");
 			receiver.setDaemon(true);

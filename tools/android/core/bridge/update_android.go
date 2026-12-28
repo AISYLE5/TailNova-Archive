@@ -148,6 +148,28 @@ func refresh() bool {
 	return exec.CommandContext(ctx, guard, "service", "refresh").Run() == nil || !wanted()
 }
 
+const releaseCache = home + "/latest.release"
+
+func releaseStatus(result document, f release, now int64) bool {
+	newer := cmpver.Compare(f.Version, version.Short()) > 0
+	earliest, ready := releaseWindow(f.PublishedAtEpoch, now, newer)
+	result["available"] = newer
+	result["latest"] = f.Version
+	result["installAfter"] = earliest
+	result["installable"] = ready
+	return ready
+}
+
+func cachedRelease(result document) {
+	raw, err := os.ReadFile(releaseCache)
+	if err != nil {
+		return
+	}
+	if f, err := parseRelease(raw); err == nil {
+		releaseStatus(result, f, time.Now().Unix())
+	}
+}
+
 // Use a separate process for replacement: the old daemon must be free to exit.
 func maintenance(op string, expected []string) (document, error) {
 	cur := version.Short()
@@ -188,20 +210,27 @@ func maintenance(op string, expected []string) (document, error) {
 	now := time.Now().Unix()
 	f, e := parseRelease([]byte(raw.String()))
 	if e != nil {
+		if e.Error() == "unpublished" {
+			os.Remove(releaseCache)
+		}
 		if op == "scheduled" && e.Error() == "unpublished" {
 			writeSetting(stamp, strconv.FormatInt(now, 10))
 		}
 		return nil, e
 	}
-	if len(expected) > 0 && (op != "update" || len(expected) != 1 || expected[0] != f.Version) {
-		return nil, errors.New("release changed")
+	if old, _ := read(releaseCache); old != strings.TrimSpace(raw.String()) {
+		if err := writeSetting(releaseCache, raw.String()); err != nil {
+			return nil, err
+		}
 	}
-	if latest, _ := read(home + "/run/latest.version"); latest != f.Version {
-		writeSetting(home+"/run/latest.version", f.Version)
+	ready := releaseStatus(result, f, now)
+	if len(expected) > 0 && (op != "update" || len(expected) != 1) {
+		return nil, errors.New("invalid command")
 	}
-	newer := cmpver.Compare(f.Version, cur) > 0
-	result["latest"] = f.Version
-	result["available"] = newer
+	if len(expected) == 1 && expected[0] != f.Version {
+		result["changed"] = true
+		return result, nil
+	}
 	result["source"] = "feed"
 	if op == "update-check" || op == "update-status" {
 		if op == "update-status" {
@@ -210,7 +239,7 @@ func maintenance(op string, expected []string) (document, error) {
 		}
 		return result, nil
 	}
-	if newer && now-f.PublishedAtEpoch >= 6*3600 {
+	if ready {
 		defer os.Remove(corePath + ".new")
 		if e = download(ctx, f); e != nil {
 			return nil, e

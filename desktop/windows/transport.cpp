@@ -19,17 +19,24 @@ wstring directory(const wstring& path){
 }
 void collectFiles(HANDLE rebind) {
     DWORD backoff=collectorRetryMs;
+    bool warned=false;
     while(!stopped()){
         if(rebind)ResetEvent(rebind);
         auto source=Backend::Unavailable;
         try{
             source=activeBackend();
             if(source!=Backend::Unavailable&&collectInbox(wide(receiveDir()),rebind)){
+                warned=false;
                 backoff=collectorRetryMs;
                 continue;
             }
         }catch(...){}
         if(stopped())break;
+        if(!warned&&source!=Backend::Unavailable&&(!rebind||WaitForSingleObject(rebind,0)==WAIT_TIMEOUT)){
+            notify(tr(L"自动收件未完成。请检查文件名、收件目录和安全标记支持，并核对已保存的文件。",
+                      L"Auto-receive incomplete. Check filenames, folder access, Zone.Identifier support and saved files."));
+            warned=true;
+        }
         DWORD delay=source==Backend::Unavailable&&rebind?INFINITE:backoff;
         HANDLE waits[]={stopping,rebind};
         DWORD result=WaitForMultipleObjects(rebind?2:1,waits,FALSE,delay);
@@ -59,8 +66,7 @@ void receiveFileAtomically(const NativeString& path,const NativeString& name,
         FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr));require(out);
     bool published=false;
     Finally cleanup{[&]{out.close();if(!published)DeleteFileW(temp.c_str());}};
-    body([&](string_view data){writeAll(out,data.data(),data.size());});
-    require(FlushFileBuffers(out));out.close();
+
     // Preserve upstream Taildrop quarantine (Mark of the Web) on all received files.
     {
         auto zone=temp+L":Zone.Identifier";
@@ -69,13 +75,20 @@ void receiveFileAtomically(const NativeString& path,const NativeString& name,
         constexpr string_view content="[ZoneTransfer]\r\nZoneId=3";
         writeAll(ads,content.data(),content.size());require(FlushFileBuffers(ads));
     }
+    if(!body)return; // The settings probe only needs creation and a flushed quarantine stream.
+    body([&](string_view data){writeAll(out,data.data(),data.size());});
+    require(FlushFileBuffers(out));
+    out.close();
     beforePublish();
     for(unsigned n=0;n<1000;++n){
         auto target=dir+numberedReceiveName(name,n);
         if(MoveFileExW(temp.c_str(),target.c_str(),MOVEFILE_WRITE_THROUGH)){published=true;return;}
         auto ec=GetLastError();
-        require(ec==ERROR_FILE_EXISTS||ec==ERROR_ALREADY_EXISTS||GetFileAttributesW(target.c_str())!=INVALID_FILE_ATTRIBUTES);
+        if(ec==ERROR_FILENAME_EXCED_RANGE||ec==ERROR_INVALID_NAME)throw ReceiveNameError{};
+        if(ec==ERROR_FILE_EXISTS||ec==ERROR_ALREADY_EXISTS)continue;
+        if(GetFileAttributesW(target.c_str())!=INVALID_FILE_ATTRIBUTES)continue;
+        throw Error{};
     }
-    require(false,tr(L"无法为接收的文件选择无冲突文件名。",L"Cannot choose a non-conflicting receive filename."));
+    throw ReceiveNameError{};
 }
 } // namespace tn

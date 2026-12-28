@@ -405,6 +405,7 @@ struct Window:Canvas {
             else {if(clip)SendMessageW(hwnd,WM_SIZE,SIZE_RESTORED,0);startStatusFeed();if(drive&&page==ui::Page::Shares)SendMessageW(drive,TN_DRIVE_VISIBILITY,TRUE,0);}
             break;
         case WM_ACTIVATE:
+            if(LOWORD(wp)==WA_INACTIVE&&drive)KillTimer(drive,1);
             if(LOWORD(wp)!=WA_INACTIVE&&!fixture){
                 startStatusFeed();invalidateStatus();
                 if(page==ui::Page::Shares&&drive)PostMessageW(drive,TN_DRIVE_CHECK,0,0);

@@ -104,12 +104,18 @@ bool precompressed(string_view name) {
 }
 } // namespace
 
-void appendEntry(vector<Entry>& entries, const string& prefix, const string& child, bool directory) {
+void appendEntry(vector<Entry>& entries, size_t& pathBytes, const string& prefix, const string& child, bool directory) {
     require(!child.empty() && child != "." && child != ".." && child.find_first_of("/\\") == string::npos,
             tr(TN_TEXT("文件名包含不支持的路径分隔符。"), TN_TEXT("Unsupported separator in filename.")));
+    const size_t length=prefix.size()+child.size()+size_t(directory);
+    require(length<=UINT16_MAX,tr(TN_TEXT("文件路径过长，无法打包。"),TN_TEXT("A path is too long to pack.")));
+    constexpr size_t budget=32*1024*1024;
+    require(entries.size()<100000 && pathBytes<=budget-length,
+            tr(TN_TEXT("文件夹超过 10 万项或路径总长超过 32 MiB，请分批发送。"),
+               TN_TEXT("Folder exceeds 100,000 entries or 32 MiB of paths. Send smaller batches.")));
+    pathBytes+=length;
     string name = prefix + child;
     if (directory) name += '/';
-    require(name.size() <= UINT16_MAX, tr(TN_TEXT("文件路径过长，无法打包。"), TN_TEXT("A path is too long to pack.")));
     entries.push_back({std::move(name), directory});
 }
 
@@ -133,13 +139,14 @@ void Folder::writeTo(const std::function<void(string_view)>& sink,SendProgress* 
     };
     checkCancel();
     vector<Entry> entries;
-    appendEntry(entries, "", utf8(name.substr(0, name.size() - 4)), true);
+    size_t pathBytes=0;
+    appendEntry(entries,pathBytes, "", utf8(name.substr(0, name.size() - 4)), true);
     for (size_t i = 0; i < entries.size(); ++i) {
         if (!entries[i].directory) continue;
         checkCancel();
         // Appending children can reallocate the vector.
         auto prefix = entries[i].name;
-        enumerateChildren(pathFor(entries[i]), prefix, entries,progress);
+        enumerateChildren(pathFor(entries[i]), prefix, entries,pathBytes,progress);
     }
     Sink out{sink};
     z_stream z{};

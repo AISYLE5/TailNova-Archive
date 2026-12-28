@@ -130,6 +130,28 @@ Settings loadSettings() {
     return settings;
 }
 
+string pendingReceipts(const string& id){
+    auto path=configFile()+".receive-"+id;
+    char* raw=nullptr;
+    GError* error=nullptr;
+    if(!g_file_get_contents(path.c_str(),&raw,nullptr,&error)){
+        bool missing=g_error_matches(error,G_FILE_ERROR,G_FILE_ERROR_NOENT);
+        g_clear_error(&error);
+        require(missing);
+        return {};
+    }
+    string data(raw);
+    g_free(raw);
+    return data;
+}
+void saveReceipts(const string& id,const string& data){
+    auto path=configFile()+".receive-"+id;
+    auto parent=g_path_get_dirname(path.c_str());
+    int rc=g_mkdir_with_parents(parent,0700);
+    g_free(parent);
+    require(rc==0&&g_file_set_contents_full(path.c_str(),data.data(),data.size(),
+        G_FILE_SET_CONTENTS_CONSISTENT,0600,nullptr));
+}
 void saveSettings(const Settings& settings) {
     char* directory = g_path_get_dirname(configFile().c_str());
     g_mkdir_with_parents(directory, 0700);

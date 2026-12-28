@@ -7,6 +7,13 @@
 #include <limits>
 
 namespace tn {
+struct ExchangeDeadline {
+    Deadline limit;
+    bool transfer;
+    Deadline next(Deadline now,bool connecting=false) const {
+        return transfer?std::min(limit,now+(connecting?10000:300000)):limit;
+    }
+};
 using LocalSink = std::function<void(string_view)>;
 using LocalProducer = std::function<void(const LocalSink&)>;
 #ifdef _WIN32

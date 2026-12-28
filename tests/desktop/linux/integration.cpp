@@ -6,6 +6,7 @@
 #include "../../../desktop/common/jobs.hpp"
 #include "../../../desktop/common/files.hpp"
 #include "../common/desktop-localapi.hpp"
+#include "../common/receipt-fixture.hpp"
 #include "../common/fixture.hpp"
 #include <arpa/inet.h>
 #include <csignal>
@@ -279,7 +280,7 @@ Network localStatus(int64_t until) {
     require(until > nowMs());
     Network net;
     net.pc = localIp;
-    net.identity = "123:pc";
+    net.identity = inbox.switched ? "456:other" : "123:pc";
     net.online = net.hasAccount = true;
     net.peers.push_back({phoneKey, phoneIp, "phone", true});
     net.peers.push_back({"123:desktop", "127.0.0.4", "desktop"});
@@ -315,6 +316,8 @@ int main(int argc, char** argv) {
             auto directory = ::fixture + "/collected-native";
             require(g_mkdir_with_parents(directory.c_str(),0700)==0);
             std::ofstream(directory+"/collected.txt")<<"existing";
+            inbox.exercise(directory);
+            require(readFixtureFile(directory+"/B")=="x"&&readFixtureFile(directory+"/C")=="x");
             string collectorError;
             FileCollector collector(directory,[&](const string& message){collectorError=message;});
             collector.start();require(waitFile(::fixture+"/collector.started",3000));

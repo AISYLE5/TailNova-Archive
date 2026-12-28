@@ -293,4 +293,8 @@
     <string name="taildrive_group">Taildrive</string>
     <string name="drive_copy_link">复制 WebDAV 链接</string>
     <string name="drive_material_files">使用 Material Files 等 WebDAV 客户端访问共享文件夹。</string>
+	<string name="update_waiting">%1$s 可于 %2$s 安装</string>
+	<string name="update_installing">正在安装…</string>
+	<string name="update_confirm">将核心从 %1$s 更新至 %2$s？服务将重启，连接可能暂时中断。</string>
+	<string name="taildrop_review">收件未完成，请核对目录及已保存的文件后再重试</string>
 </resources>

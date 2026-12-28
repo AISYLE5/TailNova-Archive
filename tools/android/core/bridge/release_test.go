@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -95,5 +96,82 @@ func TestDeliveryCollision(t *testing.T) {
 	}
 	if _, e := dst.Stat("short"); !os.IsNotExist(e) {
 		t.Fatal("partial file", e)
+	}
+}
+
+func TestUnpublishedCopy(t *testing.T) {
+	dst, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	checkHidden := func() {
+		if _, err := dst.Stat("report"); !os.IsNotExist(err) {
+			t.Fatal("premature publication", err)
+		}
+	}
+	hooks := deliveryHooks{
+		staged: func(_ string, _ *os.File) error { checkHidden(); return nil },
+		before: func() error { checkHidden(); return os.ErrPermission },
+	}
+	if err := exportWith(dst, ".", "report", strings.NewReader("ok"), 2, hooks); err != os.ErrPermission {
+		t.Fatal(err)
+	}
+	checkHidden()
+	if err := exportFile(dst, ".", "report", strings.NewReader("extra"), 2); err == nil {
+		t.Fatal("oversize")
+	}
+	checkHidden()
+	entries, err := os.ReadDir(dst.Name())
+	if err != nil || len(entries) != 0 {
+		t.Fatal(entries, err)
+	}
+}
+
+func TestReleaseWindow(t *testing.T) {
+	for _, age := range []int64{-1, 21599, 21600, 21601} {
+		for _, newer := range []bool{true, false} {
+			earliest, ready := releaseWindow(100, 100+age, newer)
+			if earliest != 21700 || ready != (newer && age >= 21600) {
+				t.Fatal(age, newer, earliest, ready)
+			}
+		}
+	}
+}
+
+type brokenDelivery struct{ check func() }
+
+func (r brokenDelivery) Read([]byte) (int, error) {
+	r.check()
+	return 0, io.ErrClosedPipe
+}
+
+func TestInterruptedDelivery(t *testing.T) {
+	dst, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	check := func() {
+		if _, err := dst.Stat("report"); !os.IsNotExist(err) {
+			t.Fatal("partial file visible", err)
+		}
+	}
+	src := io.MultiReader(strings.NewReader("partial"), brokenDelivery{check})
+	if err := exportFile(dst, ".", "report", src, 10); err != io.ErrClosedPipe {
+		t.Fatal(err)
+	}
+	check()
+	hooks := deliveryHooks{
+		before:  func() error { return dst.WriteFile("report", []byte("competitor"), 0600) },
+		publish: (*os.Root).Link,
+	}
+	if err := exportWith(dst, ".", "report", strings.NewReader("complete"), 8, hooks); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"report": "competitor", "report-1": "complete"} {
+		if data, err := dst.ReadFile(name); err != nil || string(data) != want {
+			t.Fatal(name, string(data), err)
+		}
 	}
 }

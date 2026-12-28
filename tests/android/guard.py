@@ -171,7 +171,12 @@ def run(root):
         with subprocess.Popen(
             ["./guard", "session"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env
         ) as session:
-            for body in (b"status\0", b"receive-dir\0/storage/a b\0"):
+            body = b"update\0"
+            session.stdin.write(struct.pack(">I", len(body)) + body)
+            session.stdin.flush()
+            require(session.stdout.readline() == b'{"ok":false,"error":"invalid command"}\n',
+                    "manual install without a confirmed version")
+            for body in (b"status\0", b"update-check\0", b"receive-dir\0/storage/a b\0"):
                 session.stdin.write(struct.pack(">I", len(body)) + body)
                 session.stdin.flush()
                 connection, reader = accept_command(b"TN1 admin\n")

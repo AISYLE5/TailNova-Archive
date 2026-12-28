@@ -57,6 +57,20 @@ Android 应用生产目录不再存放 JVM/SDK 测试代码。Go 的 `*_test.go`
 - Linux：`bash tests/desktop/linux/test.sh`；`--no-build` 使用 `build/linux-tests` 中的测试二进制。GTK 夹具统一使用私有 Xvfb、D-Bus（包括系统总线地址）、HOME/XDG 和临时数据；GTK Critical 直接视为失败。失败保留夹具；设置 `TAILNOVA_KEEP_FIXTURE=1` 可保留成功现场。不要在真实会话直接运行 GTK 测试二进制；使用 `bash tests/desktop/linux/gtk-fixture.sh <fixture-dir> <1|2> <binary> [args...]`。
 - Go：`go -C tools/android/core test -race ./bridge`、`go -C desktop/updater test ./...`。常规主机测试不运行需要实际归档、系统服务或 Android 私有网络命名空间的 opt-in 测试。
 
+## 收件与更新回归
+
+桌面集成测试模拟不可用文件名、后续两项成功、确认响应丢失与同名替换，检查冲突名、ZIP 预算及传输时间边界。Android SDK 测试覆盖声明长度和取消，bridge 测试覆盖复制中断、重名竞争、六小时边界及持续进度。Guard 会话拒绝未指定版本的手动安装。
+
+Linux 可对本地构建的同架构核心候选 ZIP 运行以下隔离测试，`TAILNOVA_TEST_ARCHIVE` 使用绝对路径。
+
+```bash
+for mask in 022 027 077; do
+  (umask "$mask"; go -C desktop/updater test -count=1 -v -run '^Test(ReleaseArchive|Rollback|Interrupted)$' .) || exit 1
+done
+```
+
+未设置候选包时归档测试会跳过。另需真机验证共享存储的无覆盖发布、移动介质拔出、Root 后台收件与真实账号切换。
+
 ## 制品与专用环境验收
 
 下列不属于默认源码测试组，应准备可信的本地产物或专用 VM：

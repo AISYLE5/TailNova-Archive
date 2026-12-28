@@ -288,6 +288,11 @@ bool lifecycle(const char* action){
 }
 int api(int count,const char*const* args,bool session=false){
     if(count<1||count>5) return 1;
+    // The app must pin manual installs to the release shown in its dialog.
+    if(session&&!strcmp(args[0],"update")&&(count!=2||!*args[1])){
+        puts("{\"ok\":false,\"error\":\"invalid command\"}");
+        return 0;
+    }
 #ifdef __ANDROID__
     if(!strcmp(args[0],"adb")&&count==2&&(!*args[1]||!strcmp(args[1],"5555"))){
         bool ok=!__system_property_set("persist.adb.tcp.port",args[1])&&

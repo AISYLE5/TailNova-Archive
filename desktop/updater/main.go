@@ -165,6 +165,9 @@ func unpack(zname, dir string, version Version) error {
 		}
 		h := sha256.New()
 		size, e := io.Copy(io.MultiWriter(w, h), io.LimitReader(r, int64(f.UncompressedSize64)+1))
+		if e == nil && runtime.GOOS == "linux" {
+			e = w.Chmod(mode)
+		}
 		if e == nil {
 			e = w.Sync()
 		}

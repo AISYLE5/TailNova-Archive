@@ -45,7 +45,7 @@ void writeAll(int fd, const void* data, size_t size) {
     }
 }
 
-void enumerateChildren(const string& dir, const string& prefix, vector<Entry>& entries,SendProgress* progress) {
+void enumerateChildren(const string& dir, const string& prefix, vector<Entry>& entries, size_t& pathBytes,SendProgress* progress) {
     struct stat current{};
     require(::lstat(dir.c_str(), &current) == 0 && S_ISDIR(current.st_mode),
             tr("文件夹在打包期间发生了变化。", "The folder changed while packing."));
@@ -76,7 +76,7 @@ void enumerateChildren(const string& dir, const string& prefix, vector<Entry>& e
         bool directory = S_ISDIR(st.st_mode);
         require(directory || S_ISREG(st.st_mode),
                 tr("文件夹包含不支持的特殊文件。", "The folder contains a special file."));
-        appendEntry(entries, prefix, child, directory);
+        appendEntry(entries,pathBytes, prefix, child, directory);
     }
 }
 

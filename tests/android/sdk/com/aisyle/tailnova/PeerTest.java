@@ -10,15 +10,8 @@ public class PeerTest {
 		return new Api.Peer(id, "DESKTOP", ip, "windows", online, "", "", "idle");
 	}
 
-	private static void expectBudget(long sent, long expected) {
-		check(Api.sendBudgetMs(sent) == expected, "sendBudgetMs(" + sent + ")");
-	}
-
 	public static void main(String[] args) {
-		expectBudget(40_000_000L, 330_000L);
-		expectBudget(40_000_001L, 730_000L);
-		expectBudget(1_000_000_000L, 10_330_000L);
-		expectBudget(Long.MAX_VALUE, 14_430_000L);
+		check(Api.SEND_LIMIT_MS == 24L * 3600_000 + 30_000, "core deadline plus startup grace");
 
 		Api.Peer first = windows("a", "100.64.0.1", true);
 		Api.Peer second = windows("b", "100.64.0.2", true);

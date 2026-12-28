@@ -39,7 +39,9 @@ SDK 可用 `ANDROID_SDK_ROOT` 或 `ANDROID_HOME` 指定，也支持仓库本地�
 
 [package.py](../tools/package.py) 从统一应用版本派生文件名，完整构建通过后发布到 `dist/`，核对并更新当前版本的各平台与聚合 SHA-256 清单；同名且内容变化的旧产物备份至 `dist/_history/`。每次构建在 `build/work/packages/` 下独立暂存，成功后清理，失败保留打印出的构建目录。工具不安装产物、提交、推送或发布 GitHub Release。
 
-- [Android 构建器](../tools/android/package.py)：先检查种子，AAPT2 处理资源，javac 分别编译 src/main/java（APK）与 src/module/java（模块 bridge.dex），并共用 src/shared/java。APK 默认 R8（`TAILNOVA_R8=0` 改用 D8），模块桥使用 D8；APK 对齐、签名及校验。NDK 编译 ARM64/API 26 的 tn-guard，再按 [module-files.txt](../tools/android/module-files.txt) 打包。**Android 模块打包不会重编译 Go 核心。**
+- [Android 构建器](../tools/android/package.py)：先检查种子，AAPT2 处理资源，javac 分别编译 src/main/java（APK）与 src/module/java（模块 bridge.dex），并共用 src/shared/java。APK 默认 R8（`TAILNOVA_R8=0` 改用 D8），模块桥使用 D8；APK 对齐、签名及校验。NDK 编译 ARM64/API 26 的 tn-guard，再按 [module-files.txt](../tools/android/module-files.txt) 打包。**Android 模块打包不会重编译 Go 核心。** 修改 bridge 或更新协议后，先重建 ARM64 核心再生成完整模块。精简模块依赖线上发布的核心，联调未发布协议时使用完整模块。
+
+Linux 更新器在私有目录验证内容，显式设置核心程序为 0755、元数据为 0644，校验完成才将目录设为 0755。测试严格 umask 时用独立子进程。
 - Windows [打包器](../desktop/windows/build.ps1)：CMake/Ninja 编译 GUI、验证 PE 架构；准备锁定核心及独立更新器，NSIS [安装脚本](../desktop/windows/package.nsi) 生成 EXE，包含 Wintun 和许可文件。
 - Linux [构建脚本](../desktop/linux/build.sh) 和 [DEB 脚本](../desktop/linux/package.sh)：CMake/Ninja 编译 GUI、准备核心与更新器，组装 CLI、服务单元、桌面入口及安装脚本，利用 dpkg-shlibdeps 生成运行库依赖。只去除包内 GUI 和更新器的调试段，保留本地调试构建；校验包内 ELF 架构、root 所有权及公共目录权限。不要为了测试递归修改系统目录权限。
 

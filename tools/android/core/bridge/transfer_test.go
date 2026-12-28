@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -146,4 +147,25 @@ func TestTextCancellationBoundary(t *testing.T) {
 			t.Fatalf("cancel at %d: receipt=%d writes=%d", tc.at, got, wire.writes)
 		}
 	}
+}
+
+func TestUploadActivity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
+		defer cancel()
+		idle := time.AfterFunc(5*time.Minute, cancel)
+		defer idle.Stop()
+		source := activeReader{strings.NewReader(strings.Repeat("x", 20)), idle}
+		for range 20 {
+			time.Sleep(4 * time.Minute)
+			if n, err := source.Read(make([]byte, 1)); n != 1 || err != nil || ctx.Err() != nil {
+				t.Fatal("active transfer interrupted", n, err, ctx.Err())
+			}
+		}
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		if ctx.Err() == nil {
+			t.Fatal("idle upload did not expire")
+		}
+	})
 }

@@ -51,11 +51,7 @@ func (s *service) file(c net.Conn, r *bufio.Reader) {
 		io.WriteString(c, "rejected\n")
 		return
 	}
-	budget := int64(300)
-	if size > 40000000 {
-		budget = min(14400, 300+size/100000)
-	}
-	until := time.Now().Add(time.Duration(budget) * time.Second)
+	until := time.Now().Add(24 * time.Hour)
 	c.SetDeadline(until)
 	ctx, cancel := context.WithDeadline(context.Background(), until)
 	defer cancel()
@@ -68,7 +64,9 @@ func (s *service) file(c net.Conn, r *bufio.Reader) {
 	stopRead := context.AfterFunc(ctx, func() { c.SetReadDeadline(time.Now()) })
 	defer stopRead()
 
-	body, length, contentType, escaped, err := fileBody(id, target, name, size, r)
+	idle := time.AfterFunc(5*time.Minute, cancel)
+	defer idle.Stop()
+	body, length, contentType, escaped, err := fileBody(id, target, name, size, activeReader{r, idle})
 	if err != nil {
 		return
 	}
@@ -106,6 +104,7 @@ func (s *service) file(c net.Conn, r *bufio.Reader) {
 						continue
 					}
 					reported = sent
+					idle.Reset(5 * time.Minute)
 					c.SetWriteDeadline(minTime(until, time.Now().Add(5*time.Second)))
 					if _, e := fmt.Fprintf(c, "progress %d\n", sent); e != nil {
 						cancel()

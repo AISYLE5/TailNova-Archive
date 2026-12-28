@@ -11,7 +11,6 @@ import (
 
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
-	"tailscale.com/util/cmpver"
 	"tailscale.com/version"
 )
 
@@ -94,9 +93,7 @@ func (s *service) dashboard(w io.Writer, meta []string) bool {
 		"prefs": map[string]bool{"accept-routes": prefs.RouteAll(), "shields-up": prefs.ShieldsUp(), "run-ssh": prefs.RunSSH(), "run-webclient": prefs.RunWebClient(),
 			"accept-dns": prefs.CorpDNS(), "exit-node-allow-lan-access": prefs.ExitNodeAllowLANAccess(), "advertise-exit-node": prefs.AdvertisesExitNode()},
 		"network": networkDocument(prefs, nodes)}
-	if latest, _ := read(home + "/run/latest.version"); latest != "" && cmpver.Compare(latest, version.Short()) > 0 {
-		doc["latest"] = latest
-	}
+	cachedRelease(doc)
 	if t := st.CurrentTailnet; t != nil {
 		doc["tailnet"] = map[string]string{"name": t.Name}
 	}

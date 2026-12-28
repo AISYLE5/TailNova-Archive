@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"tailscale.com/util/cmpver"
 	"tailscale.com/version"
 )
 
@@ -140,11 +139,9 @@ func (s *service) admin(w io.Writer, args []string) {
 	} else if wanted() {
 		daemon, backend = "starting", "Starting"
 	}
-	latest, _ := read(home + "/run/latest.version")
-	if cmpver.Compare(latest, version.Short()) <= 0 {
-		latest = ""
-	}
-	enc.Encode(document{"ok": true, "bridge": false, "daemon": daemon, "backend": backend, "module": meta[3], "udpPort": meta[1], "adbPort": adb, "supervisor": supervisor, "version": version.Short(), "latest": latest, "self": document{}, "tailnet": document{}, "peers": []string{}, "prefs": document{}, "exitNode": nil})
+	doc := document{"ok": true, "bridge": false, "daemon": daemon, "backend": backend, "module": meta[3], "udpPort": meta[1], "adbPort": adb, "supervisor": supervisor, "version": version.Short(), "self": document{}, "tailnet": document{}, "peers": []string{}, "prefs": document{}, "exitNode": nil}
+	cachedRelease(doc)
+	enc.Encode(doc)
 }
 
 func (s *service) report(w io.Writer, args []string) {

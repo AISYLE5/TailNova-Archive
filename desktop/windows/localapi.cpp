@@ -82,17 +82,18 @@ namespace {
 void exchangeLocal(string_view request,Deadline until,WatchCancel cancel,
                    unsigned expected,const LocalProducer& produce,const LocalSink& consume,
                    std::optional<uint64_t> length,bool verified){
+    ExchangeDeadline clock{until,bool(produce)||length.has_value()};
     auto pipe=openLocal(verified);
     Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));require(event);
     auto write=[&](string_view data){
         while(!data.empty()){
             auto n=transfer(pipe,event,const_cast<char*>(data.data()),
-                DWORD(std::min<size_t>(data.size(),65536)),true,until,cancel);
+                DWORD(std::min<size_t>(data.size(),65536)),true,clock.next(nowMs()),cancel);
             require(n>0);data.remove_prefix(n);
         }
     };
     write(request);if(produce)produce(write);
-    readLocalResponse([&](char* data,size_t n){return transfer(pipe,event,data,DWORD(n),false,until,cancel);},
+    readLocalResponse([&](char* data,size_t n){return transfer(pipe,event,data,DWORD(n),false,clock.next(nowMs()),cancel);},
                       expected,consume,length);
     require(activeBackend()==Backend::Private);
 }

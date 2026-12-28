@@ -34,13 +34,19 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
     void windowHidden(){hidden();} // preserve an in-progress edit/write, never interrupt it on minimize
     void armRetry(){
         if(recheck||closed||!visible()||(!onlyGuide&&!unavailableFrame))return;
-        recheck=g_timeout_add_seconds(8,+[](gpointer data)->gboolean{
+        auto top=gtk_widget_get_root(root);
+        if(!GTK_IS_WINDOW(top)||!gtk_window_is_active(GTK_WINDOW(top)))return;
+        recheck=g_timeout_add_seconds(60,+[](gpointer data)->gboolean{
             auto s=static_cast<DrivePane*>(data);
             if(s->closed||!s->visible()||(!s->onlyGuide&&!s->unavailableFrame)){
                 s->recheck=0;return G_SOURCE_REMOVE;
             }
             auto window=gtk_widget_get_root(s->root);
-            if(GTK_IS_WINDOW(window)&&gtk_window_is_active(GTK_WINDOW(window)))s->refresh();
+            if(!GTK_IS_WINDOW(window)||!gtk_window_is_active(GTK_WINDOW(window))){
+                s->recheck=0;
+                return G_SOURCE_REMOVE;
+            }
+            s->refresh();
             return G_SOURCE_CONTINUE;
         },this);
     }

@@ -2,10 +2,12 @@
 // A real loopback HTTP exchange with Android Go and a mock LocalAPI.
 #include "process.hpp"
 #include <iphlpapi.h>
+#include <psapi.h>
 #include "queue.hpp"
 #include "receiver.hpp"
 #include "../../../desktop/common/files.hpp"
 #include "../common/desktop-localapi.hpp"
+#include "../common/receipt-fixture.hpp"
 #include "../common/fixture.hpp"
 #include "../common/mock-daemon.hpp"
 #include <cstdio>
@@ -327,12 +329,14 @@ Backend activeBackend() {return Backend::Private;}
 #endif
 
 static localFixture::Inbox inbox;
+static thread_local unsigned statusCalls=0;
 void localExchange(string_view request,Deadline,WatchCancel cancel,unsigned expected,
                    const LocalProducer& produce,const LocalSink& consume,std::optional<uint64_t> length){
     if(inbox.serve(request,expected,consume,length))return;
     require(expected==200);
     auto upload=localFixture::upload(request,produce);require(upload.peer=="desktop");
     auto name=wide(upload.name);
+    if(name==L"batch.bin"){require(upload.data=="test");return;}
     if(name==L"cancel-input.bin"){
         writeFixture(L"cancel-started","ok");
         require(cancel&&WaitForSingleObject(cancel,5000)==WAIT_OBJECT_0);
@@ -346,7 +350,9 @@ void localExchange(string_view request,Deadline,WatchCancel cancel,unsigned expe
 }
 Network localStatus(ULONGLONG until)
 {
+    ++statusCalls;
     require(until > GetTickCount64());
+    if(inbox.switched)return parseStatus(R"({"BackendState":"Running","Self":{"ID":"other","Online":true,"UserID":456,"TailscaleIPs":["127.0.0.3"]}})");
     return parseStatus(R"({"BackendState":"Running","Self":{"ID":"pc","Online":true,"UserID":123,"TailscaleIPs":["127.0.0.1"]},"Peer":{"d":{"UserID":123,"ID":"desktop","OS":"windows","Online":true,"TailscaleIPs":["127.0.0.4"]},"p":{"UserID":123,"ID":"phone","HostName":"Test","OS":"android","Online":true,"TailscaleIPs":["127.0.0.2"]}}})");
 }
 
@@ -428,6 +434,30 @@ int wmain(int argc, wchar_t** argv)
         testClipboardExchange();
         puts("ok: clipboard capture, routing and Taildrop");
 
+        step="batch account validation";
+        writeFixture(L"batch.bin","test");
+        auto cpuTime=[] {
+            FILETIME created,exited,kernel,user;
+            require(GetProcessTimes(GetCurrentProcess(),&created,&exited,&kernel,&user));
+            auto ticks=[](FILETIME t){return (uint64_t(t.dwHighDateTime)<<32)|t.dwLowDateTime;};
+            return ticks(kernel)+ticks(user);
+        };
+        for(unsigned n:{1u,100u,1000u}){
+            Payload batch;
+            batch.paths.assign(n,root+L"\\batch.bin");
+            statusCalls=0;
+            auto cpu=cpuTime();
+            auto started=nowMs();
+            require(sendFiles(batch,"123:desktop"));
+            auto elapsed=nowMs()-started;
+            PROCESS_MEMORY_COUNTERS memory{};
+            require(K32GetProcessMemoryInfo(GetCurrentProcess(),&memory,sizeof(memory)));
+            printf("batch %u: %u status checks, %llu ms, %.2f CPU ms, %zu KiB process peak\n",
+                   n,statusCalls,static_cast<unsigned long long>(elapsed),
+                   double(cpuTime()-cpu)/10000,memory.PeakWorkingSetSize/1024);
+            require(statusCalls==2*n);
+        }
+
         step="cancel active Taildrop";
         writeFixture(L"cancel-input.bin","fixture");Payload cancelItem;cancelItem.paths={root+L"\\cancel-input.bin"};
         ProgressBook book;auto progress=book.add(cancelItem);
@@ -444,6 +474,8 @@ int wmain(int argc, wchar_t** argv)
         require(CreateDirectoryW(dir.c_str(),nullptr));
         {Handle existing(CreateFileW((dir+L"\\collected.txt").c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,0,nullptr));
          require(existing);writeAll(existing,"existing",8);}
+        inbox.exercise(dir);
+        require(readFile(dir+L"\\B",4)=="x"&&readFile(dir+L"\\C",4)=="x");
         inbox.shortBody=true;tn::test::rejects([&]{collectInbox(dir,nullptr);});
         require(!inbox.deleted&&GetFileAttributesW((dir+L"\\collected (1).txt").c_str())==INVALID_FILE_ATTRIBUTES);
         inbox.shortBody=false;require(collectInbox(dir,nullptr)&&inbox.deleted);

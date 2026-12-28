@@ -31,10 +31,11 @@ namespace {
 void exchangeLocal(string_view request,Deadline until,WatchCancel cancel,
                    unsigned expected,const LocalProducer& produce,const LocalSink& consume,
                    std::optional<uint64_t> length,bool verified){
-    auto fd=openLocal(until,cancel,verified);
+    ExchangeDeadline clock{until,bool(produce)||length.has_value()};
+    auto fd=openLocal(clock.next(nowMs(),true),cancel,verified);
     auto write=[&](string_view data){
         while(!data.empty()){
-            waitFd(fd.get(),POLLOUT,until,cancel);
+            waitFd(fd.get(),POLLOUT,clock.next(nowMs()),cancel);
             auto n=::send(fd.get(),data.data(),std::min<size_t>(data.size(),65536),MSG_NOSIGNAL);
             if(n<0&&wouldBlock())continue;
             require(n>0);data.remove_prefix(size_t(n));
@@ -43,7 +44,7 @@ void exchangeLocal(string_view request,Deadline until,WatchCancel cancel,
     write(request);if(produce)produce(write);
     readLocalResponse([&](char* data,size_t size)->size_t{
         for(;;){
-            waitFd(fd.get(),POLLIN,until,cancel);
+            waitFd(fd.get(),POLLIN,clock.next(nowMs()),cancel);
             auto n=::recv(fd.get(),data,size,0);
             if(n<0&&wouldBlock())continue;
             require(n>=0);return size_t(n);

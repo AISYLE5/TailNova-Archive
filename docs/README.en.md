@@ -25,6 +25,10 @@ Both sending and receiving devices must be signed in to the same Tailscale accou
 - Android: Send content from TailNova or share content to TailNova from other apps.
 - Windows / Linux: Copy content and send it using a keyboard shortcut or the system tray menu.
 
+Desktop folder uploads allow up to 100,000 entries including the root and 32 MiB of combined paths. Windows requires a writable destination that supports Zone.Identifier. If a delivery is incomplete, check saved files, free space and folder permissions. An uncertain acknowledgement puts the name on hold to prevent duplicate copies.
+
+On Android, check for core updates on the System page. You can confirm installation six hours after publication. The service may restart during installation.
+
 ## Shared Folders (Taildrive)
 
 After connecting to Tailscale and obtaining the required access permissions, shared folders can be accessed via the WebDAV URL `http://100.100.100.100:8080/`.
