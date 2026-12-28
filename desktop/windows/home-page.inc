@@ -11,12 +11,7 @@
             hits.push_back({id,r,label,ROLE_SYSTEM_RADIOBUTTON,active});
             float strength=amount(id,active);
             box(r,8,blend(hot?c.bg:c.panel,c.tint,strength),
-                focused(id)?c.focus:contrastMode()?c.line:0);
-            if(strength>0){
-                float half=strength*12;
-                float middle=(r.left+r.right)/2;
-                box({middle-half,r.bottom-3,middle+half,r.bottom-1},1,c.accent);
-            }
+                focused(id)?c.focus:highContrast?c.line:0);
             text(label,r,active?c.accent:c.muted,Small,true);
         };
         text(ui::sendModeLabel.get(),{pad+12,y+2,right-10,y+22},c.ink,Medium);
@@ -78,14 +73,20 @@
             text(login&&compact?tr(L"请先登录",L"Sign in first"):model.emptyMessage(),
                 {pad+12,y,right-(login?100:12),y+ui::homeDeviceHeight},c.muted,Small);
         }
-        for(int i=0;i<model.totalCount();++i){
-            auto d=model.device(i);if(!d)continue;
+        const bool selectable=mode==SendMode::Checked;
+        // Checked rows remain keyboard and accessibility targets even off screen.
+        const int first=selectable?0:std::max(0,(scroll-layout.devices)/ui::homeDeviceHeight);
+        for(int i=first;i<model.totalCount();++i){
             float top=y+i*ui::homeDeviceHeight;
-            const int id=firstId+i;bool selectable=mode==SendMode::Checked;
+            const bool visible=top+ui::homeDeviceHeight>scroll&&top<=scroll+viewport;
+            if(!visible&&!selectable)break;
+            auto d=model.device(i);
+            const int id=firstId+i;
             Rect hitRow{pad+3,top+2,right-3,top+ui::homeDeviceHeight-2};
-            if(i)line(pad+12,top,right-12,top,c.line);
             bool checked=selectable&&containsPeerKey(selection,d->key);
             if(selectable)hits.push_back({id,hitRow,{},ROLE_SYSTEM_CHECKBUTTON,checked});
+            if(!visible)continue;
+            if(i)line(pad+12,top,right-12,top,c.line);
             if(selectable&&(hover==id||focused(id)||pressed==id))box(hitRow,8,pressed==id?c.tint:c.subtle,focused(id)?c.focus:0);
             float cy=top+ui::homeDeviceHeight/2.f;
             iconTile(ui::deviceIcon(d->mobile),pad+12,cy,d->online);

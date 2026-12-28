@@ -279,24 +279,22 @@ public final class SendService extends Service {
 
 	private void changed(Job job, State state) {
 		if (running != job) return;
-		Context ctx = AppLanguage.localized(getApplicationContext());
-		NotificationManager manager = getSystemService(NotificationManager.class);
+		long now = SystemClock.elapsedRealtime();
+		if (!state.finished && lastState != null && state.heading == lastState.heading
+				&& state.label.equals(lastState.label) && now - lastNotice < 800) return;
+		lastNotice = now;
+		lastState = state;
 		if (state.finished) {
 			running = null;
 			job.owner = null;
 			releaseWake();
 			stopForeground(STOP_FOREGROUND_REMOVE);
-			try { manager.notify(NOTIFICATION, notification(ctx, job, state)); }
-			catch (RuntimeException ignored) {}
-			stopSelfResult(latestStartId);
-			return;
 		}
-		long now = SystemClock.elapsedRealtime();
-		if (lastState == null || state.heading != lastState.heading || !state.label.equals(lastState.label) || now - lastNotice >= 800) {
-			lastNotice = now; lastState = state;
-			try { manager.notify(NOTIFICATION, notification(ctx, job, state)); }
-			catch (RuntimeException ignored) {}
-		}
+		try {
+			Context ctx = AppLanguage.localized(getApplicationContext());
+			getSystemService(NotificationManager.class).notify(NOTIFICATION, notification(ctx, job, state));
+		} catch (RuntimeException ignored) {}
+		if (state.finished) stopSelfResult(latestStartId);
 	}
 
 	private void releaseWake() {

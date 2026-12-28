@@ -50,8 +50,6 @@ GtkStack* buildNavigation(Core& core,GtkWidget* window,GtkWidget* shell,GtkWidge
     gtk_widget_set_hexpand(toolbar,TRUE);
     gtk_box_append(GTK_BOX(shell),toolbar);
     auto* stack=GTK_STACK(gtk_stack_new());gtk_stack_set_hhomogeneous(stack,FALSE);gtk_stack_set_vhomogeneous(stack,FALSE);
-    gtk_stack_set_transition_type(stack,GTK_STACK_TRANSITION_TYPE_CROSSFADE);
-    gtk_stack_set_transition_duration(stack,160);
     for(int i=0;i<ui::pageCount;++i){
         auto nav=core.navButtons[i]=gtk_button_new();gtk_widget_add_css_class(nav,"tn-nav-button");
         auto row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);gtk_widget_set_halign(row,GTK_ALIGN_CENTER);

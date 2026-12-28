@@ -2,6 +2,7 @@
     void button(int id,Rect r,const wstring& s,bool primary=false,bool enabled=true,bool flat=false,
                 Style style=Medium,bool danger=false) {
         if (enabled) hits.push_back({id,r,s});
+        if(r.bottom+4<scroll||r.top-4>scroll+viewport)return;
         bool hot=enabled && (hover==id || pressed==id);
         unsigned fill=primary?(enabled?(hot?c.hoverButton:c.button):c.tint):hot?c.tint:c.panel;
         unsigned ink=!enabled?c.muted:primary?c.onButton:danger?c.bad:flat?c.accent:c.ink;
@@ -9,7 +10,7 @@
         if(!primary&&!flat)fill=hot?c.tint:c.bg;
         if(danger&&hot)fill=blend(c.panel,c.bad,0.1f);
         if(enabled&&pressed==id)fill=primary?c.pressed:blend(fill,ink,0.12f);
-        box(r,8,fill,enabled&&focused(id)?c.focus:contrastMode()?c.line:0);
+        box(r,8,fill,enabled&&focused(id)?c.focus:highContrast?c.line:0);
         if(id==clipboardId||id==filesId){
             auto symbol=id==clipboardId?ui::Icon::Clipboard:ui::Icon::File;
             auto format=textFormat(style,0);

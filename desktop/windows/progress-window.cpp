@@ -22,6 +22,7 @@ struct ProgressWindow::View {
     };
     std::shared_ptr<Dispatch> dispatch=std::make_shared<Dispatch>();
     std::unique_ptr<visual::Canvas> canvas;
+    visual::Color colors=visual::day;
     UINT dpi=96;
     bool manual=false,standalone=false;
     DWORD extended=0,style=0;
@@ -66,6 +67,7 @@ struct ProgressWindow::View {
     }
     void theme(){
         BOOL dark=visual::isDark();
+        colors=visual::palette(dark);
         DwmSetWindowAttribute(hwnd,20,&dark,sizeof dark);
         DWORD corner=2;DwmSetWindowAttribute(hwnd,33,&corner,sizeof corner);
     }
@@ -73,8 +75,9 @@ struct ProgressWindow::View {
     int stride()const{return listing.single()?rowHeight-18:rowHeight;}
     void resize(bool opening){
         dpi=GetDpiForWindow(hwnd);
-        POINT at{};GetCursorPos(&at);
-        if(!opening){RECT r{};GetWindowRect(hwnd,&r);at={r.left,r.top};}
+        RECT old{};GetWindowRect(hwnd,&old);
+        POINT at{old.left,old.top};
+        if(opening)GetCursorPos(&at);
         auto monitor=MonitorFromPoint(at,MONITOR_DEFAULTTONEAREST);
         MONITORINFO info{sizeof info};require(GetMonitorInfoW(monitor,&info));
         int room=MulDiv(info.rcWork.bottom-info.rcWork.top,96,dpi)-headHeight-42;
@@ -87,7 +90,6 @@ struct ProgressWindow::View {
         int w=r.right-r.left,h=r.bottom-r.top,margin=px(14);
         int x=std::max(int(info.rcWork.left),int(info.rcWork.right)-w-margin);
         int y=std::max(int(info.rcWork.top),int(info.rcWork.bottom)-h-margin);
-        RECT old{};GetWindowRect(hwnd,&old);
         if(opening||old.left!=x||old.top!=y||old.right-old.left!=w||old.bottom-old.top!=h)
             SetWindowPos(hwnd,HWND_TOPMOST,x,y,w,h,SWP_NOACTIVATE|(opening?SWP_SHOWWINDOW:SWP_NOZORDER));
     }
@@ -169,7 +171,7 @@ struct ProgressWindow::View {
     }
     void drawButton(DRAWITEMSTRUCT& item){
         if(!canvas)canvas=std::make_unique<visual::Canvas>();
-        auto& cv=*canvas;auto c=visual::palette(visual::isDark());
+        auto& cv=*canvas;const auto& c=colors;
         cv.begin(item.hDC,item.rcItem,float(dpi));cv.dc->SetTransform(D2D1::Matrix3x2F::Identity());
         cv.dc->Clear(D2D1::ColorF(c.panel));
         float w=float(item.rcItem.right-item.rcItem.left)*96.f/dpi,h=float(item.rcItem.bottom-item.rcItem.top)*96.f/dpi;
@@ -184,7 +186,7 @@ struct ProgressWindow::View {
     }
     void draw(HDC dc,RECT r){
         if(!canvas)canvas=std::make_unique<visual::Canvas>();
-        auto& cv=*canvas;auto c=visual::palette(visual::isDark());cv.begin(dc,r,float(dpi));
+        auto& cv=*canvas;const auto& c=colors;cv.begin(dc,r,float(dpi));
         cv.dc->SetTransform(D2D1::Matrix3x2F::Identity());cv.dc->Clear(D2D1::ColorF(c.panel));
         float right=float(r.right-r.left)*96.f/dpi-inset;
         auto tone=[&](const SendInfo& row){
@@ -249,7 +251,8 @@ struct ProgressWindow::View {
                 }
                 break;
             case WM_DPICHANGED:self->dpi=HIWORD(wp);if(IsWindowVisible(w)&&!IsIconic(w)){self->resize(false);self->placeButtons();}return 0;
-            case WM_THEMECHANGED:case WM_SETTINGCHANGE:self->theme();InvalidateRect(w,nullptr,FALSE);return 0;
+            case WM_SYSCOLORCHANGE:case WM_THEMECHANGED:case WM_SETTINGCHANGE:
+                self->theme();RedrawWindow(w,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);return 0;
             case WM_ERASEBKGND:return 1;
             case WM_PRINTCLIENT:{RECT r{};GetClientRect(w,&r);if(!IsRectEmpty(&r))self->draw((HDC)wp,r);return 0;}
             case WM_PAINT:{

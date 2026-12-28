@@ -7,7 +7,7 @@
     }
     void updateTip(int x,int y){
         if(!refreshTip)return;
-        float a=x*96.f/dpi-origin,b=y*96.f/dpi-bar+scroll-pageOffset;
+        float a=x*96.f/dpi-origin,b=y*96.f/dpi-bar+scroll;
         const Detail* active=nullptr;
         if(y*96.f/dpi>=bar)for(auto& item:details){
             auto r=item.area;
@@ -20,7 +20,7 @@
         if(active){
             auto r=active->area;
             auto px=[&](float v){return LONG(std::round(v*dpi/96));};
-            float top=bar-scroll+pageOffset;
+            float top=bar-scroll;
             tip.rect={px(origin+r.left),px(std::max(float(bar),top+r.top)),px(origin+r.right),px(top+r.bottom)};
         }
         SendMessageW(refreshTip,TTM_NEWTOOLRECTW,0,reinterpret_cast<LPARAM>(&tip));
@@ -60,7 +60,6 @@
         clip=CreateWindowExW(WS_EX_CONTROLPARENT,L"STATIC",L"",WS_CHILD|WS_CLIPCHILDREN,0,0,1,1,hwnd,nullptr,GetModuleHandleW(nullptr),nullptr);
     }
     void draw(HDC h,RECT r) {
-        c=palette(dark);
         hits.clear();details.clear();
         begin(h,r,float(dpi));
         dc->Clear(D2D1::ColorF(c.bg));
@@ -74,19 +73,10 @@
         right=pageWidth-pad;
         showRowIcons=(r.right-r.left)*dip>=ui::rowIconMinWidth;
         labelX=pad+(showRowIcons?(compact?48:54):10);
-        // Native share controls are separate HWNDs. Only translate the Direct2D pages.
-        const float entering=page==ui::Page::Shares?1.f:amount(80+int(page),true);
-        pageOffset=std::round(6*(1-entering)/dip)*dip;
-        dc->SetTransform(D2D1::Matrix3x2F::Translation(origin,float(bar-scroll)+pageOffset));
+        dc->SetTransform(D2D1::Matrix3x2F::Translation(origin,float(bar-scroll)));
         if(page==ui::Page::Home)home();
         else if(page==ui::Page::Network||page==ui::Page::Settings)ui::section(*this,ui::groups(page),compact);
         dc->SetTransform(D2D1::Matrix3x2F::Identity());
-        if(entering<1){
-            auto veil=paint(c.bg);
-            veil->SetOpacity(.55f*(1-entering));
-            dc->FillRectangle({origin,float(bar),origin+pageWidth,height},veil);
-            veil->SetOpacity(1);
-        }
         dc->FillRectangle({0,0,float(side),height},paint(c.sidebar));
         line(float(side)-.5f,0,float(side)-.5f,height,c.line);
         dc->FillRectangle({float(side),0,width,float(bar)},paint(c.bg));
@@ -97,7 +87,7 @@
         }
         const bool narrow=MulDiv(r.right-r.left,96,dpi)<ui::navCompactBelow;
         const float titleX=narrow?origin+pad:float(side)+56;
-        text(ui::sections[(int)page].get(),{titleX,0,width-(narrow?90:250),float(bar)},blend(c.muted,c.ink,amount(80+int(page),true)),compact?Heading:Title);
+        text(ui::sections[(int)page].get(),{titleX,0,width-(narrow?90:250),float(bar)},c.ink,compact?Heading:Title);
         if(FAILED(dc->EndDraw())){dc.Reset();return;}
         int pixels=MulDiv(28,dpi,96);
         if(brandPixels!=pixels){

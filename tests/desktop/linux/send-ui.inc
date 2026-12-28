@@ -137,7 +137,14 @@ static void checkSending(tn::Core &core, GtkApplication *app, DeliveryLog &log) 
     assert(core.homePeerRows.at("42:one").icon == icon && g_object_get_data(G_OBJECT(icon), "tn-icon") != computer);
     assert(peerSwitch == switchFor("42:one") && gtk_widget_has_focus(GTK_WIDGET(peerSwitch)));
     std::swap(core.model.devices[0], core.model.devices[1]);
+    auto removed = core.model.devices.back();
+    core.model.devices.pop_back();
     core.applyNetworkUi();
+    assert(!core.homePeerRows.contains(removed.key) && !switchFor(removed.key.c_str()));
+    assert(peerSwitch == switchFor("42:one"));
+    core.model.devices.push_back(std::move(removed));
+    core.applyNetworkUi();
+    assert(core.homePeerRows.size() == size_t(core.model.totalCount()));
     // No queued transition or refresh may replace the current page on rapid navigation.
     core.refreshing = true;
     for (int i = 0; i < 12; ++i) {

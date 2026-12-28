@@ -64,7 +64,7 @@
                 rows.push_back({UINT(ids.size()),selected?flyout::Kind::Checked:flyout::Kind::Desktop,
                     node.name,wide(node.address())+(node.online?L"":tr(L" · 离线",L" · offline"))});
             }
-            POINT at{MulDiv(int(origin+exitBounds.left),dpi,96),MulDiv(int(exitBounds.bottom)+bar-scroll,dpi,96)+int(std::round(pageOffset*dpi/96))};
+            POINT at{MulDiv(int(origin+exitBounds.left),dpi,96),MulDiv(int(exitBounds.bottom)+bar-scroll,dpi,96)};
             ClientToScreen(hwnd,&at);
             auto selected=flyout::show(hwnd,at,rows);
             if(selected>0&&size_t(selected)<=ids.size()){

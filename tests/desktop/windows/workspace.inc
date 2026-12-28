@@ -137,19 +137,13 @@ static void checkHomeSending(Window &s, HWND wnd) {
     RECT r{};
     GetClientRect(wnd, &r);
     auto dc = GetDC(wnd);
-    s.motion.change(80, true, 0);
-    s.frameTime = 40;
     s.draw(dc, r);
-    UI_CHECK(s.pageOffset > 0 && s.pageOffset < 6);
     auto action = std::find_if(s.hits.begin(), s.hits.end(), [](const Area &a) { return a.id == clipboardId; });
     UI_CHECK(action != s.hits.end());
     int x = int((s.origin + action->r.left + 16) * s.dpi / 96);
-    int y = int((s.bar - s.scroll + s.pageOffset + action->r.top + 1) * s.dpi / 96);
+    int y = int((s.bar - s.scroll + action->r.top + 1) * s.dpi / 96);
     UI_CHECK(s.hit(x, y) == clipboardId && s.hit(x, y - 4) == 0);
-    s.finishMotion();
-    s.draw(dc, r);
     ReleaseDC(wnd, dc);
-    UI_CHECK(s.pageOffset == 0);
     UI_CHECK(IsWindowVisible(s.progressButton) && IsWindowEnabled(s.progressButton));
     UI_CHECK(s.mode == SendMode::ChooseEachTime);
     UI_CHECK(std::none_of(s.hits.begin(), s.hits.end(), [](auto a) { return a.id >= firstId; }));
@@ -520,10 +514,12 @@ checkPageBounds(Window &s,
             previousBottom = hit.r.bottom;
         }
         s.switchPage(ui::Page::Home);
+        s.finishMotion();
         for (int cycle = 0; cycle < 8; ++cycle) {
             s.switchPage(ui::Page::Network);
             s.switchPage(ui::Page::Settings);
             s.switchPage(ui::Page::Home);
+            check(s.motion.empty() && !s.timerArmed, "immediate page switch");
             check(s.scroll == before && s.focus == last, "restored home focus and scroll");
         }
         s.switchPage(ui::Page::Settings);

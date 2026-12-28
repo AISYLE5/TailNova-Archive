@@ -2,7 +2,7 @@
     int hit(int x,int y) {
         if(x*96.f/dpi<side||y*96.f/dpi<bar||page==ui::Page::Shares)return 0;
         if(hits.empty())UpdateWindow(hwnd);
-        float a=x*96.f/dpi-origin,b=y*96.f/dpi-bar+scroll-pageOffset;
+        float a=x*96.f/dpi-origin,b=y*96.f/dpi-bar+scroll;
         for (auto it=hits.rbegin();it!=hits.rend();++it) {
             auto r=it->r;
             if (a>=r.left && a<r.right && b>=r.top && b<r.bottom) return it->id;

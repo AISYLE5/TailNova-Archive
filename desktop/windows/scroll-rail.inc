@@ -13,7 +13,7 @@ static LRESULT CALLBACK railProc(HWND w,UINT m,WPARAM wp,LPARAM lp,UINT_PTR id,D
     auto& s=*(Window*)ref;RECT r{};GetClientRect(w,&r);auto t=s.thumb(r.bottom);
     int y=(short)HIWORD(lp);
     if(m==WM_NCDESTROY)RemoveWindowSubclass(w,railProc,id);
-    if(contrastMode())return DefSubclassProc(w,m,wp,lp);
+    if(s.highContrast)return DefSubclassProc(w,m,wp,lp);
     switch(m){
     case WM_PAINT:case WM_PRINTCLIENT:{
         PAINTSTRUCT ps{};auto dc=m==WM_PAINT?BeginPaint(w,&ps):(HDC)wp;

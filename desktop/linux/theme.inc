@@ -99,14 +99,14 @@ constexpr auto styleSheet = R"CSS(
 .tn-window .tn-send-mode {background:transparent;padding:0;}
 .tn-window list.tn-section-card button.tn-mode-choice {background:@tn_panel;color:@tn_muted;border:none;border-radius:8px;box-shadow:none;padding:5px 8px;font-size:13px;font-weight:400;}
 .tn-window list.tn-section-card button.tn-mode-choice:hover {background:@tn_bg;}
-.tn-window list.tn-section-card button.tn-mode-choice:checked {background:@tn_control;color:@tn_accent;box-shadow:inset 0 -2px @tn_accent;}
+.tn-window list.tn-section-card button.tn-mode-choice:checked {background:@tn_control;color:@tn_accent;}
 .tn-window .tn-sidebar {background-color:@tn_sidebar;border-right:1px solid @tn_edge;padding:8px 6px;}
 .tn-sidebar .tn-brand {font-size:16px;font-weight:700;}
 .tn-sidebar .tn-nav-version {font-size:12px;color:@tn_muted;}
-.tn-window button.tn-nav-button {background:@tn_sidebar;border:none;border-left:3px solid transparent;box-shadow:none;border-radius:8px;padding:8px;font-weight:400;}
+.tn-window button.tn-nav-button {background:@tn_sidebar;border:none;box-shadow:none;border-radius:8px;padding:8px 8px 8px 11px;font-weight:400;}
 .tn-window button.tn-nav-button:hover {background:@tn_bg;}
 .tn-window button.tn-nav-button:not(.tn-nav-selected) drawingarea {color:@tn_muted;}
-.tn-window button.tn-nav-button.tn-nav-selected {background:@tn_control;color:@tn_accent;font-weight:700;border-left-color:@tn_accent;}
+.tn-window button.tn-nav-button.tn-nav-selected {background:@tn_control;color:@tn_accent;font-weight:700;}
 .tn-window headerbar windowcontrols button {background:transparent;border:none;}
 .tn-window headerbar windowcontrols button:hover {background:@tn_control;}
 .tn-window button.tn-files {background:@tn_panel;color:@tn_accent;border-radius:8px;padding:6px 14px;font-weight:600;}
@@ -143,8 +143,7 @@ constexpr auto styleSheet = R"CSS(
 void refreshPalette(AdwStyleManager* manager, GParamSpec*, GtkCssProvider* provider) {
     // High Contrast is an explicit accessibility choice; respect its system colors.
     string css = adw_style_manager_get_high_contrast(manager) ?
-        ".tn-nav-selected {box-shadow: inset 4px 0 currentColor;font-weight:bold;} "
-        ".tn-mode-choice:checked {box-shadow: inset 0 -3px currentColor;}" :
+        ".tn-nav-selected, .tn-mode-choice:checked {font-weight:bold;}" :
         paletteCss(adw_style_manager_get_dark(manager)) + styleSheet;
 #if GTK_CHECK_VERSION(4, 12, 0)
     gtk_css_provider_load_from_string(provider, css.c_str());

@@ -370,6 +370,7 @@ static void checkSettingsDefaults()
 }
 
 static void checkPageStructure(tn::Core &core) {
+    assert(gtk_stack_get_transition_type(workspace(core)) == GTK_STACK_TRANSITION_TYPE_NONE);
     assert(!strcmp(gtk_stack_get_visible_child_name(workspace(core)), "home"));
     assert(core.homeSend && core.homeFiles && core.homeProgress && core.receiveDirRow && core.homeDevices);
     assert(core.homeMode && core.chooseMode && core.checkedMode &&

@@ -307,6 +307,7 @@ final class Ui {
 
 		@Override
 		public void setPressed(boolean pressed) {
+			if (pressed == isPressed()) return;
 			super.setPressed(pressed);
 			invalidate();
 		}
@@ -316,6 +317,7 @@ final class Ui {
 		}
 
 		void bindChecked(boolean on) {
+			if (checked == on && progress == (on ? 1f : 0f) && (anim == null || !anim.isRunning())) return;
 			if (anim != null) anim.cancel();
 			checked = on;
 			progress = on ? 1f : 0f;
@@ -324,6 +326,10 @@ final class Ui {
 
 		void setChecked(boolean on) {
 			if (checked == on) {
+				return;
+			}
+			if (!isShown() || !ValueAnimator.areAnimatorsEnabled()) {
+				bindChecked(on);
 				return;
 			}
 			checked = on;

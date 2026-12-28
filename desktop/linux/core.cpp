@@ -272,9 +272,7 @@ void Core::setSendMode(SendMode mode){
 void Core::setPeerChecked(const string& key,bool checked) {
     if(updatingUi||quitting)return;
     // A stable row must correspond to a currently displayed trusted device.
-    bool known=false;
-    for(int i=0;i<model.totalCount();++i)if(auto* d=model.device(i);d&&d->key==key){known=true;break;}
-    if(!known)return;
+    if(!homePeerRows.contains(key))return;
     try {
         auto updated=settings;
         const bool was=containsPeerKey(updated.selectedPeers,key);
@@ -284,6 +282,8 @@ void Core::setPeerChecked(const string& key,bool checked) {
             }else{
                 saveSettings(updated);
                 settings=std::move(updated);
+                if(checked)dismissNoCheckedRecipients();
+                return;
             }
         }
     }catch(const Error& e){notify(e.what(),title,true);}

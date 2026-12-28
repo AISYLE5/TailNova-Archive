@@ -138,8 +138,10 @@ void Core::applyNetworkUi() {
         gtk_widget_set_visible(commandActions,stop||start);
     }
     for(auto dot:heroDots){
+        auto tone=model.state==ui::State::Connected?"tn-dot-online":model.state==ui::State::Failed?"tn-dot-error":"tn-dot-offline";
+        if(gtk_widget_has_css_class(dot,tone))continue;
         for(auto css:{"tn-dot-online","tn-dot-offline","tn-dot-error"})gtk_widget_remove_css_class(dot,css);
-        gtk_widget_add_css_class(dot,model.state==ui::State::Connected?"tn-dot-online":model.state==ui::State::Failed?"tn-dot-error":"tn-dot-offline");
+        gtk_widget_add_css_class(dot,tone);
     }
     updateHome(*this);
     if(settings.sendMode!=SendMode::Checked||!settings.selectedPeers.empty())dismissNoCheckedRecipients();

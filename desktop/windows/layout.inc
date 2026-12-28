@@ -43,11 +43,12 @@
         int step=std::clamp((logicalH-navTop-4)/ui::pageCount,29,46);
         for(int i=0;i<ui::pageCount;++i)
             movePane(tabs[i],MulDiv(6,dpi,96),MulDiv(navTop+step*i,dpi,96),sx-MulDiv(12,dpi,96),MulDiv(step-4,dpi,96));
+        if(page!=ui::Page::Shares)return;
         int head=guideOnly?0:ui::sectionTop;
         int header=std::max(0,MulDiv(head-scroll,dpi,96));
         int col=bounds.columnWidthPx;
         movePane(clip,bounds.navPx,top+header,col,std::max(1,h-header));
-        if(drive && page==ui::Page::Shares){
+        if(drive){
             int dh=std::max(h-MulDiv(head,dpi,96),MulDiv(driveHeight,dpi,96));
             RECT old{};GetClientRect(drive,&old);
             movePane(drive,0,-MulDiv(std::max(0,scroll-head),dpi,96),col,dh);
@@ -124,10 +125,37 @@
         scroll=next;
         hover=0;
         hits.clear();
-        syncRail();place();
-        repaint();
+        syncRail();
+        if(page==ui::Page::Shares)place();
+        else updateTip(-1,-1);
+        InvalidateRect(hwnd,nullptr,FALSE);
     }
     void ensureVisible(float top,float bottom) {
         if (top<scroll) scrollTo(int(top));
         else if (bottom>scroll+viewport) scrollTo(int(std::ceil(bottom))-viewport);
+    }
+    void layoutPage(bool restoringPage){
+        hits.clear();
+        hover=pressed=0;
+        RECT client{};GetClientRect(hwnd,&client);
+        viewport=std::max(1,MulDiv(client.bottom,96,dpi)-bar);
+        // The inset rail does not affect the width breakpoint.
+        int width=client.right;
+        side=sidebarWidth(MulDiv(width,96,dpi));
+        compact=MulDiv(width,96,dpi)<ui::compactBelow;
+        int measured=drive?(int)(INT_PTR)GetPropW(drive,L"TailNova.DriveHeight"):0;
+        driveHeight=measured>0?measured:(MulDiv(width,96,dpi)-side<450?800:660);
+        bool newGuide=page==ui::Page::Shares && drive && GetPropW(drive,L"TailNova.SetupOnly");
+        if(page==ui::Page::Shares&&guideOnly!=newGuide)scroll=0;
+        if(page==ui::Page::Shares)guideOnly=newGuide;
+        total=page==ui::Page::Shares?(guideOnly?0:ui::sectionTop)+driveHeight:bodyHeight();
+        if(!restoringPage&&page==ui::Page::Home&&focus>=firstId&&model.device(focus-firstId)){
+            auto layout=ui::homeLayout(model.totalCount(),connectionHeight());
+            int bottom=layout.devices+(focus-firstId+1)*ui::homeDeviceHeight;
+            if(bottom-ui::homeDeviceHeight<scroll)scroll=bottom-ui::homeDeviceHeight;
+            if(bottom>scroll+viewport)scroll=bottom-viewport;
+        }
+        scroll=std::clamp(scroll,0,std::max(0,total-viewport));
+        syncRail();
+        place();repaint();
     }

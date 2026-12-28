@@ -21,13 +21,13 @@
     void frame(){
         if(!timerArmed)return;
         frameTime=GetTickCount64();
-        bool resizing=motion.active(sidebarId),navigation=motion.active(80+int(page));
+        bool resizing=motion.active(sidebarId);
         motion.advance(frameTime);
         if(resizing){
             RECT r{};GetClientRect(hwnd,&r);
             if(side!=sidebarWidth(MulDiv(r.right,96,dpi)))SendMessageW(hwnd,WM_SIZE,SIZE_RESTORED,0);
         }
         if(motion.empty())finishMotion();
-        if(resizing||navigation)for(auto tab:tabs)InvalidateRect(tab,nullptr,FALSE);
+        if(resizing)for(auto tab:tabs)InvalidateRect(tab,nullptr,FALSE);
         InvalidateRect(hwnd,nullptr,FALSE);
     }

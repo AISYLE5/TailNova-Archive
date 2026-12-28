@@ -90,7 +90,7 @@
             if(!x||!y||!w||!h)return E_POINTER;
             auto a=item(v);if(!a)return system->accLocation(x,y,w,h,v);
             auto px=[&](float p){return LONG(std::round(p*owner->dpi/96));};
-            POINT p{px(owner->origin+a->r.left),px(owner->bar-owner->scroll+owner->pageOffset+a->r.top)};
+            POINT p{px(owner->origin+a->r.left),px(owner->bar-owner->scroll+a->r.top)};
             ClientToScreen(hwnd,&p);*x=p.x;*y=p.y;*w=px(a->r.right-a->r.left);*h=px(a->r.bottom-a->r.top);return S_OK;
         }
         HRESULT STDMETHODCALLTYPE accHitTest(LONG x,LONG y,VARIANT* out)override{

@@ -60,7 +60,7 @@ struct Area {
 struct Window:Canvas {
     HWND hwnd=nullptr;
     UINT dpi=96;
-    bool dark=isDark();
+    bool dark=isDark(),highContrast=contrastMode();
     bool editing=false,invalid=false;
     DWORD code=defaultKey;
     wstring shortcutHint,logoutAccount;
@@ -68,7 +68,7 @@ struct Window:Canvas {
     uint64_t conflictEpoch=0;
     int copiedCommand=0;
     wstring fixtureCommand;
-    Color c=day;
+    Color c=palette(dark);
     vector<Area> hits;
     unsigned peerRevision=0;
     ui::Devices model;
@@ -82,9 +82,9 @@ struct Window:Canvas {
     Rect exitBounds{};
     Handle accountProcess,updateProcess,appCheckProcess;
     int hover=0,pressed=0,focus=0;
-    float pageOffset=0;
+    bool trackingMouse=false;
     bool focused(int id)const{
-        return focus==id&&GetFocus()==hwnd&&desktopFocusCue(hwnd,ODS_FOCUS,contrastMode());
+        return focus==id&&GetFocus()==hwnd&&desktopFocusCue(hwnd,ODS_FOCUS,highContrast);
     }
     struct PageState {int scroll=0,focus=0;};
     PageState saved[ui::pageCount]{};
@@ -177,9 +177,9 @@ struct Window:Canvas {
         DwmSetWindowAttribute(hwnd,33,&corner,sizeof corner);
         c=palette(dark);
         // Returning to high contrast must release any custom caption colors.
-        const bool high=contrastMode();
+        highContrast=contrastMode();
         auto caption=[&](DWORD role,unsigned color){
-            COLORREF rgb=high?0xffffffffu:RGB(color>>16,color>>8,color);
+            COLORREF rgb=highContrast?0xffffffffu:RGB(color>>16,color>>8,color);
             DwmSetWindowAttribute(hwnd,role,&rgb,sizeof rgb);
         };
         caption(35,c.bg);caption(36,c.ink);
@@ -291,29 +291,7 @@ struct Window:Canvas {
             if(wp==SIZE_MINIMIZED){finishMotion();if(drive)SendMessageW(drive,TN_DRIVE_VISIBILITY,FALSE,0);stopStatusFeed();return 0;}
             startStatusFeed();
             if(drive&&page==ui::Page::Shares&&visibleStatus())SendMessageW(drive,TN_DRIVE_VISIBILITY,TRUE,0);
-            hits.clear();
-            hover=pressed=0;
-            RECT client{};GetClientRect(hwnd,&client);
-            viewport=std::max(1,MulDiv(client.bottom,96,dpi)-bar);
-            // The inset rail does not affect the width breakpoint.
-            int width=client.right;
-            side=sidebarWidth(MulDiv(width,96,dpi));
-            compact=MulDiv(width,96,dpi)<ui::compactBelow;
-            int measured=drive?(int)(INT_PTR)GetPropW(drive,L"TailNova.DriveHeight"):0;
-            driveHeight=measured>0?measured:(MulDiv(width,96,dpi)-side<450?800:660);
-            bool newGuide=page==ui::Page::Shares && drive && GetPropW(drive,L"TailNova.SetupOnly");
-            if(page==ui::Page::Shares&&guideOnly!=newGuide)scroll=0;
-            if(page==ui::Page::Shares)guideOnly=newGuide;
-            total=page==ui::Page::Shares?(guideOnly?0:ui::sectionTop)+driveHeight:bodyHeight();
-            if(!restoringPage&&page==ui::Page::Home&&focus>=firstId&&model.device(focus-firstId)){
-                auto layout=ui::homeLayout(model.totalCount(),connectionHeight());
-                int bottom=layout.devices+(focus-firstId+1)*ui::homeDeviceHeight;
-                if(bottom-ui::homeDeviceHeight<scroll)scroll=bottom-ui::homeDeviceHeight;
-                if(bottom>scroll+viewport)scroll=bottom-viewport;
-            }
-            scroll=std::clamp(scroll,0,std::max(0,total-viewport));
-            syncRail();
-            place();repaint();
+            layoutPage(false);
             return 0;
         }
         case WM_VSCROLL: {
@@ -347,7 +325,7 @@ struct Window:Canvas {
             if((HWND)lp==clip){auto dc=(HDC)wp;auto color=RGB(c.bg>>16,c.bg>>8,c.bg);
                 SetBkColor(dc,color);SetDCBrushColor(dc,color);return (LRESULT)GetStockObject(DC_BRUSH);}break;
         case WM_ERASEBKGND: return 1;
-        case WM_SETTINGCHANGE: case WM_THEMECHANGED: finishMotion();theme();SendMessageW(hwnd,WM_SIZE,SIZE_RESTORED,0);if(drive)SendMessageW(drive,msg,wp,lp);for(auto t:tabs)if(t)InvalidateRect(t,nullptr,TRUE);return 0;
+        case WM_SYSCOLORCHANGE: case WM_SETTINGCHANGE: case WM_THEMECHANGED: finishMotion();theme();SendMessageW(hwnd,WM_SIZE,SIZE_RESTORED,0);if(drive)SendMessageW(drive,msg,wp,lp);for(auto t:tabs)if(t)InvalidateRect(t,nullptr,TRUE);return 0;
         case WM_DPICHANGED: {
             dpi=HIWORD(wp);
             auto r=(RECT*)lp;
@@ -430,14 +408,20 @@ struct Window:Canvas {
         case WM_APP+6: networkLoaded(); return 0;
         case conflictChangedMessage:++conflictEpoch;copiedCommand=0;serviceConflict=wp!=0;conflictKnown=true;syncHomeLayout();repaint();return 0;
         case WM_MOUSEMOVE: {
-            TRACKMOUSEEVENT t{sizeof t,TME_LEAVE,hwnd,0}; TrackMouseEvent(&t);
+            if(!trackingMouse){
+                TRACKMOUSEEVENT t{sizeof t,TME_LEAVE,hwnd,0};
+                trackingMouse=TrackMouseEvent(&t)!=FALSE;
+            }
             int id=hit(x,y);
             updateTip(x,y);
-            if (hover!=id) { hover=id; repaint(); }
+            if (hover!=id) { hover=id; InvalidateRect(hwnd,nullptr,FALSE); }
             SetCursor(LoadCursorW(nullptr,id?IDC_HAND:IDC_ARROW));
             return 0;
         }
-        case WM_MOUSELEAVE: updateTip(-1,-1);hover=0; repaint(); return 0;
+        case WM_MOUSELEAVE:
+            trackingMouse=false;updateTip(-1,-1);
+            if(std::exchange(hover,0))InvalidateRect(hwnd,nullptr,FALSE);
+            return 0;
         case WM_LBUTTONDOWN:
             pressed=hit(x,y); SetFocus(hwnd); SetCapture(hwnd); repaint(); return 0;
         case WM_LBUTTONUP: {

@@ -94,13 +94,13 @@ final class TransferDialog {
 	}
 
 	void render(SendService.State state) {
-		title.setText(state.heading);
-		sub.setText(state.label);
-		detail.setText(state.detail);
+		MainActivity.setText(title, a.getString(state.heading));
+		MainActivity.setText(sub, state.label);
+		MainActivity.setText(detail, state.detail == null ? "" : state.detail);
 		bar.setIndeterminate(state.total < 0);
 		if (state.total >= 0) bar.setProgress(state.percent());
 		bytes.setVisibility(state.recipients ? View.GONE : View.VISIBLE);
-		bytes.setText(state.byteLine(a));
+		MainActivity.setText(bytes, state.byteLine(a));
 		cancel.setEnabled(state.heading != R.string.send_cancelling);
 		cancel.setAlpha(cancel.isEnabled() ? 1f : 0.55f);
 	}

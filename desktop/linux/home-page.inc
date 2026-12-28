@@ -170,19 +170,15 @@ void updateHome(Core& c){
     if(!c.model.totalCount())
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(c.emptyDevices),c.model.emptyMessage().c_str());
     // Keep widget identity (including keyboard focus) across status and order changes.
-    auto old=std::exchange(c.homePeerRows,{});
     bool reordered=false;
     for(int i=0;i<c.model.totalCount();++i){
         const auto& d=*c.model.device(i);
-        auto prior=old.extract(d.key);
-        auto item=prior.empty()?makePeer(c,d.key):prior.mapped();
-        auto [row,peerSwitch,icon]=item;
+        auto [it,created]=c.homePeerRows.try_emplace(d.key);
+        if(created)it->second=makePeer(c,d.key);
+        auto [row,peerSwitch,icon]=it->second;
         setIcon(icon,ui::deviceIcon(d.mobile));
         if(d.online)gtk_widget_remove_css_class(icon,"offline");
         else gtk_widget_add_css_class(icon,"offline");
-        const bool created=prior.empty();
-        if(created)c.homePeerRows.emplace(d.key,item);
-        else c.homePeerRows.insert(std::move(prior));
         if(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row),"tn-order"))!=i+1){
             g_object_set_data(G_OBJECT(row),"tn-order",GINT_TO_POINTER(i+1));
             reordered|=!created;
@@ -193,8 +189,10 @@ void updateHome(Core& c){
         const auto subtitle=string(state)+"    "+d.address;
         adw_action_row_set_subtitle(ADW_ACTION_ROW(row),subtitle.c_str());
         const auto desc=d.label+" · "+state;
-        gtk_widget_set_tooltip_text(row,desc.c_str());
-        gtk_accessible_update_property(GTK_ACCESSIBLE(peerSwitch),GTK_ACCESSIBLE_PROPERTY_LABEL,desc.c_str(),-1);
+        if(g_strcmp0(gtk_widget_get_tooltip_text(row),desc.c_str())){
+            gtk_widget_set_tooltip_text(row,desc.c_str());
+            gtk_accessible_update_property(GTK_ACCESSIBLE(peerSwitch),GTK_ACCESSIBLE_PROPERTY_LABEL,desc.c_str(),-1);
+        }
         if(created||gtk_widget_get_visible(peerSwitch)!=checked){
             if(!checked&&gtk_widget_has_focus(peerSwitch))gtk_widget_grab_focus(c.chooseMode);
             adw_action_row_set_activatable_widget(ADW_ACTION_ROW(row),checked?peerSwitch:nullptr);
@@ -204,6 +202,15 @@ void updateHome(Core& c){
         }
         gtk_switch_set_active(GTK_SWITCH(peerSwitch),containsPeerKey(c.settings.selectedPeers,d.key));
     }
-    for(auto& [key,item]:old)gtk_list_box_remove(list,item.row);
+    if(c.homePeerRows.size()>size_t(c.model.totalCount())){
+        std::erase_if(c.homePeerRows,[&](const auto& entry){
+            auto row=entry.second.row;
+            int index=GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row),"tn-order"))-1;
+            auto device=c.model.device(index);
+            if(device&&device->key==entry.first)return false;
+            gtk_list_box_remove(list,row);
+            return true;
+        });
+    }
     if(reordered)gtk_list_box_invalidate_sort(list);
 }

@@ -372,7 +372,7 @@ public class MainActivity extends Activity {
 	private void addClipboardFiles(List<Uri> uris, boolean image) {
 		if (!image) {
 			pendingUris.addAll(uris);
-			sendPage.build();
+			sendPage.updateFiles();
 			return;
 		}
 		new Thread(() -> {
@@ -384,7 +384,7 @@ public class MainActivity extends Activity {
 					runOnUiThread(() -> {
 						if (isDestroyed() || isFinishing()) { Stage.discard(file); return; }
 						pendingUris.add(Uri.fromFile(file));
-						sendPage.build();
+						sendPage.updateFiles();
 					});
 				} catch (Exception error) {
 					runOnUiThread(() -> {
@@ -745,10 +745,12 @@ public class MainActivity extends Activity {
 		monitor.invalidate();
 		JSONObject old = status;
 		status = st;
-		pSend.setGravity(Gravity.NO_GRAVITY);
-		pageAvailability = PageAvailability.READY;
-		updateNavigation();
-		applyHeader(st);
+		if (pageAvailability != PageAvailability.READY) {
+			pSend.setGravity(Gravity.NO_GRAVITY);
+			pageAvailability = PageAvailability.READY;
+			updateNavigation();
+		}
+		if (different(old, st, "daemon", "backend", "self")) applyHeader(st);
 
 		boolean accountChanged = old != null && !old.optString("account").equals(st.optString("account"));
 		if (accountChanged) chosen.clear();
@@ -1020,18 +1022,22 @@ public class MainActivity extends Activity {
 
 	private final class SendPage {
 		void detach() {
-			footerCount = -1;
+			headerCard = -1;
+			content = pending = null;
+			pendingCount = null;
 			peerAdapter.submit(java.util.Collections.emptyList());
 			sendBtn = null;
 		}
 
 		private final PeerAdapter peerAdapter = new PeerAdapter();
-		private int footerCount = -1;
+		private int headerCard = -1;
+		private boolean empty;
+		private LinearLayout content, pending;
+		private TextView pendingCount;
+		private int buttonIcon;
 		private boolean footerSignedIn;
 		private TextView sendBtn;
 		private void build() {
-			pSend.removeAllViews();
-
 			if (chosen.isEmpty() && !defaultTargets.isEmpty()) {
 				for (String n : defaultTargets.split(",")) {
 					if (onlinePeers.contains(n)) {
@@ -1040,33 +1046,31 @@ public class MainActivity extends Activity {
 				}
 			}
 
-			if (!daemonUp(status)) {
-				if (!daemonStarting(status)) stoppedCard();
-			} else if (!signedIn(status)) {
-				signInCard();
-			}
-
-			LinearLayout t = group(pSend, getString(R.string.choose_devices));
-			if (peerList.isEmpty()) {
-				emptyPeers(t);
-			} else {
-				// Device rows live in the adapter below the heading.
-				t.setVisibility(View.GONE);
+			int card = daemonUp(status) ? (signedIn(status) ? 0 : R.string.not_signed_in)
+					: (daemonStarting(status) ? 0 : R.string.daemon_stopped_card);
+			if (headerCard != card || empty != peerList.isEmpty()) {
+				headerCard = card;
+				empty = peerList.isEmpty();
+				pSend.removeAllViews();
+				if (card == R.string.daemon_stopped_card) stoppedCard();
+				else if (card == R.string.not_signed_in) signInCard();
+				if (empty) emptyPeers(group(pSend, getString(R.string.choose_devices)));
+				else pSend.addView(Ui.section(MainActivity.this, getString(R.string.choose_devices), card == 0));
 			}
 			peerAdapter.submit(peerList);
-			if (footerCount == pendingUris.size() && footerSignedIn == signedIn(status)) {
-				updateButton();
-				return;
-			}
-			footerCount = pendingUris.size();
+			if (sendBtn == null || footerSignedIn != signedIn(status)) buildFooter();
+			updateFiles();
+		}
+
+		private void buildFooter() {
 			footerSignedIn = signedIn(status);
 			sendFooter.removeAllViews();
-			LinearLayout content = group(sendFooter, getString(R.string.send_content));
+			pending = null;
+			pendingCount = null;
+			buttonIcon = 0;
+			content = group(sendFooter, getString(R.string.send_content));
 			content.setBackground(null);
 			content.setClipToOutline(false);
-			if (!pendingUris.isEmpty()) {
-				pendingCard(content);
-			}
 
 			// File selection and text transfer share the selected recipients above.
 			sendBtn = Ui.tonal(MainActivity.this, getString(R.string.send_files));
@@ -1075,12 +1079,17 @@ public class MainActivity extends Activity {
 			Ui.pressable(sendBtn);
 			LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
 					ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
-			if (!pendingUris.isEmpty()) slp.topMargin = dp(8);
 			content.addView(sendBtn, slp);
-			if (signedIn(status)) {
-				clipboard.attach(content);
-			}
+			if (footerSignedIn) clipboard.attach(content);
+		}
 
+		private void updateFiles() {
+			if (sendBtn == null) return;
+			if (!pendingUris.isEmpty()) {
+				if (pending == null) pendingCard();
+				setText(pendingCount, getString(R.string.pending_ready, pendingUris.size()));
+			}
+			if (pending != null) pending.setVisibility(pendingUris.isEmpty() ? View.GONE : View.VISIBLE);
 			updateButton();
 		}
 
@@ -1110,19 +1119,20 @@ public class MainActivity extends Activity {
 		}
 
 		/** What is waiting to go: the files that arrived through the share sheet. */
-		private void pendingCard(LinearLayout parent) {
-			LinearLayout card = new LinearLayout(MainActivity.this);
+		private void pendingCard() {
+			LinearLayout card = pending = new LinearLayout(MainActivity.this);
 			card.setOrientation(LinearLayout.HORIZONTAL);
 			card.setGravity(Gravity.CENTER_VERTICAL);
 			card.setPadding(dp(4), dp(8), dp(4), dp(8));
 			LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
 					ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-			parent.addView(card, lp);
+			lp.bottomMargin = dp(8);
+			content.addView(card, 0, lp);
 
 			card.addView(Ui.icon(MainActivity.this, R.drawable.ic_send, Theme.accent), settingsIconParams());
 
 			LinearLayout col = col();
-			TextView t = Ui.label(MainActivity.this, getString(R.string.pending_ready, pendingUris.size()),
+			TextView t = pendingCount = Ui.label(MainActivity.this, "",
 					15f, Theme.text);
 			t.setTypeface(null, android.graphics.Typeface.BOLD);
 			col.addView(t);
@@ -1135,7 +1145,7 @@ public class MainActivity extends Activity {
 			TextView clear = chip(getString(R.string.clear));
 			clear.setOnClickListener(v -> {
 				releasePending();
-				build();
+				updateFiles();
 			});
 			card.addView(clear);
 		}
@@ -1246,6 +1256,7 @@ public class MainActivity extends Activity {
 			private List<Api.Peer> items = java.util.Collections.emptyList();
 
 			void submit(List<Api.Peer> peers) {
+				if (items == peers) return;
 				items = peers;
 				notifyDataSetChanged();
 			}
@@ -1360,42 +1371,39 @@ public class MainActivity extends Activity {
 			if (sendBtn == null) {
 				return;
 			}
-			chosen.retainAll(onlinePeers);
-			if (SendService.busy()) {
-				sendBtn.setEnabled(true);
-				sendBtn.setTextColor(Theme.primary);
-				sendBtn.setBackground(Ui.primaryButton(MainActivity.this, true));
-				sendBtn.setText(R.string.send_view_progress);
-				android.graphics.drawable.Drawable icon = getResources().getDrawable(R.drawable.ic_send, getTheme()).mutate();
-				icon.setBounds(0, 0, dp(19), dp(19));
-				icon.setTint(Theme.primary);
-				sendBtn.setCompoundDrawables(icon, null, null, null);
+			boolean busy = SendService.busy();
+			int n = chosen.size();
+			boolean on = busy || (signedIn(status) && n > 0);
+			boolean hasFiles = !pendingUris.isEmpty();
+			int icon = busy || hasFiles ? R.drawable.ic_send : R.drawable.ic_folder;
+			if (buttonIcon != icon || sendBtn.isEnabled() != on) {
+				sendBtn.setEnabled(on);
+				int foreground = on ? Theme.primary : Theme.onSurfaceVariant;
+				sendBtn.setTextColor(foreground);
+				sendBtn.setBackground(busy || hasFiles ? Ui.primaryButton(MainActivity.this, on)
+						: Ui.groupedRow(MainActivity.this, true, true));
+				android.graphics.drawable.Drawable action = getDrawable(icon).mutate();
+				action.setBounds(0, 0, dp(19), dp(19));
+				action.setTint(foreground);
+				sendBtn.setCompoundDrawables(action, null, null, null);
+				buttonIcon = icon;
+			}
+			if (busy) {
+				setText(sendBtn, getString(R.string.send_view_progress));
 				return;
 			}
-			int n = chosen.size();
-			boolean on = signedIn(status) && n > 0;
-			boolean hasFiles = !pendingUris.isEmpty();
-			sendBtn.setEnabled(on);
-			int foreground = on ? Theme.primary : Theme.onSurfaceVariant;
-			sendBtn.setTextColor(foreground);
-			sendBtn.setBackground(hasFiles ? Ui.primaryButton(MainActivity.this, on) : Ui.groupedRow(MainActivity.this, true, true));
-			android.graphics.drawable.Drawable action = getResources().getDrawable(
-					hasFiles ? R.drawable.ic_send : R.drawable.ic_folder, getTheme()).mutate();
-			action.setBounds(0, 0, dp(19), dp(19));
-			action.setTint(foreground);
-			sendBtn.setCompoundDrawables(action, null, null, null);
 			if (hasFiles && n == 1) {
-				sendBtn.setText(getString(R.string.send_to, peers.get(chosen.iterator().next()).name));
+				setText(sendBtn, getString(R.string.send_to, peers.get(chosen.iterator().next()).name));
 			} else if (hasFiles && n > 1) {
-				sendBtn.setText(getString(R.string.send_to_n, n));
+				setText(sendBtn, getString(R.string.send_to_n, n));
 			} else if (!signedIn(status)) {
-				sendBtn.setText(getString(R.string.send_need_signin));
+				setText(sendBtn, getString(R.string.send_need_signin));
 			} else if (onlinePeers.isEmpty()) {
-				sendBtn.setText(getString(R.string.send_no_online));
+				setText(sendBtn, getString(R.string.send_no_online));
 			} else if (n == 0) {
-				sendBtn.setText(getString(R.string.pick_a_device));
+				setText(sendBtn, getString(R.string.pick_a_device));
 			} else {
-				sendBtn.setText(getString(R.string.send_files));
+				setText(sendBtn, getString(R.string.send_files));
 			}
 		}
 
@@ -1491,7 +1499,7 @@ public class MainActivity extends Activity {
 		if (!pendingUris.isEmpty()) {
 			if (dispatch(new ArrayList<>(pendingUris), to)) {
 				pendingUris.clear();
-				sendPage.build();
+				sendPage.updateFiles();
 			}
 			return;
 		}
@@ -1589,7 +1597,7 @@ public class MainActivity extends Activity {
 		}
 		if (!dispatch(uris, new ArrayList<>(lastPick))) {
 			pendingUris.addAll(uris);
-			sendPage.build();
+			sendPage.updateFiles();
 		}
 		lastPick.clear();
 	}

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: BSD-3-Clause
-    bool restoringPage=false;
     void switchPage(ui::Page next){
         if(next==page)return;
         if(next==ui::Page::Shares && !drive){
@@ -8,16 +7,11 @@
         }
         auto previous=page;
         saved[int(page)]={scroll,focus};
-        confirmLogout=false;cancelEdit();hover=pressed=0;
+        confirmLogout=false;cancelEdit();
         page=next;scroll=saved[int(page)].scroll;focus=saved[int(page)].focus;
-        animate(80+int(previous),false);
-        animate(80+int(page),true);
-        if(page!=ui::Page::Shares){if(drive)SendMessageW(drive,TN_DRIVE_VISIBILITY,FALSE,0);ShowWindow(clip,SW_HIDE);}
+        if(previous==ui::Page::Shares){if(drive)SendMessageW(drive,TN_DRIVE_VISIBILITY,FALSE,0);ShowWindow(clip,SW_HIDE);}
         if(page==ui::Page::Network&&!fixture)reload(true);
-        RECT r{};GetClientRect(hwnd,&r);
-        restoringPage=true;
-        SendMessageW(hwnd,WM_SIZE,0,MAKELPARAM(r.right,r.bottom));
-        restoringPage=false;
+        layoutPage(true);
         // Complete the page's layout before exposing child controls.
         if(page==ui::Page::Shares){ShowWindow(clip,SW_SHOWNOACTIVATE);SendMessageW(drive,TN_DRIVE_VISIBILITY,TRUE,0);if(!fixture)PostMessageW(drive,TN_DRIVE_CHECK,0,0);}
         SetFocus(hwnd);
@@ -49,10 +43,9 @@
         bool refresh=a->CtlID==refreshId,toolbar=a->CtlID==sidebarId||refresh||a->CtlID==progressId,selected=!toolbar&&int(page)==int(a->CtlID)-80;
         bool down=a->itemState&ODS_SELECTED,disabled=a->itemState&ODS_DISABLED;
         dc->Clear(D2D1::ColorF(toolbar?c.bg:c.sidebar));
-        float selection=toolbar?0:amount(a->CtlID,selected);
-        unsigned bg=down?c.line:toolbar?c.bg:blend(c.sidebar,c.tint,selection);
-        unsigned fg=disabled?c.muted:toolbar?c.muted:blend(c.ink,c.accent,selection);
-        bool high=contrastMode();
+        unsigned bg=down?c.line:toolbar?c.bg:selected?c.tint:c.sidebar;
+        unsigned fg=disabled||toolbar?c.muted:selected?c.accent:c.ink;
+        bool high=highContrast;
         bool action=refresh||a->CtlID==progressId;
         if(action&&!disabled&&!high){
             if(down||hotAction==a->hwndItem){
@@ -72,11 +65,7 @@
             if(wide)text(!refresh?ui::progressLabel.get():query?ui::refreshing.get():ui::refreshShort.get(),{29,0,w-5,h},fg,Small,true);
         }else{
             int index=a->CtlID-80;bool wide=w>130;
-            if(selection>0){
-                float half=selection*std::max(3.f,(h-20)/2);
-                box({1,h/2-half,4,h/2+half},1.5f,fg);
-            }
-            icon(ui::navigationIcons[index],13,h/2-9,high?fg:blend(c.muted,c.accent,selection));
+            icon(ui::navigationIcons[index],13,h/2-9,high||selected?fg:c.muted);
             if(wide)text(ui::sections[index].get(),{44,0,w-6,h},fg,selected?Medium:Body);
         }
         if(FAILED(dc->EndDraw()))dc.Reset();
