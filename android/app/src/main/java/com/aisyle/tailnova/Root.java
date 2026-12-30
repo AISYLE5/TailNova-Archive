@@ -206,7 +206,7 @@ final class Root {
 			});
 			try {
 				byte[] frame = cmd.getBytes(StandardCharsets.UTF_8);
-				if (frame.length > 16000) throw new IOException("Request too large");
+				if (frame.length > 17 * 1024) throw new IOException("Request too large");
 				in.writeInt(frame.length);
 				in.write(frame);
 				in.flush();

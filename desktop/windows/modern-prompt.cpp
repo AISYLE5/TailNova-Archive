@@ -299,7 +299,7 @@ struct Prompt:Canvas {
         if(kind==Kind::Route){
             edit=CreateWindowExW(0,L"EDIT",routeValue.c_str(),WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL,
                 0,0,1,1,hwnd,(HMENU)(UINT_PTR)routeEditId,inst,nullptr);
-            require(edit!=nullptr);SendMessageW(edit,EM_SETLIMITTEXT,4096,0);
+            require(edit!=nullptr);SendMessageW(edit,EM_SETLIMITTEXT,16384,0);
         }
         for(auto& b:buttons){
             b.hwnd=CreateWindowExW(0,L"BUTTON",b.label.c_str(),WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,

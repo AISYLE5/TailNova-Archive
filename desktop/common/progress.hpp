@@ -18,6 +18,12 @@ using WatchCancel=HANDLE;
 #else
 using WatchCancel=int;
 #endif
+// Only counts survive a completed row. No payloads or recipient identities are retained here.
+struct SendBatch {
+    const size_t recipients,skipped;
+    std::atomic_size_t sent{},failed{},cancelled{};
+    SendBatch(size_t count,size_t omitted):recipients(count),skipped(omitted){}
+};
 struct SendInfo {
     uint64_t id=0;
     SendPhase phase=SendPhase::Queued;
@@ -25,6 +31,7 @@ struct SendInfo {
     size_t items=1,current=1,confirmed=0;
     uint64_t sent=0;
     std::optional<uint64_t> total;
+    size_t recipients=1,skipped=0,succeeded=0,failed=0,cancelled=0;
     bool measured=false;
     ClipReceipt clipboard=ClipReceipt::Rejected;
     std::optional<uint64_t> speed; // measured bytes per second, never estimated from file size
@@ -47,7 +54,7 @@ NativeString fileLeaf(NativeView path);
 class SendProgress {
 public:
     using Clock=std::chrono::steady_clock;
-    SendProgress(uint64_t id,NativeString label,size_t items,std::function<void(bool)> wake);
+    SendProgress(uint64_t id,NativeString label,size_t items,std::function<void(bool)> wake,std::shared_ptr<SendBatch> batch={});
     SendInfo snapshot() const;
     bool preparing();
     void requestCancel();
@@ -71,12 +78,19 @@ public:
 private:
     template<class Fn> void update(Fn fn,bool finishing=false,bool urgent=true) {
         {std::lock_guard guard(lock);if(info.terminal()||(!finishing&&info.phase==SendPhase::Cancelling))return;
-            auto phase=info.phase;fn(info);urgent=urgent||phase!=info.phase;}
+            auto phase=info.phase;fn(info);
+            if(batch&&info.terminal()){
+                if(info.phase==SendPhase::Complete)++batch->sent;
+                else if(info.phase==SendPhase::Failed)++batch->failed;
+                else ++batch->cancelled;
+            }
+            urgent=urgent||phase!=info.phase;}
         notify(urgent);
     }
     void notify(bool urgent=true) {if(wake)try{wake(urgent);}catch(...){}}
     mutable std::mutex lock;
     SendInfo info;
+    std::shared_ptr<SendBatch> batch;
     std::optional<Clock::time_point> sampleAt;
     uint64_t sampleBytes=0;
     std::atomic_bool cancelFlag=false;
@@ -109,7 +123,7 @@ class ProgressBook {
     std::shared_ptr<State> state=std::make_shared<State>();
 public:
     void onChange(std::function<void(bool,bool)> wake);
-    std::shared_ptr<SendProgress> add(const Payload&);
+    std::shared_ptr<SendProgress> add(const Payload&,std::shared_ptr<SendBatch> batch={});
     ProgressListing listing(size_t limit=4,bool history=true,size_t offset=0) const;
     void cancel(uint64_t id);
 };

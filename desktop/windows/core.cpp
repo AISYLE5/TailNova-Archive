@@ -163,7 +163,7 @@ bool sendClipboardInteractive(HWND owner,std::optional<DWORD> requestedSequence=
     catch(...){return false;}
 }
 string chooseRecipient(HWND owner,const ui::Devices& model,bool isText){
-    if(!model.available(isText)){notify(model.unavailableReason());return {};}
+    if(!model.available(isText)){notify(model.unavailableReason(isText));return {};}
     struct Feed {
         Handle cancel{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
         std::mutex lock;HWND host=nullptr;bool invalid=false;
@@ -207,22 +207,24 @@ std::optional<Job> recipientJob(Payload item,HWND owner,SendMode mode,PeerKeys s
     if(!hasRecipientSelection(mode,selected,missing))return {};
     // The injected chooser is used by the native isolated fixture, not by any
     // production caller. Live sends always use the authoritative peer model.
+    const size_t requested=mode==SendMode::Checked?selected.size():1;
     auto model=snapshot?*snapshot:ui::Devices{};
     if(!choose){
         require(model.protocol==tailnovaProtocol&&validSession(session)&&model.session==session&&!model.identity.empty()&&model.identity==identity,tr(L"账号已切换，任务未发送。",L"Account changed. Job was not sent."));
-        if(mode==SendMode::Checked){auto count=selected.size();selected=model.onlineSelection(selected,item.isText());
-            if(!selected.empty()&&selected.size()!=count)notify(tr(L"部分勾选设备离线或不支持此内容，已跳过。",L"Some selected devices are offline or do not support this content and were skipped."));}
+        if(mode==SendMode::Checked)selected=model.onlineSelection(selected,item.isText());
         if(mode==SendMode::Checked&&selected.empty()){
             notify(tr(L"勾选的设备均无法接收此内容。",L"No selected device can receive this payload."));return {};
         }
     }
     bool isText=item.isText();
+    const auto count=mode==SendMode::Checked?selected.size():1;
+    auto batch=requested>1?std::make_shared<SendBatch>(count,requested-count):nullptr;
     auto job=selectRecipientJob(std::move(item),mode,std::move(selected),
         [&]{return choose?choose():chooseRecipient(owner,model,isText);},
         [&](const Payload& payload,Recipient& recipient){
             if(progress){
-                recipient.progress=progress->add(payload);
-                recipient.progress->target(wide(recipient.key));
+                recipient.progress=progress->add(payload,batch);
+                recipient.progress->target(model.recipientName(recipient.key));
             }
         });
     if(job){job->identity=identity;job->session=session;}

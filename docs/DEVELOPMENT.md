@@ -8,7 +8,7 @@
 
 - 应用与 Android 模块共用 [module.prop](../android/module/module.prop) 的 version（当前为 1.0.0）和 Android versionCode。版本为规范稳定 x.y.z、每段不超过 65535；versionCode 为正十进制整数且不超过 2100000000。Python 打包时注入 APK 版本；桌面 CMake 同步生成 GUI 与 Windows PE 版本，Debian 包内部版本为 `<应用版本>+ts<核心版本>`。
 - Android 包名为 `com.aisyle.tailnova`，Root 模块 ID 为 `tailnova`；minSdk 26、targetSdk 34、Java 源级别 11。TN1、`TailNova-ABI-1` 和桌面私有协议 1 是当前一致的协议标识，不是应用版本或打包修订。修改跨组件接口时同步构建并验证配套 APK、模块及核心。
-- 桌面核心和 Wintun 版本见 [core-lock.json](../desktop/core-lock.json)；Android 上游版本由构建标签指定。公开清单和打包修订见[版本和更新通道](CORE-UPDATES.md#版本和更新通道)。
+- 三端默认核心版本和 Windows 的 Wintun 版本见 [core-lock.json](../desktop/core-lock.json)。Android 可通过构建标签指定其他上游版本。公开清单和打包修订见[版本和更新通道](CORE-UPDATES.md#版本和更新通道)。
 
 ## 构建
 
@@ -72,9 +72,9 @@ bash tools/android/core/build-binaries.sh v1.106.7
 升级本地桌面构建锁时：
 
 ```sh
-python tools/desktop/update_core.py 1.106.6
+python tools/desktop/update_core.py 1.106.7
 # 核对输出的候选锁后，才允许写入：
-python tools/desktop/update_core.py 1.106.6 --write
+python tools/desktop/update_core.py 1.106.7 --write
 ```
 
 示例使用现有锁版本，实际替换为拟升级的稳定版本。检查升级后的 [公共 CLI 覆盖](../desktop/common/core-cli-overlay.json)、[绕行覆盖](../desktop/common/core-bypass-overlay.json) 及平台专属 overlay 是否仍精确匹配，构建并测试 Windows/Linux 目标，最后按需生成独立核心候选包；锁变更不会自行推进公开更新清单。

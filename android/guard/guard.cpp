@@ -418,7 +418,7 @@ int session(){
     uint32_t length;
     while(readAll(&length,sizeof length)){
         size_t n=ntohl(length);
-        char data[16000];
+        char data[17 * 1024]; // 16 KiB preference value plus scope and framing
         if(!n||n>sizeof data||!readAll(data,n)||data[n-1]) return 1;
         const char* args[5];
         int count=0;

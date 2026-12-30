@@ -321,14 +321,10 @@ void Core::admitPayload(Payload payload,const PeerKeys& destinations,const strin
         require(!now.identity.empty()&&(identity.empty()||now.identity==identity)&&(simulatedDelivery||(now.protocol==tailnovaProtocol&&now.session==session&&validSession(session))),tr("账号已切换，任务未发送。","Account changed. Job was not sent."));
         auto eligible=now.onlineSelection(destinations,payload.isText());
         require(!eligible.empty(),tr("勾选的设备均无法接收此内容。","No selected device can receive this payload."));
-        if(eligible.size()!=destinations.size())toast(tr("部分勾选设备离线或不支持此内容，已跳过。","Some selected devices are offline or do not support this content and were skipped."),true);
+        auto batch=destinations.size()>1?std::make_shared<SendBatch>(eligible.size(),destinations.size()-eligible.size()):nullptr;
         auto job=makeRecipientJob(std::move(payload),eligible,[&](const Payload& item,Recipient& recipient){
-            recipient.progress=progress.add(item);
-            auto name=recipient.key;
-            for(int i=0;i<now.totalCount();++i)if(auto* d=now.device(i);d&&d->key==recipient.key){
-                name=d->name.empty()?d->label:d->name;break;
-            }
-            recipient.progress->target(name);
+            recipient.progress=progress.add(item,batch);
+            recipient.progress->target(now.recipientName(recipient.key));
         });
         job.identity=now.identity;job.session=now.session;
         // Retain progress handles until admission succeeds; the queue accepts one batch.

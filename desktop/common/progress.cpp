@@ -79,6 +79,7 @@ NativeString sendPhaseLabel(const SendInfo& s){
 }
 NativeString sendStatus(const SendInfo& s){
     auto text=sendPhaseLabel(s);
+    if(s.skipped)text+=tr(TN_TEXT(" · 跳过 "),TN_TEXT(" · Skipped "))+number(s.skipped);
     if(!s.target.empty())text+=TN_TEXT(" · ")+s.target;
     return text;
 }
@@ -97,6 +98,13 @@ NativeString ProgressListing::caption()const{
     return text;
 }
 NativeString sendDetail(const SendInfo& s){
+    if(s.terminal()&&s.recipients>1&&s.succeeded+s.failed+s.cancelled==s.recipients){
+        auto result=tr(TN_TEXT("成功 "),TN_TEXT("Sent "))+number(s.succeeded)+TN_TEXT("/")+number(s.recipients);
+        if(s.failed)result+=tr(TN_TEXT(" · 失败 "),TN_TEXT(" · Failed "))+number(s.failed);
+        if(s.cancelled)result+=tr(TN_TEXT(" · 取消 "),TN_TEXT(" · Cancelled "))+number(s.cancelled);
+        if(!s.error.empty())result+=TN_TEXT(" · ")+s.error;
+        return result;
+    }
     if(s.phase==SendPhase::Cancelled)return s.error.empty()?tr(TN_TEXT("未开始传输"),TN_TEXT("Not started")):s.error;
     if(s.phase==SendPhase::Failed&&!s.error.empty())return s.error;
     NativeString detail;
@@ -125,12 +133,16 @@ NativeString sendSpeed(const SendInfo& s){
     if(s.phase!=SendPhase::Sending)return {};
     return s.speed?bytesLabel(*s.speed)+TN_TEXT("/s"):NativeString{};
 }
-SendProgress::SendProgress(uint64_t id,NativeString label,size_t items,std::function<void(bool)> wake)
-    :wake(std::move(wake)){
+SendProgress::SendProgress(uint64_t id,NativeString label,size_t items,std::function<void(bool)> wake,std::shared_ptr<SendBatch> group)
+    :batch(std::move(group)),wake(std::move(wake)){
     require(bool(cancel));info.id=id;info.label=std::move(label);info.items=items;
 }
 SendInfo SendProgress::snapshot() const {
     std::lock_guard guard(lock);auto copy=info;
+    if(batch){
+        copy.recipients=batch->recipients;copy.skipped=batch->skipped;
+        copy.succeeded=batch->sent;copy.failed=batch->failed;copy.cancelled=batch->cancelled;
+    }
     if(sampleAt&&Clock::now()-*sampleAt>=std::chrono::seconds(3))copy.speed.reset();
     return copy;
 }
@@ -144,6 +156,7 @@ void SendProgress::requestCancel(){
         std::lock_guard guard(lock);
         if(!info.cancellable())return;
         bool queued=info.phase==SendPhase::Queued;
+        if(queued&&batch)++batch->cancelled;
         info.phase=queued?SendPhase::Cancelled:SendPhase::Cancelling;
         info.speed.reset();
         cancelFlag.store(true,std::memory_order_release);
@@ -206,7 +219,7 @@ void ProgressBook::State::notify(bool show,bool urgent){
 void ProgressBook::onChange(std::function<void(bool,bool)> wake){
     std::lock_guard guard(state->lock);state->wake=std::move(wake);
 }
-std::shared_ptr<SendProgress> ProgressBook::add(const Payload& p){
+std::shared_ptr<SendProgress> ProgressBook::add(const Payload& p,std::shared_ptr<SendBatch> batch){
     size_t items=p.paths.size()+!p.png.empty();
 #ifdef _WIN32
     if(p.bitmap&&p.png.empty())++items;
@@ -216,7 +229,7 @@ std::shared_ptr<SendProgress> ProgressBook::add(const Payload& p){
     {std::lock_guard guard(state->lock);id=++state->nextId;}
     auto entry=std::make_shared<SendProgress>(id,sendItemLabel(p),std::max(size_t(1),items),[weak](bool urgent){
         if(auto data=weak.lock())data->notify(false,urgent);
-    });
+    },std::move(batch));
     {
         std::lock_guard guard(state->lock);
         auto& list=state->entries;
@@ -249,7 +262,7 @@ ProgressListing ProgressBook::listing(size_t limit,bool history,size_t offset) c
         else if(info.phase==SendPhase::Queued){++v.queued;queued.push_back(std::move(info));}
         else {++v.active;running.push_back(std::move(info));}
     }
-    v.failed=!finished.empty()&&finished.back().phase==SendPhase::Failed;
+    v.failed=!finished.empty()&&(finished.back().phase==SendPhase::Failed||finished.back().failed||finished.back().skipped);
     vector<SendInfo> ordered;
     for(auto& s:running)ordered.push_back(std::move(s));
     for(auto& s:queued)ordered.push_back(std::move(s));

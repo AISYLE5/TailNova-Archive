@@ -52,12 +52,12 @@ void onNetworkAction(GtkButton* button,gpointer data){
     };
     line(heading,"title-2");
     line(ui::routeHelp.get(),nullptr);
-    auto entry=gtk_entry_new();gtk_entry_set_max_length(GTK_ENTRY(entry),4096);
+    auto entry=gtk_entry_new();gtk_entry_set_max_length(GTK_ENTRY(entry),16384);
     gtk_editable_set_text(GTK_EDITABLE(entry),c.model.prefs->routes.c_str());
     gtk_entry_set_placeholder_text(GTK_ENTRY(entry),"192.168.1.0/24, fd12:3456::/64");
     gtk_box_append(GTK_BOX(form),entry);
     gtk_accessible_update_property(GTK_ACCESSIBLE(entry),GTK_ACCESSIBLE_PROPERTY_LABEL,heading,-1);
-    auto error=line(tr("请输入有效的 IP 地址或 CIDR。","Enter valid IP addresses or CIDRs."),"tn-dot-error");
+    auto error=line(tr("请输入有效的 IPv4/IPv6 CIDR 网段。","Enter valid IPv4/IPv6 CIDR subnets."),"tn-dot-error");
     gtk_widget_set_visible(error,FALSE);
     g_object_set_data(G_OBJECT(entry),"tn-route-error",error);
     adw_message_dialog_set_extra_child(dialog,form);

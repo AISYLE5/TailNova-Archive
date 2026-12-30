@@ -195,6 +195,7 @@
 	<string name="system_exit_node">出口节点</string>
 	<string name="system_copy_address">复制%1$s</string>
 	<string name="needs_daemon">请先启动守护进程</string>
+	<string name="unsupported_core">当前核心不支持此功能</string>
 
 	<string name="turned_on">已开启%1$s</string>
 	<string name="turned_off">已关闭%1$s</string>

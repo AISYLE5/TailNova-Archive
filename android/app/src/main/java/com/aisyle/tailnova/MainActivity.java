@@ -1621,15 +1621,23 @@ public class MainActivity extends Activity {
 				});
 		bind(tab, initial, snapshot -> {
 			JSONObject prefs = snapshot.optJSONObject("prefs");
-			boolean supported = Api.supportsNetworkCapability(snapshot, capability);
-			boolean online = supported && ClipRequest.validKey(snapshot.optString("account"))
-					&& ClipRequest.validSession(snapshot.optString("session")) && daemonUp(snapshot) && (tab != TAB_NETWORK || snapshot.optJSONObject("network") != null);
+			int reason = unavailableReason(snapshot, tab, capability);
 			View row = (View) sw.getParent();
-			row.setVisibility(supported ? View.VISIBLE : View.GONE);
 			sw.setChecked(controlMutation.shown(key, prefs != null && prefs.optBoolean(key)));
-			setSubtitle(row, online ? desc : desc + "  ·  " + getString(R.string.needs_daemon));
-			setRowEnabled(sw, online && !controlMutation.active(), online);
+			setSubtitle(row, reason == 0 ? desc : getString(reason));
+			setRowEnabled(sw, reason == 0 && !controlMutation.active(), reason == 0);
 		});
+	}
+
+	static int unavailableReason(JSONObject st, int tab, String capability) {
+		if (daemonStarting(st)) return R.string.loading;
+		if (!daemonUp(st)) return R.string.needs_daemon;
+		if (!ClipRequest.validKey(st.optString("account"))) return R.string.not_signed_in;
+		if (!ClipRequest.validSession(st.optString("session"))
+				|| (tab == TAB_NETWORK && st.optJSONObject("network") == null)
+				|| (capability != null && st.optJSONObject("networkCapabilities") == null))
+			return R.string.network_unavailable;
+		return Api.supportsNetworkCapability(st, capability) ? 0 : R.string.unsupported_core;
 	}
 
 	/** Pending writes lock inputs without fading every control on the page. */

@@ -9,15 +9,9 @@ fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../../.." && pwd)"
-UPSTREAM="https://github.com/tailscale/tailscale.git"
-
 TAG="${1:-}"
 if [ -z "$TAG" ]; then
-	echo "==> Resolving latest Tailscale stable release"
-	TAG="$(git ls-remote --tags --refs "$UPSTREAM" \
-		| awk '{print $2}' | sed 's|refs/tags/||' \
-		| grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
-	[ -n "$TAG" ] || { echo "!! could not resolve latest release" >&2; exit 1; }
+	TAG="v$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$REPO_ROOT/desktop/core-lock.json")"
 fi
 valid_tag "$TAG" || { echo "!! invalid stable release tag" >&2; exit 1; }
 echo "==> Building Tailscale $TAG"

@@ -8,7 +8,7 @@ public:
     explicit ProgressWindow(bool standalone=false);
     ~ProgressWindow();
     ProgressWindow(const ProgressWindow&)=delete;
-    std::shared_ptr<SendProgress> add(const Payload& p){return book.add(p);}
+    std::shared_ptr<SendProgress> add(const Payload& p,std::shared_ptr<SendBatch> batch={}){return book.add(p,std::move(batch));}
     void toggle();
     bool visible() const;
 private:

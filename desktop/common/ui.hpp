@@ -139,7 +139,13 @@ struct Device {
     int taildropTarget=0;string textReason;
     bool canSend(bool isText)const{return online&&(isText?text:file);}
     bool operator==(const Device&)const=default;
-    Text presence()const{return online?onlineLabel.get():offlineLabel.get();}
+    Text presence()const{
+        if(!online)return offlineLabel.get();
+        if(file&&text)return onlineLabel.get();
+        if(file)return tr(TN_TEXT("在线 · 仅文件"),TN_TEXT("Online · Files only"));
+        if(text)return tr(TN_TEXT("在线 · 仅文本"),TN_TEXT("Online · Text only"));
+        return tr(TN_TEXT("在线 · 不可接收"),TN_TEXT("Online · Cannot receive"));
+    }
     NativeString capabilityLabel()const;
     NativeString fullLabel()const{return label+TN_TEXT(" · ")+capabilityLabel();}
 };
@@ -171,7 +177,10 @@ struct Devices {
     static NativeString exitPeerLabel(const ExitPeer&);
     static Devices load(bool withPrefs=false);
     static Devices from(Network net);
-    Text unavailableReason() const {
+    Text unavailableReason(std::optional<bool> text={}) const {
+        if(state==State::Connected&&!devices.empty()&&text)
+            return *text?tr(TN_TEXT("在线设备均无法接收文本。"),TN_TEXT("No online device can receive text.")):
+                tr(TN_TEXT("在线设备均无法接收文件。"),TN_TEXT("No online device can receive files."));
         return state == State::Connected ? noDevices.get() : subtitle.c_str();
     }
     NativeString coreVersion, accountEmail;
@@ -190,6 +199,10 @@ struct Devices {
     const Device* device(int index) const {
         if(index<0||index>=totalCount())return nullptr;
         return index<count()?&devices[index]:&offlineDevices[index-count()];
+    }
+    NativeString recipientName(const string& key)const{
+        for(const auto& d:devices)if(d.key==key)return d.name.empty()?d.label:d.name;
+        return nativeString(key);
     }
     PeerKeys onlineSelection(const PeerKeys&,std::optional<bool> isText={}) const;
     const string* onlineChoice(int index,bool isText) const {

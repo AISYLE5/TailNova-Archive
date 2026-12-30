@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <exception>
 #include <limits>
+#ifdef _WIN32
+#include <bit>
+#endif
 #include <unordered_set>
 
 namespace tn {
@@ -100,10 +103,40 @@ string randomReceiveName(){
     constexpr char hex[]="0123456789abcdef";
     for(unsigned char b:bytes){out+=hex[b>>4];out+=hex[b&15];}return out;
 }
+// Match Android and the core: graphic characters, including interior spaces.
+// UTF-8 validity and the 255-byte component limit are checked by the caller.
+static bool graphicName(string_view name){
+#ifdef _WIN32
+    // Windows ships ICU on current systems. Resolve it only for non-ASCII names.
+    using Printable=int8_t(__cdecl*)(int32_t);
+    static const auto printable=[]()->Printable{
+        auto icu=LoadLibraryExW(L"icu.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return icu?std::bit_cast<Printable>(GetProcAddress(icu,"u_isprint")):nullptr;
+    }();
+    wchar_t text[255];
+    int size=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,name.data(),int(name.size()),text,255);
+    if(!size)return false;
+    for(int i=0;i<size;++i){
+        uint32_t c=text[i];
+        if(c>=0xd800&&c<=0xdbff)c=0x10000+((c-0xd800)<<10)+(text[++i]-0xdc00);
+        if(c==0x2028||c==0x2029)return false;
+        if(printable){if(!printable(c))return false;}
+        else if(c<32||(c>=127&&c<160)||(c>=0xe000&&c<=0xf8ff)||c>=0xf0000||
+                (c>=0x200b&&c<=0x200f)||(c>=0x202a&&c<=0x202e)||(c>=0x2060&&c<=0x206f)||c==0xfeff)return false;
+    }
+#else
+    for(auto p=name.data();p<name.data()+name.size();p=g_utf8_next_char(p)){
+        auto c=g_utf8_get_char(p);
+        if(!g_unichar_isprint(c)||c==0x2028||c==0x2029||g_unichar_type(c)==G_UNICODE_PRIVATE_USE)return false;
+    }
+#endif
+    return true;
+}
 bool validTaildropName(string_view name){
     if(name.empty()||name.size()>255||!validUtf8(name)||name=="."||name==".."||
        name.find_first_of("/\\:*\"<>|\0",0,9)!=name.npos)return false;
     for(unsigned char c:name)if(c<32||c==127)return false;
+    if(std::any_of(name.begin(),name.end(),[](unsigned char c){return c>=128;})&&!graphicName(name))return false;
     // No DOS devices, streams or normalized aliases (trailing dot/space).
     if(name.find('?')!=name.npos||name.back()=='.')return false;
     constexpr string_view spaces[]={" ","\xc2\xa0","\xe1\x9a\x80","\xe2\x80\x80","\xe2\x80\x81","\xe2\x80\x82","\xe2\x80\x83","\xe2\x80\x84","\xe2\x80\x85","\xe2\x80\x86","\xe2\x80\x87","\xe2\x80\x88","\xe2\x80\x89","\xe2\x80\x8a","\xe2\x80\xaf","\xe2\x81\x9f","\xe3\x80\x80"};
@@ -125,7 +158,7 @@ NativeString numberedReceiveName(const NativeString& name,unsigned n){
     if(pos!=name.npos){
         auto suffix=name.substr(pos);
         if(suffix==TN_TEXT(".gz")||suffix==TN_TEXT(".bz2")||suffix==TN_TEXT(".xz")||suffix==TN_TEXT(".zst")){
-            if(pos>=4&&name.substr(pos-4,4)==TN_TEXT(".tar"))pos-=4;
+            if(pos>=4&&name.substr(pos-4,4)==TN_TEXT(".tar"))pos=pos==4?name.npos:pos-4;
         }
     }
     auto stem=utf8(name.substr(0,pos));

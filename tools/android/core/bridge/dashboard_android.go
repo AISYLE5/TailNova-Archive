@@ -32,6 +32,7 @@ type dashboardExitNode struct {
 	ID     string `json:"id"`
 	Host   string `json:"host"`
 	IP     string `json:"ip"`
+	IPv6   string `json:"ipv6"`
 	Online bool   `json:"online"`
 }
 
@@ -47,11 +48,18 @@ func dashboardPeers(st *ipnstate.Status) ([]dashboardPeer, []dashboardExitNode) 
 			continue
 		}
 		if n.ID != "" && n.ExitNodeOption {
-			ip := ""
-			if len(n.TailscaleIPs) > 0 {
-				ip = n.TailscaleIPs[0].String()
+			node := dashboardExitNode{ID: string(n.ID), Host: n.HostName, Online: n.Online}
+			for _, addr := range n.TailscaleIPs {
+				if addr.Is4() && node.IP == "" {
+					node.IP = addr.String()
+				} else if addr.Is6() && node.IPv6 == "" {
+					node.IPv6 = addr.String()
+				}
 			}
-			nodes = append(nodes, dashboardExitNode{string(n.ID), n.HostName, ip, n.Online})
+			if node.IP == "" {
+				node.IP = node.IPv6
+			}
+			nodes = append(nodes, node)
 		}
 		id := tnstate.PeerKey(n.UserID, n.ID)
 		if id == "" || id == self {

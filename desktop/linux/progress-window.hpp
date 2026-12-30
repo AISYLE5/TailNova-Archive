@@ -9,7 +9,7 @@ public:
     explicit ProgressWindow(GtkApplication*);
     ~ProgressWindow();
     ProgressWindow(const ProgressWindow&)=delete;
-    std::shared_ptr<SendProgress> add(const Payload& p){return book.add(p);}
+    std::shared_ptr<SendProgress> add(const Payload& p,std::shared_ptr<SendBatch> batch={}){return book.add(p,std::move(batch));}
     void toggle();
 private:
     struct View;

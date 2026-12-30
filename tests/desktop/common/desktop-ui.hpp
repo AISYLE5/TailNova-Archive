@@ -179,10 +179,11 @@ inline void testPeerCapabilityLabels(){
             require(device.capabilityLabel()==NativeString(tr(TN_TEXT("仅文本 · 文件："),TN_TEXT("Text only · Files: ")))+fileReasons[i].get());
         }
         device.text=false;device.taildropTarget=4;device.textReason="unsupported-protocol";
-        require(NativeString(device.presence())==ui::onlineLabel.get());
+        require(NativeString(device.presence())==tr(TN_TEXT("在线 · 不可接收"),TN_TEXT("Online · Cannot receive")));
         require(device.capabilityLabel()==tr(TN_TEXT("不可接收 · 文件：策略不允许 · 文本：对端核心协议不兼容"),
                                              TN_TEXT("Cannot receive · Files: policy disallows transfer · Text: peer core protocol mismatch")));
         device.file=device.text=true;
+        require(NativeString(device.presence())==ui::onlineLabel.get());
         require(device.capabilityLabel()==tr(TN_TEXT("文件 · 文本"),TN_TEXT("Files · text")));
         device.online=false;
         require(NativeString(device.presence())==ui::offlineLabel.get());

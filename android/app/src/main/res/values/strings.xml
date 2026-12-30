@@ -195,6 +195,7 @@
 	<string name="system_exit_node">Exit node</string>
 	<string name="system_copy_address">Copy %1$s</string>
 	<string name="needs_daemon">start the daemon first</string>
+	<string name="unsupported_core">Unsupported by this core</string>
 
 	<string name="turned_on">%1$s is on</string>
 	<string name="turned_off">%1$s is off</string>

@@ -60,7 +60,7 @@
             vector<string> ids{""};flyout::Rows rows{
                 {1,prefs.usingExit()?flyout::Kind::Reset:flyout::Kind::Checked,ui::noExit.get(),L""}};
             for(auto& node:model.exitNodes){
-                bool selected=prefs.autoExit.empty()&&(prefs.exitID==node.id||(!prefs.exitIP.empty()&&prefs.exitIP==node.address()));
+                bool selected=prefs.autoExit.empty()&&(prefs.exitID==node.id||(!prefs.exitIP.empty()&&(prefs.exitIP==node.ipv4||prefs.exitIP==node.ipv6)));
                 ids.push_back(node.id);
                 rows.push_back({UINT(ids.size()),selected?flyout::Kind::Checked:flyout::Kind::Desktop,
                     node.name,wide(node.address())+(node.online?L"":tr(L" · 离线",L" · offline"))});

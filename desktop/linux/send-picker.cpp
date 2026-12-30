@@ -329,7 +329,7 @@ void SendPicker::devicesUpdated(const ui::Devices& model) {
     s->populated=!s->shown.empty();
     gtk_widget_set_visible(s->message,!s->populated);
     gtk_widget_set_visible(s->scroll,!s->rows.empty());
-    if(!s->populated)gtk_label_set_text(GTK_LABEL(s->message),model.unavailableReason());
+    if(!s->populated)gtk_label_set_text(GTK_LABEL(s->message),model.unavailableReason(isText));
 
 }
 } // namespace tn

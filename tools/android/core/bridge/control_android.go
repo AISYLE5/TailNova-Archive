@@ -235,8 +235,9 @@ func (s *service) handle(c net.Conn) {
 	op := string(line)
 	switch op {
 	case "TN1 admin\n":
-		raw, err := io.ReadAll(io.LimitReader(r, 16385))
-		if err != nil || len(raw) == 0 || len(raw) > 16384 || raw[len(raw)-1] != 0 {
+		const adminLimit = 18 << 10 // guard frame plus supervisor metadata
+		raw, err := io.ReadAll(io.LimitReader(r, adminLimit+1))
+		if err != nil || len(raw) == 0 || len(raw) > adminLimit || raw[len(raw)-1] != 0 {
 			return
 		}
 		c.SetDeadline(time.Now().Add(25 * time.Second))

@@ -10,7 +10,7 @@ public final class StageTest {
 	public static void main(String[] args) throws Exception {
 		for (String name : new String[]{"normal.txt", "中文.png", ".hidden", "COM10.txt", "emoji🌐.png", "a".repeat(255)})
 			check(Stage.fileName(name).equals(name), name);
-		for (String name : new String[]{"", ".", "..", "../file", "a/b", "a\\b", "a.", "a ",
+		for (String name : new String[]{"", ".", "..", "../file", "a/b", "a\\b", "a.", "a ", "a\u200bb", "a\u202eb", "a\ue000b", "a\u2028b", "a\u2029b",
 				"CON", "Lpt1.txt", "COM1 .txt", "CONIN$", "bad\u0000file", "bad\u007ffile", "bad\u001ffile", "a:b", "a?b", "a*b", "a|b", "a<", "a>", "a\"b", "COM¹.txt", "LPT².txt", "a".repeat(256), "中".repeat(86), "\ud800"}) {
 			try { Stage.fileName(name); throw new AssertionError("accepted " + name); }
 			catch (IOException expected) { }

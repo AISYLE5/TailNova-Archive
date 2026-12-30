@@ -36,8 +36,7 @@ final class NetworkPage {
 				exitNodeLabel(st.optJSONObject("network")), v -> chooseExitNode());
 		host.bind(MainActivity.TAB_NETWORK, st, snapshot -> {
 			JSONObject network = snapshot.optJSONObject("network");
-			MainActivity.setSubtitle(exit, exitNodeLabel(network));
-			host.setActionAvailable(exit, networkAvailable(snapshot));
+			updateAction(exit, snapshot, exitNodeLabel(network));
 		});
 		host.addToggle(MainActivity.TAB_NETWORK, use, R.drawable.ic_wifi, "exit-node-allow-lan-access", host.getString(R.string.network_exit_lan),
 				host.getString(R.string.network_exit_lan_sub), st);
@@ -55,8 +54,7 @@ final class NetworkPage {
 		host.bind(MainActivity.TAB_NETWORK, st, snapshot -> {
 			JSONObject network = snapshot.optJSONObject("network");
 			String routes = advertisedRoutes(network);
-			MainActivity.setSubtitle(subnets, routes.isEmpty() ? host.getString(R.string.network_no_routes) : routes);
-			host.setActionAvailable(subnets, networkAvailable(snapshot));
+			updateAction(subnets, snapshot, routes.isEmpty() ? host.getString(R.string.network_no_routes) : routes);
 		});
 		host.addToggle(MainActivity.TAB_NETWORK, publish, R.drawable.ic_globe, "advertise-exit-node", host.getString(R.string.network_advertise_exit),
 				host.getString(R.string.network_advertise_exit_sub), st);
@@ -65,9 +63,10 @@ final class NetworkPage {
 				&& snapshot.optJSONObject("network") != null ? R.string.network_approval : R.string.network_unavailable)));
 	}
 
-	private static boolean networkAvailable(JSONObject st) {
-		return MainActivity.daemonUp(st) && st.optJSONObject("network") != null
-				&& ClipRequest.validKey(st.optString("account")) && ClipRequest.validSession(st.optString("session"));
+	private void updateAction(View row, JSONObject st, String value) {
+		int reason = MainActivity.unavailableReason(st, MainActivity.TAB_NETWORK, null);
+		MainActivity.setSubtitle(row, reason == 0 ? value : host.getString(reason));
+		host.setActionAvailable(row, reason == 0);
 	}
 
 	private static String advertisedRoutes(JSONObject network) {
@@ -115,7 +114,7 @@ final class NetworkPage {
 
 	private static boolean matchesExit(JSONObject peer, String id, String ip) {
 		return peer != null && ((!id.isEmpty() && id.equals(peer.optString("id")))
-				|| (!ip.isEmpty() && ip.equals(peer.optString("ip"))));
+				|| (!ip.isEmpty() && (ip.equals(peer.optString("ip")) || ip.equals(peer.optString("ipv6")))));
 	}
 
 	String systemExitLabel(JSONObject snapshot) {

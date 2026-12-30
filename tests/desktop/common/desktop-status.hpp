@@ -63,6 +63,11 @@ inline void testLocalStatus() {
     rejects([&]{inboxPage(R"([{"ID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Name":"same","Size":1},{"ID":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Name":"same","Size":1}])");});
     rejects([&]{inboxPage("[]","not-an-id");});
     rejects([&]{inboxPage(R"([{"ID":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Name":"one","Size":0},{"ID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Name":"two","Size":0}])");});
+    require(validTaildropName("中文 🌐.png"));
+    for(auto name:{"a\u200bb","a\u202eb","a\ue000b","a\u2028b","a\u2029b"})
+        require(!validTaildropName(name));
+    require(numberedReceiveName(TN_TEXT(".tar.gz"),1)==TN_TEXT(".tar.gz (1)"));
+    require(numberedReceiveName(TN_TEXT("file.tar.xz"),2)==TN_TEXT("file (2).tar.xz"));
     require(!validTaildropName("../bad")&&!validTaildropName("a/b")&&!validTaildropName("a\\b"));
     auto decode=[](string wire,unsigned code,std::optional<uint64_t> size={}){
         string output;
@@ -279,6 +284,15 @@ inline void testSendProgress(){
 
     // Cancel affects exactly the selected ID, including a task waiting in line.
     auto queued=book.add(p),next=book.add(p);
+    {
+        ProgressBook group;
+        auto batch=std::make_shared<SendBatch>(3,2);
+        auto first=group.add(p,batch),second=group.add(p,batch),third=group.add(p,batch);
+        first->complete();second->requestCancel();second->fail({});third->fail(TN_TEXT("error"));
+        auto result=first->snapshot();
+        require(result.succeeded==1&&result.failed==1&&result.cancelled==1&&result.skipped==2);
+        require(group.listing().failed&&sendDetail(result).find(TN_TEXT("1/3"))!=NativeString::npos);
+    }
     ProgressBook every;vector<std::shared_ptr<SendProgress>> entries;
     for(int i=0;i<5;++i)entries.push_back(every.add(p));
     auto lastPage=every.listing(4,false,4);require(lastPage.rows.size()==1&&lastPage.offset==4&&lastPage.total==5);

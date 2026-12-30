@@ -606,7 +606,7 @@ bool jsonBool(Reader& r){
 }
 }
 string normalizeSubnetRoutes(string_view value) {
-    require(value.size()<=4096,tr(TN_TEXT("子网路由列表过长。"),TN_TEXT("Subnet route list is too long.")));
+    require(value.size()<=16384,tr(TN_TEXT("子网路由列表过长。"),TN_TEXT("Subnet route list is too long.")));
     value=trim(value);
     if(value.empty())return {};
     std::set<string> routes;

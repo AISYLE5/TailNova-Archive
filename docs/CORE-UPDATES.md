@@ -15,7 +15,7 @@ TailNova 应用/模块版本、Tailscale 上游核心版本、三端核心打包
 | Windows / Linux 应用 | [desktop-app-update.json](../feeds/desktop-app-update.json) | 桌面应用版本检查器 |
 | Windows / Linux 核心 | [desktop-core-update.json](../feeds/desktop-core-update.json) | 本机核心更新器（windows-amd64、windows-arm64、linux-amd64、linux-arm64） |
 
-`feeds/` 存放公开更新清单，`status: unpublished` 表示占位、尚无该通道可下载的公开版本。目前 refactor 的核心清单均未发布；测试设备应离线构建并手动安装配套版本。实际发布状态以清单内容为准；协议 1 不接受其他协议或未签名的高权限核心更新清单。[desktop/core-lock.json](../desktop/core-lock.json) 仅锁定桌面构建种子，不代表公开更新通道中的版本。Android 构建以显式上游标签或解析出的稳定标签为输入，不使用桌面锁。
+`feeds/` 存放公开更新清单，`status: unpublished` 表示占位、尚无该通道可下载的公开版本。目前 refactor 的核心清单均未发布；测试设备应离线构建并手动安装配套版本。实际发布状态以清单内容为准；协议 1 不接受其他协议或未签名的高权限核心更新清单。[desktop/core-lock.json](../desktop/core-lock.json) 指定三端默认构建的上游版本。Android 构建可显式指定上游标签，公开更新通道仍独立管理。
 
 两种核心使用同一个 GitHub Release：固定标签 `core`、Prerelease、非 Latest；Android 资产名包含 ABI、上游版本和打包修订；桌面资产名包含上游版本和修订，清单声明协议。HTTPS、固定仓库、严格归档完整性和 SHA-256 之外，核心更新清单使用独立 Ed25519 签名；客户端内置受信任公钥，不接受未签名或不兼容协议的高权限核心。
 
@@ -111,14 +111,14 @@ Windows 的 [安装事务](../desktop/windows/install-transaction.ps1) 与核心
 
 准备作业只解析一次版本和锁，执行共享打包及更新器测试。四平台矩阵使用同一锁编译核心和生成 ZIP；原生 Windows ARM64 对真实候选包执行更新事务测试及 CLI/daemon 冒烟；汇总作业校验四平台资产、构建清单，并在 Linux AMD64 执行更新事务测试。所有步骤成功才上传 `desktop-core-release-candidate` 供发布作业消费。工作流不修改仓库中已提交的构建锁。
 
-本地等效资产构建（使用 [构建锁](../desktop/core-lock.json) 的版本；下列 1.106.6 为当前锁的示例，修改锁后同步替换命令中的版本）：
+本地等效资产构建（使用 [构建锁](../desktop/core-lock.json) 的版本；下列 1.106.7 为当前锁的示例，修改锁后同步替换命令中的版本）：
 
 ```sh
-python tools/desktop/release.py build windows amd64 2 dist/core-v1.106.6-r2
-python tools/desktop/release.py build windows arm64 2 dist/core-v1.106.6-r2
-python tools/desktop/release.py build linux amd64 2 dist/core-v1.106.6-r2
-python tools/desktop/release.py build linux arm64 2 dist/core-v1.106.6-r2
-python tools/desktop/release.py feed 1.106.6 2 dist/core-v1.106.6-r2
+python tools/desktop/release.py build windows amd64 2 dist/core-v1.106.7-r2
+python tools/desktop/release.py build windows arm64 2 dist/core-v1.106.7-r2
+python tools/desktop/release.py build linux amd64 2 dist/core-v1.106.7-r2
+python tools/desktop/release.py build linux arm64 2 dist/core-v1.106.7-r2
+python tools/desktop/release.py feed 1.106.7 2 dist/core-v1.106.7-r2
 ```
 
 [release.py](../tools/desktop/release.py) 输出四个 `tailnova-core-<系统>-<架构>-v<版本>-r<修订>.zip` 和候选 `desktop-core-update.json`。发布作业将后者复制为 `desktop-core-v<版本>-r<修订>.json`，随 ZIP 一同上传；同一上游版本改变补丁或资产内容时须增加修订。
