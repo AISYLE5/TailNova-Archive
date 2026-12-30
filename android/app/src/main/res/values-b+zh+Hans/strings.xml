@@ -72,7 +72,6 @@
 	<string name="send_done">已发送</string>
 	<string name="send_progress_staging">正在准备…</string>
 
-	<string name="sent_summary">已向 %2$d 台设备发送 %1$d 个文件</string>
 	<string name="send_fail_title">发送失败</string>
 
 	<string name="send_no_files">无法读取文件，请重新选择。</string>
@@ -223,7 +222,6 @@
 	<string name="clip_paste">粘贴</string>
 	<string name="clip_empty">剪贴板中没有可读取的内容</string>
 	<string name="clip_progress_counts">设备 %1$d/%2$d · 已确认 %3$d/%4$d</string>
-	<string name="clip_batch_success">已确认 %1$d 台设备接收文本</string>
 	<string name="clip_peer_unavailable">设备已离线或不支持接收文本</string>
 	<string name="clip_peer_rejected">发送请求被拒绝</string>
 	<string name="clip_peer_unconfirmed">未确认接收</string>
@@ -233,8 +231,6 @@
 	<string name="clip_busy">文本发送队列已满，请稍后再试。</string>
 	<string name="clip_failed">未确认接收，请检查对方剪贴板和 Tailscale TCP 43821 连接</string>
 	<string name="clip_size">请输入 1 至 262144 字节的 UTF-8 文本，不能含空字符</string>
-	<string name="clip_result">已写入对方剪贴板</string>
-	<string name="clip_accepted">对方已接收文本</string>
 
 	<string name="bypass_activation">生效条件</string>
 	<string name="bypass_active">已生效</string>

@@ -72,7 +72,6 @@
 	<string name="send_done">Sent</string>
 	<string name="send_progress_staging">Preparing…</string>
 
-	<string name="sent_summary">%1$d file(s) to %2$d device(s)</string>
 	<string name="send_fail_title">Could not send</string>
 
 	<string name="send_no_files">No file could be read. Try picking it again.</string>
@@ -223,7 +222,6 @@
 	<string name="clip_paste">Paste</string>
 	<string name="clip_empty">No readable content on the clipboard</string>
 	<string name="clip_progress_counts">Device %1$d/%2$d · Confirmed %3$d/%4$d</string>
-	<string name="clip_batch_success">Text accepted by %1$d devices</string>
 	<string name="clip_peer_unavailable">Device offline or does not support text reception</string>
 	<string name="clip_peer_rejected">Send request rejected</string>
 	<string name="clip_peer_unconfirmed">Delivery unconfirmed</string>
@@ -233,8 +231,6 @@
 	<string name="clip_busy">The text send queue is full. Try again shortly.</string>
 	<string name="clip_failed">Delivery unconfirmed. Check the recipient and Tailscale TCP port 43821.</string>
 	<string name="clip_size">Enter 1 to 262144 UTF-8 bytes without NUL</string>
-	<string name="clip_result">Text copied to the recipient’s clipboard</string>
-	<string name="clip_accepted">Text accepted by the recipient</string>
 
 	<string name="bypass_activation">Activation</string>
 	<string name="bypass_active">Active</string>

@@ -380,8 +380,10 @@ public final class SendService extends Service {
 		if (info.isEmpty() && state.detail != null) info = state.detail;
 		Notification.Builder b = new Notification.Builder(ctx, CHANNEL)
 				.setSmallIcon(R.drawable.ic_send).setContentTitle(ctx.getString(state.heading))
-				.setContentText(info).setSubText(sub).setOnlyAlertOnce(true)
+				.setOnlyAlertOnce(true)
 				.setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(state.finished).setOngoing(!state.finished);
+		if (!info.isEmpty()) b.setContentText(info);
+		if (sub != null) b.setSubText(sub);
 		if (!state.finished) {
 			b.setProgress(100, state.percent(), state.total < 0);
 			if (android.os.Build.VERSION.SDK_INT >= 31)
@@ -396,7 +398,7 @@ public final class SendService extends Service {
 			}
 		} else {
 			String message = state.label + (state.detail == null ? "" : "\n" + state.detail);
-			b.setStyle(new Notification.BigTextStyle().bigText(message));
+			if (!message.isEmpty()) b.setStyle(new Notification.BigTextStyle().bigText(message));
 		}
 		return b.build();
 	}
@@ -516,7 +518,7 @@ public final class SendService extends Service {
 		catch (Throwable failure) { Log.w("TailNova", "Send failed", failure); problem(problems, error(ctx, failure)); }
 		finally { for (Uri uri : uris) Stage.discardInput(ctx, uri); }
 
-		if (ok == total) job.publish(State.result(R.string.send_done, ctx.getString(R.string.sent_summary, ok, targets.size()), null, true));
+		if (ok == total) job.publish(State.result(R.string.send_done, "", null, true));
 		else {
 			if (uncertain > 0) problems.append(ctx.getString(R.string.send_uncertain_hint));
 			String counts = ctx.getString(R.string.send_result_counts, ok, total, failed, uncertain, total-ok-failed-uncertain);
@@ -548,9 +550,7 @@ public final class SendService extends Service {
 							target.label, summary, index, total));
 				});
 		if (result.success()) {
-			String label = result.total == 1 ? ctx.getString(result.written == 1 ? R.string.clip_result : R.string.clip_accepted)
-					: ctx.getString(R.string.clip_batch_success, result.total);
-			job.publish(State.result(R.string.send_done, label, null, true));
+			job.publish(State.result(R.string.send_done, "", null, true));
 			return;
 		}
 		String counts = ctx.getString(R.string.send_result_counts, result.confirmed(), result.total, result.failed,

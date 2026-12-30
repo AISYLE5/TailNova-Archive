@@ -1448,7 +1448,7 @@ public class MainActivity extends Activity {
 	private final Runnable clipboardObserver = clipboard::reconcile;
 
 	private void sendStarted() {
-		android.widget.Toast.makeText(this, R.string.send_queued, android.widget.Toast.LENGTH_SHORT).show();
+		toast(getString(R.string.send_queued));
 	}
 
 	private void onSendPressed() {
