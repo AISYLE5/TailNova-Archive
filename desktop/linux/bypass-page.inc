@@ -32,7 +32,7 @@ struct BypassPage {
         gtk_stack_add_named(stack,scroll,"bypass");
         auto bar=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);
         auto back=gtk_button_new_from_icon_name("go-previous-symbolic");
-        gtk_widget_set_tooltip_text(back,tr("返回网络","Back to network"));
+        gtk_accessible_update_property(GTK_ACCESSIBLE(back),GTK_ACCESSIBLE_PROPERTY_LABEL,tr("返回网络","Back to network"),-1);
         g_signal_connect_swapped(back,"clicked",G_CALLBACK(+[](GtkStack* stack){gtk_stack_set_visible_child_name(stack,"network");}),stack);
         summary=gtk_label_new("");gtk_label_set_xalign(GTK_LABEL(summary),0);
         gtk_label_set_ellipsize(GTK_LABEL(summary),PANGO_ELLIPSIZE_END);
@@ -64,7 +64,6 @@ struct BypassPage {
         if(next!=config){config=std::move(next);rules=bypassRules(config);}
         auto label=c.model.bypassLabel();
         gtk_label_set_text(GTK_LABEL(summary),label.c_str());
-        gtk_widget_set_tooltip_text(summary,label.c_str());
         gtk_widget_set_sensitive(add,available()&&rules.size()<32);
         gtk_widget_set_sensitive(list,available());
         gtk_widget_set_visible(empty,rules.empty());
@@ -132,7 +131,6 @@ struct BypassPage {
             gtk_editable_set_text(GTK_EDITABLE(input),value.c_str());
             gtk_entry_set_placeholder_text(GTK_ENTRY(input),hint);
             gtk_entry_set_activates_default(GTK_ENTRY(input),TRUE);
-            gtk_widget_set_tooltip_text(input,hint);
             attach(grid,row,caption,input);
             return input;
         }

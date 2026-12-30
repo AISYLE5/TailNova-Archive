@@ -10,7 +10,6 @@ void presentAction(GtkWidget* w,const char* label,const char* icon,const char* c
         else gtk_button_set_label(GTK_BUTTON(w),label);
     }
     const auto name=string(context)+" · "+label;
-    gtk_widget_set_tooltip_text(w,compact?name.c_str():nullptr);
     gtk_accessible_update_property(GTK_ACCESSIBLE(w),GTK_ACCESSIBLE_PROPERTY_LABEL,name.c_str(),-1);
 }
 void accountAction(Core& c){
@@ -50,6 +49,11 @@ void setNavigationCompact(Core& c,bool automatic,bool animate=false){
     if(!c.window||!c.sidebar)return;
     stopSidebarMotion(c);
     const bool small=automatic||c.sidebarCollapsed;
+    if(automatic&&gtk_widget_has_focus(c.sidebarToggle)){
+        for(auto nav:c.navButtons)if(gtk_widget_has_css_class(nav,"tn-nav-selected")){
+            gtk_widget_grab_focus(nav);break;
+        }
+    }
     gtk_widget_set_visible(c.sidebarToggle,!automatic);
     gtk_accessible_update_state(GTK_ACCESSIBLE(c.sidebarToggle),GTK_ACCESSIBLE_STATE_EXPANDED,!small,-1);
     if(auto* stack=g_object_get_data(G_OBJECT(c.window),"tn-workspace-stack"))

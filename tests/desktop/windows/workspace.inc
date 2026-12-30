@@ -37,6 +37,11 @@ static void checkHomeSending(Window &s, HWND wnd) {
     s.draw(dc, r);
     ReleaseDC(wnd,dc);
     UI_CHECK(s.mode==SendMode::ChooseEachTime);
+    UpdateWindow(wnd);
+    s.invalidateControl(modeChooseId);
+    RECT dirty{};
+    UI_CHECK(GetUpdateRect(wnd,&dirty,FALSE)&&dirty.left>0&&dirty.top>0&&dirty.bottom<r.bottom);
+    UpdateWindow(wnd);
     s.action(firstId);
     UI_CHECK(s.selection.empty());
     s.focus = modeChooseId;
@@ -72,7 +77,10 @@ static void checkHomeSending(Window &s, HWND wnd) {
     s.action(modeCheckedId);
 }
 static void checkNetworkActions(Window &s, HWND wnd) {
-    s.switchPage(ui::Page::Network);
+    auto nav=s.tabs[int(ui::Page::Network)];
+    SetFocus(nav);
+    SendMessageW(nav,BM_CLICK,0,0);
+    UI_CHECK(s.page==ui::Page::Network&&GetFocus()==nav);
     {
         RECT r{};
         GetClientRect(wnd, &r);
@@ -160,6 +168,19 @@ static void checkInlineShares(Window &s) {
     UI_CHECK(GetParent(GetDlgItem(s.drive, TD_NAME)) == s.drive);
     SendMessageW(s.drive, TN_DRIVE_FIXTURE_EDIT, 0, 0);
     UI_CHECK(!IsWindowVisible(GetDlgItem(s.drive, TD_NAME)) && IsWindowVisible(GetDlgItem(s.drive, TD_LIST)));
+    // Row actions and focus changes must not invalidate the frame or address.
+    auto height=s.driveHeight;
+    auto address=GetDlgItem(s.drive,TD_WEBDAV_URL);
+    for(int action:{2,0,3,0}){
+        ValidateRect(s.hwnd,nullptr);
+        ValidateRect(address,nullptr);
+        SendMessageW(s.drive,TN_DRIVE_FIXTURE_EDIT,action,0);
+        UI_CHECK(bool(IsWindowVisible(GetDlgItem(s.drive,TD_CONFIRM_EDIT)))==(action!=0));
+        UI_CHECK(bool(IsWindowVisible(GetDlgItem(s.drive,TD_NAME)))==(action==2));
+        UI_CHECK(s.driveHeight==height);
+        UI_CHECK(!GetUpdateRect(s.hwnd,nullptr,FALSE));
+        UI_CHECK(!GetUpdateRect(address,nullptr,FALSE));
+    }
     s.switchPage(ui::Page::Settings);
 }
 void verifyWorkspace() {
@@ -191,6 +212,17 @@ void verifyWorkspace() {
     UI_CHECK(!desktopFocusCue(wnd,ODS_FOCUS));
     desktopInputCue(wnd,WM_KEYDOWN,VK_TAB);
     UI_CHECK(desktopFocusCue(wnd,ODS_FOCUS));
+    auto resize=[&](int width){
+        auto size=windowSize(width,630,s.dpi);
+        SetWindowPos(wnd,nullptr,0,0,size.cx,size.cy,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+    };
+    resize(840);
+    SetFocus(s.sidebarToggle);
+    UI_CHECK(GetFocus()==s.sidebarToggle);
+    resize(ui::navCompactBelow-40);
+    UI_CHECK(!IsWindowVisible(s.sidebarToggle)&&GetFocus()==s.tabs[int(s.page)]);
+    resize(840);
+    UI_CHECK(IsWindowVisible(s.sidebarToggle)&&GetFocus()==s.tabs[int(s.page)]);
     seedDevices(s);
     checkHomeSending(s, wnd);
     checkNetworkActions(s, wnd);

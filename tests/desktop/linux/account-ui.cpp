@@ -254,7 +254,10 @@ static void checkNetworkPreferences(tn::Core &core) {
 }
 
 static void checkRouteEditor(tn::Core &core, GtkStack *stack) {
-    g_signal_emit_by_name(core.navButtons[(int)tn::ui::Page::Settings], "clicked");
+    auto nav=core.navButtons[(int)tn::ui::Page::Settings];
+    assert(gtk_widget_grab_focus(nav));
+    g_signal_emit_by_name(nav, "clicked");
+    assert(gtk_window_get_focus(GTK_WINDOW(core.window))==nav);
     assert(!strcmp(gtk_stack_get_visible_child_name(stack), "settings"));
     // Exercise the actual editor without dispatching any privileged network set.
     {
@@ -344,7 +347,7 @@ static void checkRouteEditor(tn::Core &core, GtkStack *stack) {
     assert(visibleTab == GTK_WIDGET(core.window));
     assert(core.sidebar && gtk_widget_get_mapped(core.sidebar));
     for (auto *nav : core.navButtons)
-        assert(nav && gtk_widget_get_mapped(nav));
+        assert(nav && gtk_widget_get_mapped(nav) && !gtk_widget_get_has_tooltip(nav));
     assert(!gtk_stack_get_child_by_name(stack, "transfer") &&
            !strcmp(gtk_stack_get_visible_child_name(stack), "settings"));
     assert(gtk_widget_is_ancestor(core.receiveDirRow, gtk_stack_get_visible_child(stack)) &&

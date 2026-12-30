@@ -159,13 +159,13 @@ struct ProgressWindow::View {
         summary=label(header,"","tn-meta");
         previousPage=gtk_button_new_from_icon_name("go-previous-symbolic");
         nextPage=gtk_button_new_from_icon_name("go-next-symbolic");
-        gtk_widget_set_tooltip_text(previousPage,tr("上一页","Previous page"));
-        gtk_widget_set_tooltip_text(nextPage,tr("下一页","Next page"));
+        gtk_accessible_update_property(GTK_ACCESSIBLE(previousPage),GTK_ACCESSIBLE_PROPERTY_LABEL,tr("上一页","Previous page"),-1);
+        gtk_accessible_update_property(GTK_ACCESSIBLE(nextPage),GTK_ACCESSIBLE_PROPERTY_LABEL,tr("下一页","Next page"),-1);
         gtk_box_append(GTK_BOX(header),previousPage);gtk_box_append(GTK_BOX(header),nextPage);
         g_signal_connect_swapped(previousPage,"clicked",G_CALLBACK(+[](View* self){self->offset=self->offset>=self->pageSize?self->offset-self->pageSize:0;self->manual=true;self->update(false);}),this);
         g_signal_connect_swapped(nextPage,"clicked",G_CALLBACK(+[](View* self){self->offset+=self->pageSize;self->manual=true;self->update(false);}),this);
         auto close=gtk_button_new_from_icon_name("window-minimize-symbolic");
-        gtk_widget_set_tooltip_text(close,tr("隐藏","Hide"));
+        gtk_accessible_update_property(GTK_ACCESSIBLE(close),GTK_ACCESSIBLE_PROPERTY_LABEL,tr("隐藏","Hide"),-1);
         gtk_box_append(GTK_BOX(header),close);
         g_signal_connect_swapped(close,"clicked",G_CALLBACK(+[](View* self){self->dismiss();}),this);
         g_signal_connect(win,"close-request",G_CALLBACK(+[](GtkWindow*,gpointer data)->gboolean{
@@ -200,7 +200,7 @@ struct ProgressWindow::View {
         return row;
     }
     static void status(GtkWidget* w,const string& text,SendPhase phase){
-        if(set(w,text))gtk_widget_set_tooltip_text(w,text.c_str());
+        set(w,text);
         for(auto [value,style]:{std::pair{SendPhase::Failed,"error"},std::pair{SendPhase::Complete,"success"}}){
             if(phase==value)gtk_widget_add_css_class(w,style);
             else gtk_widget_remove_css_class(w,style);
@@ -210,7 +210,6 @@ struct ProgressWindow::View {
         auto name=data.file.empty()?data.label:data.file;
         if(set(ui.name,name)||ui.target!=data.target){
             ui.target=data.target;
-            gtk_widget_set_tooltip_text(ui.name,name.c_str());
             auto action=string(tr("取消发送","Cancel transfer"))+" · "+name;
             if(!ui.target.empty())action+=" · "+ui.target;
             gtk_accessible_update_property(GTK_ACCESSIBLE(ui.cancel),GTK_ACCESSIBLE_PROPERTY_LABEL,action.c_str(),-1);
@@ -229,7 +228,7 @@ struct ProgressWindow::View {
         if(gtk_progress_bar_get_fraction(GTK_PROGRESS_BAR(ui.bar))!=fraction)
             gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(ui.bar),fraction);
         auto detail=sendDetail(data),speed=sendSpeed(data);
-        if(set(ui.detail,detail))gtk_widget_set_tooltip_text(ui.detail,detail.c_str());
+        set(ui.detail,detail);
         if(set(ui.speed,speed)||gtk_widget_get_visible(ui.speed)!=!speed.empty())
             gtk_widget_set_visible(ui.speed,!speed.empty());
     }

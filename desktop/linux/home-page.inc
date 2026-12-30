@@ -69,7 +69,7 @@ GtkWidget* makeHome(Core& core,GtkWidget* page){
     gtk_widget_set_valign(choices,GTK_ALIGN_CENTER);gtk_box_append(GTK_BOX(mode),choices);
     auto makeMode=[&](const ui::Label& caption,SendMode value){
         auto* b=gtk_toggle_button_new_with_label(caption.get());
-        gtk_widget_add_css_class(b,"tn-mode-choice");gtk_widget_set_tooltip_text(b,caption.get());
+        gtk_widget_add_css_class(b,"tn-mode-choice");
         gtk_accessible_update_property(GTK_ACCESSIBLE(b),GTK_ACCESSIBLE_PROPERTY_LABEL,caption.get(),-1);
         auto* label=GTK_LABEL(gtk_button_get_child(GTK_BUTTON(b)));
         gtk_label_set_ellipsize(label,PANGO_ELLIPSIZE_NONE);
@@ -143,7 +143,6 @@ void updateHome(Core& c){
     if(!c.homeDevices)return;
     gtk_widget_set_visible(c.homeAccount,c.model.signedIn);
     gtk_label_set_text(GTK_LABEL(c.homeAccount),c.model.accountLabel());
-    gtk_widget_set_tooltip_text(c.homeAccount,c.model.accountLabel());
     const bool checked=c.settings.sendMode==SendMode::Checked;
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(checked?c.checkedMode:c.chooseMode),TRUE);
     bool canSend=checked?c.model.state==ui::State::Connected:c.model.available();
@@ -174,7 +173,6 @@ void updateHome(Core& c){
             const auto state=d.presence();
             adw_action_row_set_subtitle(ADW_ACTION_ROW(row),state);
             const auto desc=d.fullLabel();
-            gtk_widget_set_tooltip_text(row,desc.c_str());
             gtk_accessible_update_property(GTK_ACCESSIBLE(row),GTK_ACCESSIBLE_PROPERTY_DESCRIPTION,state,-1);
             gtk_accessible_update_property(GTK_ACCESSIBLE(peerSwitch),GTK_ACCESSIBLE_PROPERTY_LABEL,desc.c_str(),-1);
             widget.shown=d;

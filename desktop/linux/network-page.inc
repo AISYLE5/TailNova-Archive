@@ -116,7 +116,6 @@ void syncNetworkRows(Core& c){
         string sub;
         if(control<=ui::Control::WebClient)sub=c.networkFeedback.detail(c.model,control);
         if(control<=ui::Control::WebClient){
-            gtk_widget_set_tooltip_text(row,sub.empty()?nullptr:sub.c_str());
             if(c.networkFeedback.matches(c.model,control)&&!failed)gtk_widget_add_css_class(row,"tn-pending");
             else gtk_widget_remove_css_class(row,"tn-pending");
         }
@@ -135,7 +134,6 @@ void syncNetworkRows(Core& c){
             sub=address.empty()?ui::unavailable.get():address;enabled=c.model.signedIn&&!address.empty();break;}
         default:break;
         }
-        if(control==ui::Control::IPv4||control==ui::Control::IPv6)gtk_widget_set_tooltip_text(row,sub.c_str());
         adw_action_row_set_subtitle(ADW_ACTION_ROW(row),sub.c_str());
         gtk_widget_set_sensitive(action,enabled);
     }

@@ -119,6 +119,10 @@ void testTaildriveManager() {
     auto stopAction=DriveSurface::stopBox(dip(item.right-item.left),dip(item.bottom-item.top));
     int sx=item.left+int((stopAction.left+stopAction.right)*rowDpi/192),sy=item.top+int((stopAction.top+stopAction.bottom)*rowDpi/192);
     require(folderActionAt(rows,{sx,sy},0)==TD_REMOVE);
+    ValidateRect(rows,nullptr);
+    SendMessageW(rows,WM_MOUSEMOVE,0,MAKELPARAM(sx,sy));
+    require(GetUpdateRect(rows,&dirty,FALSE)&&dirty.bottom<=item.bottom);
+    SendMessageW(rows,WM_MOUSELEAVE,0,0);
     // Releasing over the stop action without its matching press must not
     // remove anything, and dragging there from the name lane must not either.
     SendMessageW(rows,WM_LBUTTONUP,0,MAKELPARAM(sx,sy));require(!s.job);

@@ -23,11 +23,13 @@
         frameTime=GetTickCount64();
         bool resizing=motion.active(sidebarId);
         motion.advance(frameTime);
+        if(motion.empty())finishMotion();
         if(resizing){
             RECT r{};GetClientRect(hwnd,&r);
-            if(side!=sidebarWidth(MulDiv(r.right,96,dpi)))SendMessageW(hwnd,WM_SIZE,SIZE_RESTORED,0);
+            if(side!=sidebarWidth(MulDiv(r.right,96,dpi))){
+                layoutPage(false);
+                return;
+            }
         }
-        if(motion.empty())finishMotion();
-        if(resizing)for(auto tab:tabs)InvalidateRect(tab,nullptr,FALSE);
-        InvalidateRect(hwnd,nullptr,FALSE);
+        invalidatePage();
     }

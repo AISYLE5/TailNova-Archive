@@ -109,7 +109,7 @@ static void checkRefresh(tn::Core &core) {
     assert(core.settings.selectedPeers == peer && gtk_widget_get_sensitive(core.refreshButton));
     core.refresh(true);
     assert(core.refreshing && gtk_widget_get_sensitive(core.refreshButton));
-    assert(!g_strcmp0(gtk_widget_get_tooltip_text(core.refreshButton), tn::ui::refreshAll.get()));
+    assert(!gtk_widget_get_has_tooltip(core.refreshButton));
     g_signal_emit_by_name(core.refreshButton, "clicked");
     assert(core.refreshAllQueued && !gtk_widget_get_sensitive(core.refreshButton));
     settle();

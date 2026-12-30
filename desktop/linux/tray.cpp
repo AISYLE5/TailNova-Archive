@@ -203,8 +203,7 @@ GVariant* Tray::itemProperty(GDBusConnection*, const gchar*, const gchar*, const
     if (g_strcmp0(property, "Menu") == 0) return g_variant_new_object_path("/MenuBar");
     if (g_strcmp0(property, "IconPixmap") == 0) return emptyPixmaps();
     if (g_strcmp0(property, "ToolTip") == 0)
-        return g_variant_new("(s@a(iiay)ss)", "tailnova", emptyPixmaps(), title,
-                             tr("Tailscale 剪贴板与 Taildrop 助手", "Tailscale clipboard and Taildrop companion"));
+        return g_variant_new("(s@a(iiay)ss)", "", emptyPixmaps(), "", "");
     return nullptr;
 }
 

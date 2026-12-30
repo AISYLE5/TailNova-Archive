@@ -105,7 +105,7 @@ constexpr auto styleSheet = R"CSS(
 .tn-window .tn-sidebar {background-color:@tn_sidebar;border-right:1px solid @tn_edge;padding:8px 6px;}
 .tn-sidebar .tn-brand {font-size:16px;font-weight:700;}
 .tn-sidebar .tn-nav-version {font-size:12px;color:@tn_muted;}
-.tn-window button.tn-nav-button {background:@tn_sidebar;border:none;box-shadow:none;border-radius:8px;padding:8px 8px 8px 11px;font-weight:400;}
+.tn-window button.tn-nav-button {transition:none;background:@tn_sidebar;border:none;box-shadow:none;border-radius:8px;padding:8px 8px 8px 11px;font-weight:400;}
 .tn-window button.tn-nav-button:hover {background:@tn_bg;}
 .tn-window button.tn-nav-button:not(.tn-nav-selected) drawingarea {color:@tn_muted;}
 .tn-window button.tn-nav-button.tn-nav-selected {background:@tn_control;color:@tn_accent;font-weight:700;}

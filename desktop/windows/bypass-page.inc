@@ -15,7 +15,7 @@
         return ruleActionsTop()+(bypassEditor<0?50:96);
     }
     void ruleLayout(int offset){
-        scroll=offset;focus=pressed=hover=0;hits.clear();layoutPage(true);repaint();
+        scroll=offset;focus=0;layoutPage(true);
     }
     bool discardBypass(){
         return bypassEditor==-2||netEdit||
@@ -51,7 +51,6 @@
         bool tight=ruleTight();
         Rect summary=tight?Rect{pad,52,right,78}:Rect{pad+62,12,right-112,50};
         text(bypassSummary,summary,c.muted,Small);
-        detail(summary,bypassSummary);
         button(AddRule,{right-106,12,right,50},tr(L"＋ 添加规则",L"+ Add rule"),true,ready&&bypassItems.size()<32,false,Small);
         if(bypassItems.empty())text(tr(L"暂无绕行规则",L"No bypass rules"),{pad,tight?100.f:74.f,right,tight?174.f:148.f},c.muted,Body,true);
         for(int i=0;i<int(bypassItems.size());++i){
@@ -70,7 +69,6 @@
             text(title,{pad+14,y+5,right-70,y+34},c.ink,Medium);
             text(info,{pad+14,y+33,right-70,y+56},c.muted,Small);
             text(state,{pad+14,y+56,right-70,y+81},c.muted,Small);
-            detail(row,title+L" · "+info+L" · "+state);
             toggle(sw,{right-56,y+33,right-12,y+55},r.enabled,ready);
         }
     }

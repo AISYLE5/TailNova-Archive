@@ -28,7 +28,6 @@ GtkStack* buildNavigation(Core& core,GtkWidget* window,GtkWidget* shell,GtkWidge
     core.progressLabel=gtk_label_new(ui::progressLabel.get());
     gtk_box_append(GTK_BOX(progress),core.progressLabel);
     gtk_button_set_child(GTK_BUTTON(core.homeProgress),progress);
-    gtk_widget_set_tooltip_text(core.homeProgress,ui::progressLabel.get());
     gtk_accessible_update_property(GTK_ACCESSIBLE(core.homeProgress),GTK_ACCESSIBLE_PROPERTY_LABEL,ui::progressLabel.get(),-1);
     g_signal_connect_swapped(core.homeProgress,"clicked",G_CALLBACK(+[](Core* c){c->progress.toggle();}),&core);
     adw_header_bar_pack_end(ADW_HEADER_BAR(header),core.homeProgress);
@@ -36,7 +35,6 @@ GtkStack* buildNavigation(Core& core,GtkWidget* window,GtkWidget* shell,GtkWidge
     core.sidebarToggle=gtk_button_new();
     gtk_button_set_child(GTK_BUTTON(core.sidebarToggle),makeIcon(ui::Icon::Sidebar));
     gtk_widget_add_css_class(core.sidebarToggle,"tn-global-refresh");
-    gtk_widget_set_tooltip_text(core.sidebarToggle,ui::sidebarToggle.get());
     gtk_accessible_update_property(GTK_ACCESSIBLE(core.sidebarToggle),GTK_ACCESSIBLE_PROPERTY_LABEL,ui::sidebarToggle.get(),-1);
     g_signal_connect_swapped(core.sidebarToggle,"clicked",G_CALLBACK(+[](Core* c){
         c->sidebarCollapsed=!c->sidebarCollapsed;
@@ -56,7 +54,7 @@ GtkStack* buildNavigation(Core& core,GtkWidget* window,GtkWidget* shell,GtkWidge
         gtk_box_append(GTK_BOX(row),makeIcon(ui::navigationIcons[i]));
         auto label=core.navLabels[i]=textLabel(ui::sections[i].get());gtk_widget_set_hexpand(label,TRUE);gtk_box_append(GTK_BOX(row),label);
         gtk_widget_set_size_request(nav,-1,42);gtk_button_set_child(GTK_BUTTON(nav),row);
-        gtk_widget_set_tooltip_text(nav,ui::sections[i].get());gtk_accessible_update_property(GTK_ACCESSIBLE(nav),GTK_ACCESSIBLE_PROPERTY_LABEL,ui::sections[i].get(),-1);
+        gtk_accessible_update_property(GTK_ACCESSIBLE(nav),GTK_ACCESSIBLE_PROPERTY_LABEL,ui::sections[i].get(),-1);
         g_object_set_data(G_OBJECT(nav),"tn-page",GINT_TO_POINTER(i));
         g_signal_connect(nav,"clicked",G_CALLBACK(+[](GtkButton* button,gpointer target){
             auto stack=GTK_STACK(target);int i=GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button),"tn-page"));
@@ -79,6 +77,7 @@ GtkStack* buildNavigation(Core& core,GtkWidget* window,GtkWidget* shell,GtkWidge
         for(int i=0;i<ui::pageCount;++i)if(section&&!strcmp(section,ui::pageKeys[i])){
             gtk_label_set_text(GTK_LABEL(c->pageTitle),bypass?tr("绕行规则","Bypass rules"):ui::sections[i].get());
             for(int j=0;j<ui::pageCount;++j){
+                if(gtk_widget_has_css_class(c->navButtons[j],"tn-nav-selected")==(i==j))continue;
                 gtk_accessible_update_state(GTK_ACCESSIBLE(c->navButtons[j]),GTK_ACCESSIBLE_STATE_PRESSED,i==j?GTK_ACCESSIBLE_TRISTATE_TRUE:GTK_ACCESSIBLE_TRISTATE_FALSE,-1);
                 if(i==j)gtk_widget_add_css_class(c->navButtons[j],"tn-nav-selected");
                 else gtk_widget_remove_css_class(c->navButtons[j],"tn-nav-selected");

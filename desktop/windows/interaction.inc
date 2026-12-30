@@ -1,4 +1,17 @@
 // SPDX-License-Identifier: BSD-3-Clause
+    void invalidateControl(int id){
+        if(!id)return;
+        for(auto& area:hits)if(area.id==id){
+            // Include the outer focus ring and round outwards at fractional DPI.
+            auto r=area.r;
+            if(bypassOpen&&id<=EditRow){r.left=pad;r.right=right;}
+            float scale=dpi/96.f;
+            RECT bounds{LONG(std::floor((origin+r.left-5)*scale)),LONG(std::floor((bar-scroll+r.top-5)*scale)),
+                        LONG(std::ceil((origin+r.right+5)*scale)),LONG(std::ceil((bar-scroll+r.bottom+5)*scale))};
+            InvalidateRect(hwnd,&bounds,FALSE);
+            return;
+        }
+    }
     int hit(int x,int y) {
         if(x*96.f/dpi<side||y*96.f/dpi<bar||page==ui::Page::Shares)return 0;
         if(hits.empty())UpdateWindow(hwnd);

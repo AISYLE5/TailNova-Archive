@@ -115,8 +115,6 @@ void Core::syncRefreshUi(){
     gtk_widget_set_sensitive(refreshButton,canGlobalRefresh());
     const bool busy=(refreshing&&!quietRefreshing)||refreshAllQueued;
     auto label=busy?ui::refreshing.get():ui::refreshAll.get();
-    if(g_strcmp0(gtk_widget_get_tooltip_text(refreshButton),label)==0)return;
-    gtk_widget_set_tooltip_text(refreshButton,label);
     gtk_accessible_update_property(GTK_ACCESSIBLE(refreshButton),GTK_ACCESSIBLE_PROPERTY_LABEL,label,-1);
 }
 void Core::refreshAll(){
@@ -179,7 +177,6 @@ void Core::applySettingsUi() {
     if (autostartRow) adw_switch_row_set_active(ADW_SWITCH_ROW(autostartRow), autostartEnabled());
     if (receiveDirRow) {
         adw_action_row_set_subtitle(ADW_ACTION_ROW(receiveDirRow), settings.receiveDir.c_str());
-        gtk_widget_set_tooltip_text(receiveDirRow, settings.receiveDir.c_str());
     }
     if (shortcutRow) {
         string label = shortcutText;

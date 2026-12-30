@@ -6,6 +6,8 @@
 #include "taildrive_ids.h"
 TD_DIALOG DIALOGEX 0,0,472,345
 STYLE DS_SETFONT | DS_CONTROL | WS_CHILD | WS_CLIPCHILDREN
+// Present the list cutout and its native editor controls in one paint pass.
+EXSTYLE WS_EX_COMPOSITED
 CAPTION "TailNova - Shared folders"
 FONT 9, "Segoe UI"
 BEGIN

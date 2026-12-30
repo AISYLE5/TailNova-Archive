@@ -49,6 +49,8 @@ static LRESULT CALLBACK railProc(HWND w,UINT m,WPARAM wp,LPARAM lp,UINT_PTR id,D
 void syncRail(){
     if(!rail)return;
     SCROLLINFO info{sizeof info,SIF_RANGE|SIF_PAGE|SIF_POS,0,std::max(0,total-1),UINT(viewport),scroll};
-    SetScrollInfo(rail,SB_CTL,&info,FALSE);ShowWindow(rail,total>viewport?SW_SHOWNOACTIVATE:SW_HIDE);
-    InvalidateRect(rail,nullptr,FALSE);
+    SetScrollInfo(rail,SB_CTL,&info,FALSE);
+    if(bool(GetWindowLongW(rail,GWL_STYLE)&WS_VISIBLE)!=(total>viewport))
+        ShowWindow(rail,total>viewport?SW_SHOWNOACTIVATE:SW_HIDE);
+    if(total>viewport)InvalidateRect(rail,nullptr,FALSE);
 }

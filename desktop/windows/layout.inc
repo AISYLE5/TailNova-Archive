@@ -17,24 +17,27 @@
     }
     void place(){
         if(!clip)return;
-        updateTip(-1,-1);
         RECT r{};GetClientRect(hwnd,&r);int top=MulDiv(bar,dpi,96),h=std::max(1,(int)r.bottom-top);
         auto bounds=frameBounds(r.right);
-        if(bounds.railPx)SetWindowPos(rail,HWND_TOP,bounds.usablePx,top,bounds.railPx,h,SWP_NOACTIVATE);
         side=bounds.navDip;
         int w=bounds.usablePx,sx=bounds.navPx,margin=MulDiv(10,dpi,96);
         const bool narrow=MulDiv(r.right,96,dpi)<ui::navCompactBelow;
         const bool icons=narrow||page==ui::Page::Home;
         int refreshWidth=MulDiv(icons?38:96,dpi,96);
-        auto movePane=[](HWND child,int x,int y,int width,int height){
+        struct Move { HWND child; int x,y,width,height; };
+        Move pending[ui::pageCount+4];
+        int count=0;
+        constexpr UINT flags=SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS;
+        auto movePane=[&](HWND child,int x,int y,int width,int height){
             RECT old{};GetWindowRect(child,&old);MapWindowPoints(nullptr,GetParent(child),(POINT*)&old,2);
             RECT next{x,y,x+width,y+height};
             if(EqualRect(&old,&next))return;
-            SetWindowPos(child,nullptr,x,y,width,height,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS);
+            if(child==clip||child==drive)SetWindowPos(child,nullptr,x,y,width,height,flags);
+            else pending[count++]={child,x,y,width,height};
         };
+        if(bounds.railPx)movePane(rail,bounds.usablePx,top,bounds.railPx,h);
         if(narrow&&GetFocus()==sidebarToggle)SetFocus(tabs[int(page)]);
         if(!narrow)movePane(sidebarToggle,sx+margin,MulDiv(5,dpi,96),MulDiv(38,dpi,96),MulDiv(38,dpi,96));
-        ShowWindow(sidebarToggle,narrow?SW_HIDE:SW_SHOWNOACTIVATE);
         movePane(refreshButton,std::max(sx+margin,w-margin-refreshWidth),MulDiv(5,dpi,96),refreshWidth,MulDiv(38,dpi,96));
         int progressWidth=MulDiv(icons?38:136,dpi,96);
         movePane(progressButton,w-margin-refreshWidth-progressWidth,MulDiv(5,dpi,96),progressWidth,MulDiv(38,dpi,96));
@@ -43,6 +46,20 @@
         int step=std::clamp((logicalH-navTop-4)/ui::pageCount,29,46);
         for(int i=0;i<ui::pageCount;++i)
             movePane(tabs[i],MulDiv(6,dpi,96),MulDiv(navTop+step*i,dpi,96),sx-MulDiv(12,dpi,96),MulDiv(step-4,dpi,96));
+        // Commit sibling moves together. The drive has a different parent.
+        if(count){
+            auto batch=count>1?BeginDeferWindowPos(count):nullptr;
+            for(int i=0;batch&&i<count;++i){
+                auto& m=pending[i];
+                batch=DeferWindowPos(batch,m.child,nullptr,m.x,m.y,m.width,m.height,flags);
+            }
+            if(!batch||!EndDeferWindowPos(batch))for(int i=0;i<count;++i){
+                auto& m=pending[i];
+                SetWindowPos(m.child,nullptr,m.x,m.y,m.width,m.height,flags);
+            }
+        }
+        if(bool(GetWindowLongW(sidebarToggle,GWL_STYLE)&WS_VISIBLE)==narrow)
+            ShowWindow(sidebarToggle,narrow?SW_HIDE:SW_SHOWNOACTIVATE);
         if(ruleForm)placeRuleForm(bounds.navPx,top,bounds.columnWidthPx,h);
         if(page!=ui::Page::Shares)return;
         int head=guideOnly?0:ui::sectionTop;
@@ -129,8 +146,7 @@
         hits.clear();
         syncRail();
         if(page==ui::Page::Shares||ruleForm)place();
-        else updateTip(-1,-1);
-        InvalidateRect(hwnd,nullptr,FALSE);
+        invalidatePage();
     }
     void ensureVisible(float top,float bottom) {
         if (top<scroll) scrollTo(int(top));
@@ -159,5 +175,5 @@
         }
         scroll=std::clamp(scroll,0,std::max(0,total-viewport));
         syncRail();
-        place();repaint();
+        place();repaint(!restoringPage);
     }

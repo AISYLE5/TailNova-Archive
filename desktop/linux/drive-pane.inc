@@ -324,7 +324,6 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
         gtk_label_set_ellipsize(GTK_LABEL(w),mode);
         gtk_label_set_selectable(GTK_LABEL(w),TRUE);
         gtk_label_set_max_width_chars(GTK_LABEL(w),1);
-        gtk_widget_set_tooltip_text(w,gtk_label_get_text(GTK_LABEL(w)));
     }
     GtkBox* folderActions(GtkBox* line,GtkAlign align=GTK_ALIGN_CENTER){
         auto* actions=adaptive(line,6);
@@ -350,7 +349,7 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
         auto* stop=small(actions,ui::share::stop.get(),("stop:"+idx).c_str());
         gtk_widget_add_css_class(stop,"tn-stop");
         gtk_widget_add_css_class(rename,"tn-rename");
-        gtk_widget_set_tooltip_text(stop,ui::share::stopHint.get());
+        gtk_accessible_update_property(GTK_ACCESSIBLE(stop),GTK_ACCESSIBLE_PROPERTY_DESCRIPTION,ui::share::stopHint.get(),-1);
         for(auto* b:{rename,stop}){
             auto desc=string(gtk_button_get_label(GTK_BUTTON(b)))+" · "+share.name;
             gtk_accessible_update_property(GTK_ACCESSIBLE(b),GTK_ACCESSIBLE_PROPERTY_LABEL,desc.c_str(),-1);

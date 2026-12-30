@@ -97,7 +97,6 @@
             float tx=right-65,ty=compact?y+41:y+(spec.height-22)/2;
             text(spec.label.get(),{labelX,y+4,compact?right-12:tx,y+29},enabled?c.ink:c.muted,Medium);
             auto hint=networkFeedback.detail(model,control);
-            detail({labelX,y+28,tx,y+(compact?64:spec.height-4)},hint);
             text(hint,{labelX,y+28,tx,y+(compact?64:spec.height-4)},detailColor,Small);
             toggle(id,{right-54,ty,right-10,ty+22},on,enabled);
             return;
@@ -120,7 +119,6 @@
         rowIcon(control,y,spec.height,enabled);
         if(control<=ui::Control::WebClient&&(control!=ui::Control::BypassRoutes||feedback))sub=networkFeedback.detail(model,control);
         text(spec.label.get(),{labelX,y+4,end,y+27},c.ink,Medium);
-        detail({labelX,y+26,end,y+48},sub);
         text(sub,{labelX,y+26,end,y+48},detailColor,Small);
         button(id,action,caption,false,enabled,control==ui::Control::IPv4||control==ui::Control::IPv6,Small);
         if(enabled)hits.back().label=wstring(spec.label.get())+L" · "+sub+L" · "+caption;

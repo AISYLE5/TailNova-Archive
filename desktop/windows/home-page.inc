@@ -33,7 +33,6 @@
         text(model.subtitle,{pad+18,cy-14,right,cy+14},c.ink,Medium);
         if(model.signedIn){
             Rect account{pad,cy+12,right,cy+36};
-            detail(account,model.accountLabel());
             text(model.accountLabel(),account,c.muted,Body);
         }
         if(auto layout=conflictLayout(right-pad-28)){
@@ -95,7 +94,6 @@
             float cy=top+ui::homeDeviceHeight/2.f;
             iconTile(ui::deviceIcon(d->mobile),pad+12,cy,d->online);
             const float nameX=pad+54,textEnd=right-(selectable?68:12);
-            detail(hitRow,d->fullLabel());
             float addressWidth=8.f*float(d->address.size())+10;
             if(!d->address.empty()&&textEnd-nameX>=addressWidth+100){
                 text(d->name.empty()?d->label:d->name,{nameX,top+6,textEnd-addressWidth,top+30},c.ink,Medium);

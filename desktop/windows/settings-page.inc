@@ -10,7 +10,6 @@
             float top=y+(compact?51:11);
             float end=compact?right-12:start-8;
             text(label,{labelX,y+4,end,y+27},c.ink,Medium);
-            detail({labelX,y+26,end,y+48},recvPath);
             text(recvPath,{labelX,y+26,end,y+48},c.muted,Small);
             button(openFolderId,{start,top,mid-4,top+36},tr(L"打开",L"Open"),false,true,false,Small);
             button(receiveDirId,{mid+4,top,right-12,top+36},ui::change.get(),false,true,false,Small);
@@ -51,7 +50,6 @@
         }
         rowIcon(spec.control,y,spec.height,enabled);
         text(label,{labelX,y+4,end,y+27},c.ink,Medium);
-        detail({labelX,y+26,end,y+48},sub);
         text(sub,{labelX,y+26,end,y+48},bad?c.bad:c.muted,Small);
         button(id,action,caption,primary,enabled,false,Small,id==accountId&&model.signedIn);
         if(enabled)hits.back().label=wstring(label)+L" · "+sub+L" · "+caption;

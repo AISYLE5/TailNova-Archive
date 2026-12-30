@@ -123,7 +123,7 @@ void shapeField(HWND w){
     RECT r{};GetWindowRect(w,&r);int rad=MulDiv(23,GetDpiForWindow(w),96);
     if(r.right<=r.left+2||r.bottom<=r.top+2)return;
     HRGN mask=CreateRoundRectRgn(0,0,r.right-r.left+1,r.bottom-r.top+1,rad,rad);
-    if(mask&&!SetWindowRgn(w,mask,TRUE))DeleteObject(mask);
+    if(mask&&!SetWindowRgn(w,mask,FALSE))DeleteObject(mask);
 }
 LRESULT CALLBACK shapeFieldProc(HWND w,UINT m,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR){
     if(m==WM_NCDESTROY)RemoveWindowSubclass(w,shapeFieldProc,id);
@@ -133,7 +133,7 @@ LRESULT CALLBACK shapeFieldProc(HWND w,UINT m,WPARAM wp,LPARAM lp,UINT_PTR id,DW
             RECT r{};GetClientRect(w,&r);int dpi=GetDpiForWindow(w);
             r.left+=MulDiv(4,dpi,96);r.right-=MulDiv(4,dpi,96);
             r.top+=MulDiv(7,dpi,96);r.bottom-=MulDiv(2,dpi,96);
-            SendMessageW(w,EM_SETRECT,0,(LPARAM)&r);
+            SendMessageW(w,EM_SETRECTNP,0,(LPARAM)&r);
         }
         return result;
     }
@@ -355,8 +355,16 @@ struct State {
 #endif
 };
 void set(HWND h, int id, const wchar_t *text) {
-    SetDlgItemTextW(h, id, text);
-    InvalidateRect(GetDlgItem(h,id),nullptr,FALSE);
+    auto child=GetDlgItem(h,id);
+    if(!child)return;
+    // A fresh editable draft must reset the native undo history.
+    wchar_t current[256]{};
+    if(id!=TD_NAME&&wcslen(text)<std::size(current)-1){
+        GetWindowTextW(child,current,std::size(current));
+        if(wcscmp(current,text)==0)return;
+    }
+    SetWindowTextW(child,text);
+    InvalidateRect(child,nullptr,FALSE);
 }
 void layout(HWND h,State &s) {
     if(!s.size.cx)return;
@@ -377,6 +385,7 @@ void layout(HWND h,State &s) {
     auto show=[&](int id,bool visible){auto child=GetDlgItem(h,id);if(bool(GetWindowLongPtrW(child,GWL_STYLE)&WS_VISIBLE)!=visible){
         changed=true;SetWindowPos(child,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOREDRAW|
             (visible?SWP_SHOWWINDOW:SWP_HIDEWINDOW));}};
+    const RECT oldAddress=s.addressSlot,oldCard=s.card;
     bool guide=s.guide();s.card={};s.addressSlot={};s.nameSlot={};bool prior=GetPropW(h,L"TailNova.SetupOnly")!=nullptr;
     if(guide!=prior){if(guide)SetPropW(h,L"TailNova.SetupOnly",(HANDLE)1);else RemovePropW(h,L"TailNova.SetupOnly");}
     show(TD_SETUP_NOTE,guide);show(TD_CONSOLE,guide);
@@ -386,7 +395,15 @@ void layout(HWND h,State &s) {
             SetPropW(h,L"TailNova.DriveHeight",(HANDLE)(INT_PTR)height);
             PostMessageW(GetAncestor(h,GA_ROOT),TN_DRIVE_REMEASURE,0,0);
         }
-        if(changed)RedrawWindow(h,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
+        if(changed){
+            RECT dirty=area;
+            if(EqualRect(&oldAddress,&s.addressSlot)){
+                dirty.top=s.addressSlot.bottom;
+                if(!IsRectEmpty(&s.card)&&EqualRect(&oldCard,&s.card))
+                    dirty.top=s.card.top;
+            }
+            RedrawWindow(h,&dirty,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
+        }
     };
     // Unknown permissions (including the first check) are not a denied policy.
     if(!s.capsKnown){
@@ -567,14 +584,13 @@ void layout(HWND h,State &s) {
     }
     y+=gap;
     int notice=narrow?31:17;
-    if(rename){
-        if(invalid)hint();
-        notice=0;
-    }else put(TD_MESSAGE,x,y+2,body,notice);
+    // Reuse the status line for validation. Opening a row must not
+    // change the scroll range or toggle the rail at the viewport edge.
+    if(invalid){
+        int start=y;hint();y=std::max(y,start+notice);notice=0;
+    }else if(!rename)put(TD_MESSAGE,x,y+2,body,notice);
     RECT extent{0,0,1,y+notice+7};MapDialogRect(h,&extent);
     int dip=MulDiv(extent.bottom,96,GetDpiForWindow(h));
-    // Only changed geometry/visibility needs a full repaint, especially when
-    // the setup guide is already visible and a background check completes.
     finishLayout(dip);
 
 }
@@ -667,7 +683,14 @@ LRESULT CALLBACK folderInput(HWND w,UINT m,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD
         }
         if(m==WM_MOUSEMOVE&&(action||s->hotAction))SetCursor(LoadCursor(nullptr,action?IDC_HAND:IDC_ARROW));
         if(s->hotRow!=row||s->hotAction!=action){
-            s->hotRow=row;s->hotAction=action;InvalidateRect(w,nullptr,FALSE);
+            auto invalidateRow=[&](int index){
+                RECT bounds{};
+                if(index>=0&&SendMessageW(w,LB_GETITEMRECT,index,(LPARAM)&bounds)!=LB_ERR)
+                    InvalidateRect(w,&bounds,FALSE);
+            };
+            invalidateRow(s->hotRow);
+            if(row!=s->hotRow)invalidateRow(row);
+            s->hotRow=row;s->hotAction=action;
         }
     }
     if(s&&m==WM_LBUTTONDOWN){
@@ -760,7 +783,7 @@ void closeDraft(HWND h,State& s,bool restoreFocus=true){
     if(action==TD_RENAME||action==TD_REMOVE){
         auto list=GetDlgItem(h,TD_LIST);
         s.editRow={};
-        if(s.look.hc)SetWindowRgn(list,nullptr,TRUE);else shapeField(list);
+        if(s.look.hc)SetWindowRgn(list,nullptr,FALSE);else shapeField(list);
     }
     s.draft.reset();layout(h,s);busy(h,bool(s.job));
     if(restoreFocus)SendMessageW(GetAncestor(h,GA_ROOT),TN_DRIVE_REMEASURE,0,0);

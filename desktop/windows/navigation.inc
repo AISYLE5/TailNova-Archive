@@ -15,14 +15,14 @@
         layoutPage(true);
         // Complete the page's layout before exposing child controls.
         if(page==ui::Page::Shares){ShowWindow(clip,SW_SHOWNOACTIVATE);SendMessageW(drive,TN_DRIVE_VISIBILITY,TRUE,0);if(!fixture)PostMessageW(drive,TN_DRIVE_CHECK,0,0);}
-        SetFocus(hwnd);
         InvalidateRect(tabs[int(previous)],nullptr,FALSE);
         InvalidateRect(tabs[int(page)],nullptr,FALSE);
     }
     HWND hotAction{};
     static LRESULT CALLBACK actionProc(HWND button,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data){
         auto& window=*reinterpret_cast<Window*>(data);
-        if(msg==WM_MOUSEMOVE&&window.hotAction!=button){
+        if(msg==WM_ERASEBKGND)return 1;
+        if(msg==WM_MOUSEMOVE&&(button==window.progressButton||button==window.refreshButton)&&window.hotAction!=button){
             TRACKMOUSEEVENT track{sizeof track,TME_LEAVE,button,0};
             if(TrackMouseEvent(&track)){
                 auto previous=std::exchange(window.hotAction,button);
@@ -69,6 +69,6 @@
             icon(ui::navigationIcons[index],13,h/2-9,high||selected?fg:c.muted);
             if(wide)text(ui::sections[index].get(),{44,0,w-6,h},fg,selected?Medium:Body);
         }
-        if(FAILED(dc->EndDraw()))dc.Reset();
+        if(FAILED(dc->EndDraw())){brush.Reset();dc.Reset();}
         return true;
     }

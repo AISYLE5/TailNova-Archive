@@ -4,7 +4,7 @@
 namespace {
 unsigned adds=0,mods=0,removed=0; bool ready=false,present=false;
 BOOL WINAPI shell(DWORD op,PNOTIFYICONDATAW data) {
-    if (!data->hWnd || data->uID!=1) return FALSE;
+    if (!data->hWnd || data->uID!=1 || (data->uFlags&NIF_TIP)) return FALSE;
     if (op==NIM_DELETE) {++removed;present=false;return TRUE;}
     if (op==NIM_MODIFY) {++mods;return present;}
     if (op!=NIM_ADD) return FALSE;
@@ -16,7 +16,7 @@ BOOL WINAPI shell(DWORD op,PNOTIFYICONDATAW data) {
 int wmain(){
     HWND owner=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,nullptr,nullptr);
     tn::TrayRegistration icon(shell,20);
-    if (!owner || !icon.open(owner,LoadIconW(nullptr,IDI_APPLICATION),WM_APP+6,L"fixture") || present || !adds || !mods) return 1;
+    if (!owner || !icon.open(owner,LoadIconW(nullptr,IDI_APPLICATION),WM_APP+6) || present || !adds || !mods) return 1;
     ready=true; auto until=GetTickCount64()+2000;
     while (!present && GetTickCount64()<until) {
         MSG msg;while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&msg);

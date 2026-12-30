@@ -34,11 +34,10 @@ public:
     explicit TrayRegistration(Notify f=Shell_NotifyIconW,unsigned delay=2500):notify(f),interval(delay) {}
     TrayRegistration(const TrayRegistration&)=delete;
     ~TrayRegistration() {close();}
-    bool open(HWND owner,HICON image,UINT callback,const wchar_t* title) {
+    bool open(HWND owner,HICON image,UINT callback) {
         if (watcher || !owner || !image) return false;
         icon.cbSize=sizeof icon; icon.hWnd=owner; icon.uID=1; icon.hIcon=image;
-        icon.uFlags=NIF_ICON|NIF_TIP|NIF_MESSAGE; icon.uCallbackMessage=callback;
-        lstrcpynW(icon.szTip,title,static_cast<int>(sizeof icon.szTip/sizeof(wchar_t)));
+        icon.uFlags=NIF_ICON|NIF_MESSAGE; icon.uCallbackMessage=callback;
         shellMessage=RegisterWindowMessageW(L"TaskbarCreated");
         WNDCLASSW cls{};cls.lpfnWndProc=windowProc;cls.hInstance=GetModuleHandleW(nullptr);cls.lpszClassName=className;
         if (!shellMessage || (!RegisterClassW(&cls) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)) return false;

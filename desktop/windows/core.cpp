@@ -713,7 +713,7 @@ int receive() {
     require(hwnd);
     ProgressWindow progress;receiverProgress=&progress;
     TrayRegistration icon;
-    require(icon.open(hwnd,LoadIconW(cls.hInstance,MAKEINTRESOURCEW(101)),trayMessage,title));
+    require(icon.open(hwnd,LoadIconW(cls.hInstance,MAKEINTRESOURCEW(101)),trayMessage));
     ClipboardListener listener([]{return sessionNotifications.load()&&sessionActive()&&!stopped();});
     BackendEvents serviceEvents;
     DrivePublisher drive;require(bool(drive.signal));driveChanged=drive.signal;

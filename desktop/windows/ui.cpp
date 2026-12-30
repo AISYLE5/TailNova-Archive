@@ -97,7 +97,7 @@ struct Window:Canvas {
     ui::NetworkFeedback networkFeedback;
     ui::Page page=ui::Page::Home;
     bool sidebarCollapsed=false;
-    HWND tabs[ui::pageCount]{},sidebarToggle{},refreshButton{},progressButton{},refreshTip{},clip{},drive{};std::shared_ptr<void> driveState;
+    HWND tabs[ui::pageCount]{},sidebarToggle{},refreshButton{},progressButton{},clip{},drive{};std::shared_ptr<void> driveState;
     bool refreshWasBusy=false,refreshWasEnabled=true;
 #ifdef TN_RESIZE_TEST
     int fixtureClipboardVerified=0;
@@ -173,7 +173,17 @@ struct Window:Canvas {
         if(!visibleStatus())return;
         invalidateStatus(statusFeed->sharesDirty.exchange(false));
     }
-    void repaint() { syncRuleControls();syncRefreshControl();scheduleStatus();InvalidateRect(hwnd,nullptr,FALSE); }
+    void invalidatePage(bool includeToolbar=false){
+        RECT r{};GetClientRect(hwnd,&r);
+        r.left=MulDiv(side,dpi,96);
+        if(!includeToolbar)r.top=MulDiv(bar,dpi,96);
+        InvalidateRect(hwnd,&r,FALSE);
+    }
+    void repaint(bool wholeWindow=false) {
+        syncRuleControls();syncRefreshControl();scheduleStatus();
+        if(wholeWindow)InvalidateRect(hwnd,nullptr,FALSE);
+        else invalidatePage(true);
+    }
     void theme() {
         dark=isDark();
         BOOL d=dark;
@@ -189,12 +199,12 @@ struct Window:Canvas {
         };
         caption(35,c.bg);caption(36,c.ink);
         updateRuleTheme();
-        if(rail)InvalidateRect(rail,nullptr,TRUE);
+        if(rail)InvalidateRect(rail,nullptr,FALSE);
         for(auto t:tabs)if(t)InvalidateRect(t,nullptr,FALSE);
         if(refreshButton)InvalidateRect(refreshButton,nullptr,FALSE);
         if(progressButton)InvalidateRect(progressButton,nullptr,FALSE);
         if(sidebarToggle)InvalidateRect(sidebarToggle,nullptr,FALSE);
-        repaint();
+        repaint(true);
     }
     void reload(bool quiet=false,bool all=false) {
         if(query || netEdit || (quiet && (editing || accountProcess || networkMenu)))return;
@@ -269,24 +279,17 @@ struct Window:Canvas {
                 if(provider)return LresultFromObject(IID_IAccessible,wp,provider.Get());
             }
             break;
-        case WM_NOTIFY:{
-            auto info=reinterpret_cast<NMTTDISPINFOW*>(lp);
-            if(info&&info->hdr.hwndFrom==refreshTip&&info->hdr.code==TTN_GETDISPINFOW&&info->hdr.idFrom==1){
-                info->lpszText=tipText.data();return 0;
-            }
-            break;
-        }
         case WM_DRAWITEM:if(navDraw((DRAWITEMSTRUCT*)lp))return TRUE;break;
         case WM_COMMAND:
             if(LOWORD(wp)==sidebarId&&HIWORD(wp)==BN_CLICKED&&IsWindowVisible(sidebarToggle)){
                 sidebarCollapsed=!sidebarCollapsed;
                 animate(sidebarId,sidebarCollapsed);
-                SendMessageW(hwnd,WM_SIZE,SIZE_RESTORED,0);
+                if(!timerArmed)layoutPage(false);
                 return 0;
             }
             if(LOWORD(wp)==progressId&&HIWORD(wp)==BN_CLICKED){if(!fixture)requestSendProgress();return 0;}
             if(LOWORD(wp)==refreshId&&HIWORD(wp)==BN_CLICKED){refreshGlobal();return 0;}
-            if(LOWORD(wp)>=80&&LOWORD(wp)<80+ui::pageCount){switchPage((ui::Page)(LOWORD(wp)-80));return 0;}break;
+            if(HIWORD(wp)==BN_CLICKED&&LOWORD(wp)>=80&&LOWORD(wp)<80+ui::pageCount){switchPage((ui::Page)(LOWORD(wp)-80));return 0;}break;
         case WM_GETMINMAXINFO: {
             auto size=windowSize(ui::minWidth,ui::minHeight,dpi);
             size.cx+=GetSystemMetricsForDpi(SM_CXVSCROLL,dpi);
@@ -325,24 +328,23 @@ struct Window:Canvas {
             Finally end{[&]{EndPaint(hwnd,&ps);}};
             RECT r;
             GetClientRect(hwnd,&r);
-            if (!IsRectEmpty(&r)){draw(h,r);announceFocus();}
+            if (!IsRectEmpty(&ps.rcPaint)&&!IsRectEmpty(&r)){draw(h,r,&ps.rcPaint);announceFocus();}
             return 0;
         }
         case WM_SETFOCUS: case WM_KILLFOCUS:
             announced=0;
-            if(focus)InvalidateRect(hwnd,nullptr,FALSE);
+            invalidateControl(focus);
             break;
         case WM_CTLCOLORSTATIC:
             if((HWND)lp==clip){auto dc=(HDC)wp;auto color=RGB(c.bg>>16,c.bg>>8,c.bg);
                 SetBkColor(dc,color);SetDCBrushColor(dc,color);return (LRESULT)GetStockObject(DC_BRUSH);}break;
         case WM_ERASEBKGND: return 1;
-        case WM_SYSCOLORCHANGE: case WM_SETTINGCHANGE: case WM_THEMECHANGED: finishMotion();theme();SendMessageW(hwnd,WM_SIZE,SIZE_RESTORED,0);if(drive)SendMessageW(drive,msg,wp,lp);for(auto t:tabs)if(t)InvalidateRect(t,nullptr,TRUE);return 0;
+        case WM_SYSCOLORCHANGE: case WM_SETTINGCHANGE: case WM_THEMECHANGED: finishMotion();theme();SendMessageW(hwnd,WM_SIZE,SIZE_RESTORED,0);if(drive)SendMessageW(drive,msg,wp,lp);return 0;
         case WM_DPICHANGED: {
             dpi=HIWORD(wp);
             auto r=(RECT*)lp;
             SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);
-            if(ruleForm)layoutPage(false);
-            repaint();
+            layoutPage(false);
             return 0;
         }
         case setupQuitMessage:
@@ -413,9 +415,13 @@ struct Window:Canvas {
             {query.reset();networkFeedback={};confirmLogout=false;acceptModel({});syncHomeLayout();startStatusFeed();invalidateStatus(true);repaint();}
             return 0;
         case TN_DRIVE_REMEASURE:
-            if(page==ui::Page::Shares){
-                RECT r{};GetClientRect(hwnd,&r);SendMessageW(hwnd,WM_SIZE,0,MAKELPARAM(r.right,r.bottom));
-                if(wp&&drive)if(auto child=GetDlgItem(drive,int(wp));child&&IsWindowVisible(child)){
+            if(page==ui::Page::Shares&&drive){
+                // Focus notifications also arrive here. Only changed content
+                // metrics can affect the scroll range or the pane bounds.
+                int height=(int)(INT_PTR)GetPropW(drive,L"TailNova.DriveHeight");
+                bool guide=GetPropW(drive,L"TailNova.SetupOnly")!=nullptr;
+                if(guide!=guideOnly||(height>0&&height!=driveHeight))layoutPage(true);
+                if(wp)if(auto child=GetDlgItem(drive,int(wp));child&&IsWindowVisible(child)){
                     RECT control{};GetWindowRect(child,&control);MapWindowPoints(HWND_DESKTOP,drive,(POINT*)&control,2);
                     int header=guideOnly?0:ui::sectionTop;
                     ensureVisible(header+MulDiv(control.top,96,dpi)-4,header+MulDiv(control.bottom,96,dpi)+4);
@@ -431,23 +437,26 @@ struct Window:Canvas {
                 trackingMouse=TrackMouseEvent(&t)!=FALSE;
             }
             int id=hit(x,y);
-            updateTip(x,y);
-            if (hover!=id) { hover=id; InvalidateRect(hwnd,nullptr,FALSE); }
+            if(hover!=id){invalidateControl(std::exchange(hover,id));invalidateControl(id);}
             SetCursor(LoadCursorW(nullptr,id?IDC_HAND:IDC_ARROW));
             return 0;
         }
         case WM_MOUSELEAVE:
-            trackingMouse=false;updateTip(-1,-1);
-            if(std::exchange(hover,0))InvalidateRect(hwnd,nullptr,FALSE);
+            trackingMouse=false;
+            invalidateControl(std::exchange(hover,0));
             return 0;
         case WM_LBUTTONDOWN:
-            pressed=hit(x,y); SetFocus(hwnd); SetCapture(hwnd); repaint(); return 0;
+            pressed=hit(x,y);
+            if(pressed){SetFocus(hwnd);SetCapture(hwnd);invalidateControl(pressed);}
+            return 0;
         case WM_LBUTTONUP: {
-            int id=std::exchange(pressed,0); ReleaseCapture();
-            if (id&&id==hit(x,y)) action(id);else repaint();
+            int id=std::exchange(pressed,0);
+            if(GetCapture()==hwnd)ReleaseCapture();
+            invalidateControl(id);
+            if (id&&id==hit(x,y)) action(id);
             return 0;
         }
-        case WM_CAPTURECHANGED:pressed=0;repaint();return 0;
+        case WM_CAPTURECHANGED:invalidateControl(std::exchange(pressed,0));return 0;
         case WM_MOUSEWHEEL: {
             wheel+=GET_WHEEL_DELTA_WPARAM(wp);
             int steps=wheel/WHEEL_DELTA;

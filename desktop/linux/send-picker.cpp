@@ -323,7 +323,6 @@ void SendPicker::devicesUpdated(const ui::Devices& model) {
         auto& entry=it->second;
         gtk_label_set_text(GTK_LABEL(entry.name),peer.name.empty()?peer.label.c_str():peer.name.c_str());
         gtk_label_set_text(GTK_LABEL(entry.address),peer.address.c_str());
-        gtk_widget_set_tooltip_text(entry.row,peer.label.c_str());
         gtk_accessible_update_property(GTK_ACCESSIBLE(entry.row),GTK_ACCESSIBLE_PROPERTY_LABEL,peer.label.c_str(),-1);
         gtk_widget_set_sensitive(entry.row,TRUE);
     }
