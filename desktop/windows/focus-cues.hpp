@@ -3,10 +3,12 @@
 #include <windows.h>
 namespace tn {
 // Focus and activation stay native. Only change how focus is painted.
-inline void desktopInputCue(HWND root,UINT message){
+inline void desktopInputCue(HWND root,UINT message,WPARAM keyCode=0){
     INT_PTR mode=0;
     switch(message){
-    case WM_KEYDOWN:case WM_SYSKEYDOWN:mode=2;break;
+    case WM_KEYDOWN:case WM_SYSKEYDOWN:
+        if(keyCode!=VK_TAB && !(keyCode>=VK_PRIOR && keyCode<=VK_DOWN))return;
+        mode=2;break;
     case WM_LBUTTONDOWN:case WM_RBUTTONDOWN:case WM_MBUTTONDOWN:case WM_POINTERDOWN:mode=1;break;
     default:return;
     }

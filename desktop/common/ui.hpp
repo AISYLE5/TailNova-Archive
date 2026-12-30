@@ -20,7 +20,6 @@ inline constexpr Label sidebarToggle{TN_TEXT("展开或折叠侧栏"),TN_TEXT("T
 inline constexpr Label progressLabel{TN_TEXT("发送进度"),TN_TEXT("Send progress")};
 inline constexpr Label receiveFolderLabel{TN_TEXT("接收目录"),TN_TEXT("Receive folder")};
 inline constexpr Label openFolderLabel{TN_TEXT("打开接收目录"),TN_TEXT("Open receive folder")};
-inline constexpr Label devicesLabel{TN_TEXT("设备列表"),TN_TEXT("Devices")};
 inline constexpr Label onlineLabel{TN_TEXT("在线"),TN_TEXT("Online")};
 inline constexpr Label offlineLabel{TN_TEXT("离线"),TN_TEXT("Offline")};
 inline constexpr Label sendModeLabel{TN_TEXT("发送方式"),TN_TEXT("Send mode")};
@@ -140,6 +139,7 @@ struct Device {
     int taildropTarget=0;string textReason;
     bool canSend(bool isText)const{return online&&(isText?text:file);}
     bool operator==(const Device&)const=default;
+    Text presence()const{return online?onlineLabel.get():offlineLabel.get();}
     NativeString capabilityLabel()const;
     NativeString fullLabel()const{return label+TN_TEXT(" · ")+capabilityLabel();}
 };
@@ -160,7 +160,6 @@ struct Devices {
     std::optional<NetworkPrefs> prefs;
     bool operator==(const Devices&)const=default;
     bool networkEditable() const { return signedIn&&!identity.empty()&&prefs.has_value(); }
-    NativeString onlineSummary() const;
     NativeString emptyMessage() const;
     bool canChange(Control) const;
     NativeString networkHint(Control) const;

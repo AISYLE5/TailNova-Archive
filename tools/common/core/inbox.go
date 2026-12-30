@@ -450,7 +450,13 @@ func (m *manager) tailnovaPublish(partialPath, name string) (string, error) {
 	}
 	return "", ErrFileExists
 }
-func init() { localapi.Register("tailnova-inbox", serveTailNovaInbox) }
+
+func init() {
+	// LocalAPI matches the list exactly and item paths by their slash-terminated prefix.
+	localapi.Register("tailnova-inbox", serveTailNovaInbox)
+	localapi.Register("tailnova-inbox/", serveTailNovaInbox)
+}
+
 func serveTailNovaInbox(h *localapi.Handler, w http.ResponseWriter, r *http.Request) {
 	if !h.PermitWrite {
 		http.Error(w, "file access denied", 403)

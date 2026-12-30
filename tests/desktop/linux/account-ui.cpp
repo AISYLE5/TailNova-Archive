@@ -227,6 +227,7 @@ static void checkNetworkPreferences(tn::Core &core) {
     core.networkPending = true;
     core.networkFeedback.begin(tn::NetworkSetting::AcceptDNS, core.model.identity);
     core.applyNetworkUi();
+    assert(gtk_widget_is_sensitive(lan));
     assert(!gtk_widget_is_sensitive(dns) && adw_switch_row_get_active(ADW_SWITCH_ROW(dns)));
     assert(!strcmp(adw_action_row_get_subtitle(ADW_ACTION_ROW(dns)), "Applying…"));
     assert(gtk_widget_has_css_class(dns, "tn-pending"));

@@ -86,7 +86,7 @@
     }
     void networkRow(const ui::Row& spec,float y){
         auto control=spec.control;int id=networkId+int(control)-ui::networkFirst;
-        bool enabled=networkAvailable()&&model.canChange(control);
+        bool enabled=(networkAvailable()||netEdit||query)&&model.canChange(control);
         const bool feedback=networkFeedback.matches(model,control);
         const auto detailColor=feedback?(networkFeedback.failed?c.bad:c.warning):c.muted;
         if(ui::networkToggle(control)){

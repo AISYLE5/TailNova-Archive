@@ -6,7 +6,7 @@ import java.util.List;
 
 public class PeerTest {
 	private static Api.Peer windows(String id, String key, String ip, boolean online, boolean file, boolean text) {
-		return new Api.Peer(id, key, "DESKTOP", ip, "windows", online, file, text, 1, "ready", "");
+		return new Api.Peer(id, key, "DESKTOP", ip, "windows", online, file, text, "");
 	}
 
 	public static void main(String[] args) {

@@ -4,11 +4,50 @@ package taildrop
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"tailscale.com/ipn/ipnlocal"
+	"tailscale.com/ipn/localapi"
+	"tailscale.com/ipn/store/mem"
+	"tailscale.com/tsd"
+	"tailscale.com/types/logger"
+	"tailscale.com/types/logid"
+	"tailscale.com/util/eventbus/eventbustest"
+	"tailscale.com/wgengine"
 )
+
+func TestTailNovaInboxRoutes(t *testing.T) {
+	// Exercise LocalAPI dispatch, including its distinct exact and prefix routes.
+	sys := tsd.NewSystemWithBus(eventbustest.NewBus(t))
+	sys.Set(new(mem.Store))
+	eng, err := wgengine.NewFakeUserspaceEngine(logger.Discard, sys.Set, sys.HealthTracker.Get(), sys.UserMetricsRegistry(), sys.Bus.Get())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eng.Close)
+	sys.Set(eng)
+	lb, err := ipnlocal.NewLocalBackend(logger.Discard, logid.PublicID{}, sys, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(lb.Shutdown)
+	h := localapi.NewHandler(localapi.HandlerConfig{Backend: lb, Logf: logger.Discard})
+	const list = "http://local-tailscaled.sock/localapi/v0/tailnova-inbox"
+	item := list + "/" + strings.Repeat("a", 64)
+	for _, tc := range []struct{ method, url string }{{"GET", list}, {"GET", item}, {"DELETE", item}} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(tc.method, tc.url, nil))
+		// Without write permission all three requests must hit the inbox guard.
+		if w.Code != http.StatusForbidden || strings.TrimSpace(w.Body.String()) != "file access denied" {
+			t.Errorf("%s %s: %d %s", tc.method, tc.url, w.Code, w.Body.String())
+		}
+	}
+}
 
 func inboxManager(t *testing.T) (string, func() *manager) {
 	t.Helper()

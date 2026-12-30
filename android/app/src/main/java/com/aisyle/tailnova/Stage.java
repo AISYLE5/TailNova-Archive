@@ -7,16 +7,9 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.net.Uri;
 import android.os.CancellationSignal;
-import android.provider.DocumentsContract;
-import android.provider.DocumentsContract.Document;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.database.Cursor;
-import java.util.HashSet;
 import java.util.Set;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
-import java.util.zip.Deflater;
 import android.content.res.AssetFileDescriptor;
 import android.system.Os;
 import android.system.ErrnoException;
@@ -168,43 +161,15 @@ final class Stage {
 		return width > 0 && height > 0 && pixels <= 32L * 1024 * 1024 && pixels <= available / 16;
 	}
 
-	// SAF trees do not have a single byte length. Create one local ZIP before
-	// passing it to the existing sized file-transfer channel, even for one peer.
-	private static Prepared folder(Context ctx, Uri tree, File dir, CancellationSignal signal,
-			SendCancellation cancel, Progress progress) throws Exception {
-		cancel.check();
-		if (!dir.mkdirs() && !dir.isDirectory()) throw new java.io.IOException();
-		String id = DocumentsContract.getTreeDocumentId(tree);
-		Uri root = DocumentsContract.buildDocumentUriUsingTree(tree, id);
-		String name = zipLeaf(displayName(ctx, root, signal));
-		String archive = zipLeaf(name + ".zip");
-		progress.preparing(archive, 0, -1);
-		Counter counter = new Counter(n -> progress.preparing(archive, n, -1));
-		File file = File.createTempFile("stage-", ".part", dir);
-		retain(file);
-		boolean complete = false;
-		try {
-			try (ZipBudget budget = new ZipBudget(); ZipOutputStream zip = new ZipOutputStream(limited(file, diskLimit(dir)))) {
-				addDirectory(ctx.getContentResolver(), tree, id, name + "/", zip,
-						new HashSet<>(), budget, 0, new byte[COPY_BUFFER_SIZE], signal, cancel, counter);
-			}
-			cancel.check();
-			counter.finish();
-			complete = true;
-			return new Prepared(file, null, archive);
-		} finally {
-			if (!complete) discard(file);
-		}
-	}
 	private static boolean unicodeSpace(int c) {
 		return Character.isWhitespace(c) || Character.isSpaceChar(c) || c == 0x85;
 	}
 
-	static String zipLeaf(String name) throws java.io.IOException {
+	static String fileName(String name) throws java.io.IOException {
 		if (name == null || name.isEmpty() || name.equals(".") || name.equals("..") ||
 				name.endsWith(".") || unicodeSpace(name.codePointAt(0)) ||
 				unicodeSpace(name.codePointBefore(name.length())) || name.toLowerCase(java.util.Locale.ROOT).endsWith(".partial")
-				|| name.toLowerCase(java.util.Locale.ROOT).endsWith(".deleted") || name.getBytes(StandardCharsets.UTF_8).length > 255) throw new java.io.IOException("invalid folder entry name");
+				|| name.toLowerCase(java.util.Locale.ROOT).endsWith(".deleted") || name.getBytes(StandardCharsets.UTF_8).length > 255) throw new java.io.IOException("invalid file name");
 		for (int i = 0; i < name.length();) {
 			int c = name.codePointAt(i);
 			i += Character.charCount(c);
@@ -213,61 +178,15 @@ final class Stage {
 					|| category == Character.PRIVATE_USE || category == Character.UNASSIGNED
 					|| category == Character.LINE_SEPARATOR || category == Character.PARAGRAPH_SEPARATOR
 					|| "/\\:*?\"<>|".indexOf(c) >= 0)
-				throw new IOException("invalid folder entry name");
+				throw new IOException("invalid file name");
 		}
 		int dot = name.indexOf('.');
 		int end = dot < 0 ? name.length() : dot;
 		while (end > 0 && name.charAt(end - 1) == ' ') end--;
 		String stem = name.substring(0, end).toLowerCase(java.util.Locale.ROOT);
 		if (RESERVED_NAME.matcher(stem).matches())
-			throw new java.io.IOException("reserved folder entry name");
+			throw new java.io.IOException("reserved file name");
 		return name;
-	}
-
-	// The shared desktop limit is measured in UTF-8 bytes of complete ZIP paths,
-	// not UTF-16 code units or only the last component.
-	static final class ZipBudget implements AutoCloseable {
-		static final int MAX_ENTRIES = 100_000;
-		static final long MAX_PATH_BYTES = 32L * 1024 * 1024;
-		private final Set<String> paths = new HashSet<>();
-		private final java.security.MessageDigest digest = newDigest();
-		private static java.security.MessageDigest newDigest() {
-			try { return java.security.MessageDigest.getInstance("SHA-256"); }
-			catch (java.security.NoSuchAlgorithmException e) { throw new AssertionError(e); }
-		}
-		private long bytes;
-		ZipBudget() throws IOException {
-			if (!SendQueue.SHARED.reserveAux(this, 0)) throw new IOException("ZIP budget exhausted");
-		}
-		@Override public void close() { SendQueue.SHARED.releaseAux(this); }
-		void add(String path) throws IOException {
-			int length = path.getBytes(StandardCharsets.UTF_8).length;
-			String key = (path.endsWith("/") ? path.substring(0, path.length() - 1) : path)
-					.toLowerCase(java.util.Locale.ROOT);
-			key = java.util.Base64.getEncoder().encodeToString(digest.digest(key.getBytes(StandardCharsets.UTF_8)));
-			if (paths.size() >= MAX_ENTRIES || length > 65535 || length > MAX_PATH_BYTES - bytes || !paths.add(key))
-				throw new IOException("folder entry limit or duplicate path");
-			bytes += length;
-			if (!SendQueue.SHARED.resizeAux(this, bytes * 2 + (long)paths.size() * 256))
-				throw new IOException("ZIP budget exhausted");
-		}
-	}
-	private static final Set<String> PACKED = new HashSet<>(java.util.Arrays.asList(
-			"zip", "gz", "bz2", "xz", "zst", "7z", "rar", "apk", "deb", "jar",
-			"docx", "xlsx", "pptx", "png", "jpg", "jpeg", "webp", "avif", "heic", "gif", "mp3",
-			"aac", "flac", "ogg", "opus", "m4a", "mp4", "m4v", "mkv", "webm", "mov"));
-	private static boolean precompressed(String path) {
-		int dot = path.lastIndexOf('.');
-		if (dot < 0) return false;
-		String extension = path.substring(dot + 1).toLowerCase(java.util.Locale.ROOT);
-		return PACKED.contains(extension);
-	}
-	private static void zipEntry(ZipOutputStream zip, String path, ZipBudget budget) throws Exception {
-		budget.add(path);
-		// Level 0 writes DEFLATE stored blocks without a second read just to
-		// precompute CRC/size for ZipEntry.STORED. Others use low-cost level 1.
-		zip.setLevel(precompressed(path) ? Deflater.NO_COMPRESSION : Deflater.BEST_SPEED);
-		zip.putNextEntry(new ZipEntry(path));
 	}
 
 	private static android.system.StructStat stat(AssetFileDescriptor fd) throws IOException {
@@ -283,45 +202,6 @@ final class Stage {
 		if (now == null || before.st_dev != now.st_dev || before.st_ino != now.st_ino ||
 				before.st_size != now.st_size || !before.st_mtim.equals(now.st_mtim) || !before.st_ctim.equals(now.st_ctim))
 			throw new IOException("provider file changed");
-	}
-
-	private static void addDirectory(ContentResolver resolver, Uri tree, String id, String path,
-			ZipOutputStream zip, Set<String> directories, ZipBudget paths, int depth, byte[] buffer,
-			CancellationSignal signal, SendCancellation cancel, Counter counter) throws Exception {
-		cancel.check();
-		// Document providers control ID length; store fixed-size fingerprints
-		// instead of retaining potentially enormous IDs in the visited set.
-		byte[] hash = java.security.MessageDigest.getInstance("SHA-256").digest(id.getBytes(StandardCharsets.UTF_8));
-		String identity = java.util.Base64.getEncoder().encodeToString(hash);
-		if (depth > 128 || !directories.add(identity)) throw new java.io.IOException("folder cycle or depth");
-		zipEntry(zip, path, paths);
-		zip.closeEntry();
-		Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id);
-		String[] projection = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE};
-		try (Cursor rows = resolver.query(children, projection, null, null, null, signal)) {
-			if (rows == null) throw new java.io.IOException("cannot read folder");
-			while (rows.moveToNext()) {
-				cancel.check(); counter.accept(0);
-				String child = rows.getString(0), name = zipLeaf(rows.getString(1)), type = rows.getString(2);
-				if (child == null || child.isEmpty()) throw new java.io.IOException("invalid document ID");
-				if (Document.MIME_TYPE_DIR.equals(type)) {
-					addDirectory(resolver, tree, child, path + name + "/", zip, directories, paths, depth + 1, buffer, signal, cancel, counter);
-				} else {
-					zipEntry(zip, path + name, paths);
-					Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, child);
-					try (android.content.res.AssetFileDescriptor fd = resolver.openAssetFileDescriptor(doc, "r", signal)) {
-						if (fd == null) throw new IOException("cannot read file");
-						android.system.StructStat before = stat(fd);
-						try (InputStream input = fd.createInputStream();
-								SendCancellation.Registration reading = cancel.onCancel(() -> quietlyClose(input))) {
-							copy(input, zip, fd.getLength(), buffer, cancel, counter);
-							unchanged(fd, before);
-						}
-					}
-					zip.closeEntry();
-				}
-			}
-		}
 	}
 
 	// A provider may supply an immutable sealed memfd. A read-only handle to a
@@ -395,7 +275,7 @@ final class Stage {
 			File shared = cacheImage(ctx, uri);
 			if (shared == null) throw new SecurityException();
 			retain(shared);
-			return new Prepared(shared, null, zipLeaf(shared.getName()));
+			return new Prepared(shared, null, fileName(shared.getName()));
 		}
 		return ProviderWork.run(cancel, pulse -> {
 			Object budget = new Object();
@@ -419,8 +299,6 @@ final class Stage {
 			SendCancellation cancel, Progress progress) throws Exception {
 		CancellationSignal signal = new CancellationSignal();
 		try (SendCancellation.Registration operation = cancel.onCancel(signal::cancel)) {
-			if (DocumentsContract.isTreeUri(uri) && uri.getPathSegments().size() == 2)
-				return folder(ctx, uri, dir, signal, cancel, progress);
 			String name = displayName(ctx, uri, signal);
 			progress.preparing(name, 0, -1);
 			cancel.check();
@@ -513,7 +391,7 @@ final class Stage {
 	private static void stream(String target, String name, long length, InputStream input,
 			SendCancellation cancel, Progress progress) throws Exception {
 		if (!ClipRequest.validTarget(target)) throw new IOException("invalid file header");
-		zipLeaf(name);
+		fileName(name);
 		cancel.check();
 		String id = java.util.UUID.randomUUID().toString().replace("-", "");
 		Process channel = Root.channel(Root.Channel.file);
@@ -610,7 +488,7 @@ final class Stage {
 		if (name == null || name.isEmpty()) {
 			name = "shared-" + System.currentTimeMillis();
 		}
-		return zipLeaf(name);
+		return fileName(name);
 	}
 
 }

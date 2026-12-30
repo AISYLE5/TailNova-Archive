@@ -425,122 +425,20 @@ void layout(HWND h,State &s) {
     const bool rename=editor&&s.draft->action==TD_RENAME;
     const bool removing=editor&&s.draft->action==TD_REMOVE;
     const bool adding=editor&&!rename&&!removing;
-    show(TD_TITLE,s.mayShare);show(TD_MESSAGE,!rename);
+    const bool invalid=rename&&GetWindowTextLengthW(GetDlgItem(h,TD_EDITOR_HINT))>0;
+    show(TD_TITLE,adding);show(TD_MESSAGE,!rename);
+    show(TD_EDITOR_HINT,adding||invalid);
     for(int id:{TD_RULE,TD_INTRO,TD_CONSOLE,TD_POLICY,TD_RAIL_CAP,TD_KICKER,TD_PRODUCT,IDCANCEL,TD_OWN,TD_RENAME,TD_REMOVE})show(id,false);
-    for(int id:{TD_PATH,TD_EDITOR_HINT,TD_CONFIRM_EDIT,TD_CANCEL_EDIT})show(id,editor);
-    show(TD_LABEL,adding);show(TD_NAME,editor&&!removing);
+    for(int id:{TD_PATH,TD_CONFIRM_EDIT,TD_CANCEL_EDIT})show(id,editor);
+    show(TD_LABEL,adding||removing);show(TD_NAME,editor&&!removing);
     show(TD_EMPTY,s.mayShare&&!has&&!editor);show(TD_LIST,s.mayShare&&has);
-    show(TD_SHARE,s.mayShare&&(!editor||rename));
+    show(TD_SHARE,s.mayShare&&!adding);
     for(int id:{TD_NET_HINT,TD_WEBDAV_URL,TD_COPY_WEBDAV})show(id,s.mayAccess);
     const auto dx=[&](int n){return MulDiv(MulDiv(n,dpi,96),1000,unit.right);};
     const auto dy=[&](int n){return MulDiv(MulDiv(n,dpi,96),1000,unit.bottom);};
     const int cardLeft=x,cardRight=end;
     const int bh=dy(36),gap=dy(8),buttonW=std::min(body,dx(chinese?112:126));
     int y=dy(2);
-    if(s.mayShare){
-        bool addButton=!editor||rename;
-        bool split=addButton&&body<dx(chinese?214:258);
-        put(TD_TITLE,x,y,addButton&&!split?body-buttonW-dx(6):body,bh);
-        if(split)y+=bh;
-        if(addButton)put(TD_SHARE,end-buttonW,y,buttonW,bh);
-        y+=bh+dy(10);
-    }
-    int listTop=y;
-    x+=dx(12);end-=dx(12);body=std::max(1,end-x);
-    if(adding||removing)y+=gap;
-    auto hint=[&]{
-        wchar_t value[512]{};GetDlgItemTextW(h,TD_EDITOR_HINT,value,512);
-        HDC dc=GetDC(h);auto previous=s.look.body?SelectObject(dc,s.look.body):nullptr;
-        RECT measured{0,0,MulDiv(body,unit.right,1000),0};
-        DrawTextW(dc,value,-1,&measured,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
-        if(previous)SelectObject(dc,previous);
-        ReleaseDC(h,dc);
-        int height=std::max(dy(24),MulDiv(measured.bottom+MulDiv(8,dpi,96),1000,unit.bottom));
-        put(TD_EDITOR_HINT,x,y,body,height);y+=height+gap;
-    };
-    auto nameField=[&](int left,int top,int width,int height){
-        s.nameSlot={left,top,left+width,top+height};MapDialogRect(h,&s.nameSlot);
-        put(TD_NAME,left+dx(6),top+dy(2),std::max(1,width-dx(12)),height-dy(4));
-    };
-    auto buttons=[&](int right,int top,int available,int height){
-        int cancel=dx(rename||removing?66:84),save=dx(rename?66:removing?(chinese?116:164):chinese?104:124);
-        if(available<cancel+save+dx(8)){
-            if(!rename){
-                put(TD_CANCEL_EDIT,right-available,top,available,height);
-                put(TD_CONFIRM_EDIT,right-available,top+height+gap,available,height);
-                return 2*height+gap;
-            }
-            cancel=save=(available-dx(8))/2;
-        }
-        put(TD_CANCEL_EDIT,right-save-dx(8)-cancel,top,cancel,height);
-        put(TD_CONFIRM_EDIT,right-save,top,save,height);
-        return height;
-    };
-    if(adding||removing){
-        int pathHeight=dy(narrow&&s.draft->path.size()>28?54:30);
-        put(TD_PATH,x,y,body,pathHeight);y+=pathHeight+dy(4);
-        if(adding){put(TD_LABEL,x,y,body,dy(24));y+=dy(24);}
-        const bool inlineSave=adding&&body>=dx(416);
-        if(adding){
-            int actions=inlineSave?dx(chinese?208:228):0;
-            nameField(x,y,body-actions,bh);
-            if(inlineSave)buttons(end,y,actions,bh);
-            y+=bh+dy(4);
-        }
-        hint();
-        if(!inlineSave)y+=buttons(end,y,body,bh)+gap;
-    }
-    if(s.mayShare&&has){
-        RECT view{};GetClientRect(GetAncestor(h,GA_ROOT),&view);
-        x=cardLeft+dx(5);end=cardRight-dx(5);body=end-x;
-        int bodyPx=MulDiv(body,unit.right,1000);
-        bool stack=DriveSurface::stackActions(float(MulDiv(bodyPx,96,dpi)-18));
-        int row=stack?96:64,rowPx=MulDiv(row,dpi,96);
-        auto list=GetDlgItem(h,TD_LIST);
-        if((int)SendMessageW(list,LB_GETITEMHEIGHT,0,0)!=rowPx)SendMessageW(list,LB_SETITEMHEIGHT,0,rowPx);
-        int count=std::clamp(int(view.bottom)/(2*rowPx),1,int(std::min<size_t>(5,s.shares.size())));
-        int listHeight=MulDiv(count*rowPx+MulDiv(4,dpi,96),1000,unit.bottom);
-        y+=dy(4);put(TD_LIST,x,y,body,listHeight);
-        if(rename){
-            // Leave a gap in the native list for the existing dialog controls.
-            // Locate it by the captured share, even after scrolling or a resize.
-            auto it=std::find_if(s.shares.begin(),s.shares.end(),[&](auto& e){return e.line==s.draft->identity;});
-            require(it!=s.shares.end());
-            int index=int(it-s.shares.begin()),top=int(SendMessageW(list,LB_GETTOPINDEX,0,0));
-            if(index<top||index>=top+count)SendMessageW(list,LB_SETTOPINDEX,std::max(0,index-count+1),0);
-            RECT item{};
-            require(SendMessageW(list,LB_GETITEMRECT,index,(LPARAM)&item)!=LB_ERR);
-            RECT client{};GetClientRect(list,&client);
-            MapWindowPoints(list,h,(POINT*)&item,2);
-            int left=x+dx(51),right=x+MulDiv(client.right,1000,unit.right)-dx(8);
-            int t=MulDiv(item.top,1000,unit.bottom);
-            int fieldWidth=right-left-(stack?0:dx(152));
-            nameField(left,t+dy(4),fieldWidth,dy(32));
-            put(TD_PATH,left,t+dy(35),fieldWidth,dy(26));
-            buttons(right,t+dy(stack?60:15),right-left,dy(32));
-            if(changed||!EqualRect(&s.editRow,&item)){
-                s.editRow=item;
-                RECT bounds{};GetWindowRect(list,&bounds);MapWindowPoints(nullptr,h,(POINT*)&bounds,2);
-                OffsetRect(&item,-bounds.left,-bounds.top);
-                int radius=MulDiv(18,dpi,96);
-                auto mask=CreateRoundRectRgn(0,0,bounds.right-bounds.left+1,bounds.bottom-bounds.top+1,radius,radius);
-                item.left=std::max<LONG>(0,s.nameSlot.left-bounds.left-2);
-                auto cut=CreateRectRgnIndirect(&item);
-                if(mask&&cut)CombineRgn(mask,mask,cut,RGN_DIFF);
-                if(cut)DeleteObject(cut);
-                if(mask&&!SetWindowRgn(list,mask,FALSE))DeleteObject(mask);
-                changed=true;
-            }
-        }
-        y+=listHeight+dy(4);
-    }else if(s.mayShare&&!editor){
-        int height=dy(narrow?100:76);
-        put(TD_EMPTY,x,y,body,height);y+=height;
-    }
-    if(s.mayShare){
-        s.card={cardLeft,listTop,cardRight,y};MapDialogRect(h,&s.card);
-        y+=dy(16);
-    }
     x=cardLeft+dx(14);end=cardRight-dx(14);body=end-x;
     if(s.mayAccess){
         const int copyWidth=dx(chinese?102:132);
@@ -560,10 +458,117 @@ void layout(HWND h,State &s) {
         }
         s.addressSlot={cardLeft,top,cardRight,y};MapDialogRect(h,&s.addressSlot);
     }
+    x=cardLeft;end=cardRight;body=end-x;
+    if(s.mayShare){
+        if(s.mayAccess)y+=dy(16);
+        if(adding)put(TD_TITLE,x,y,body,bh);
+        else put(TD_SHARE,end-buttonW,y,buttonW,bh);
+        y+=bh+dy(10);
+    }
+    int listTop=y;
+    x+=dx(12);end-=dx(12);body=std::max(1,end-x);
+    if(adding)y+=gap;
+    auto hint=[&]{
+        wchar_t value[512]{};GetDlgItemTextW(h,TD_EDITOR_HINT,value,512);
+        HDC dc=GetDC(h);auto previous=s.look.body?SelectObject(dc,s.look.body):nullptr;
+        RECT measured{0,0,MulDiv(body,unit.right,1000),0};
+        DrawTextW(dc,value,-1,&measured,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
+        if(previous)SelectObject(dc,previous);
+        ReleaseDC(h,dc);
+        int height=std::max(dy(24),MulDiv(measured.bottom+MulDiv(8,dpi,96),1000,unit.bottom));
+        put(TD_EDITOR_HINT,x,y,body,height);y+=height+gap;
+    };
+    auto nameField=[&](int left,int top,int width,int height){
+        s.nameSlot={left,top,left+width,top+height};MapDialogRect(h,&s.nameSlot);
+        put(TD_NAME,left+dx(6),top+dy(2),std::max(1,width-dx(12)),height-dy(4));
+    };
+    auto buttons=[&](int right,int top,int available,int height){
+        int cancel=dx(rename||removing?66:84),save=dx(rename?66:removing?(chinese?116:164):chinese?104:124);
+        if(available<cancel+save+dx(8)){
+            if(adding){
+                put(TD_CANCEL_EDIT,right-available,top,available,height);
+                put(TD_CONFIRM_EDIT,right-available,top+height+gap,available,height);
+                return 2*height+gap;
+            }
+            cancel=removing?std::min(cancel,(available-dx(8))/3):(available-dx(8))/2;
+            save=available-dx(8)-cancel;
+        }
+        put(TD_CANCEL_EDIT,right-save-dx(8)-cancel,top,cancel,height);
+        put(TD_CONFIRM_EDIT,right-save,top,save,height);
+        return height;
+    };
+    if(adding){
+        int pathHeight=dy(narrow&&s.draft->path.size()>28?54:30);
+        put(TD_PATH,x,y,body,pathHeight);y+=pathHeight+dy(4);
+        put(TD_LABEL,x,y,body,dy(24));y+=dy(24);
+        const bool inlineSave=body>=dx(416);
+        int actions=inlineSave?dx(chinese?208:228):0;
+        nameField(x,y,body-actions,bh);
+        if(inlineSave)buttons(end,y,actions,bh);
+        y+=bh+dy(4);
+        hint();
+        if(!inlineSave)y+=buttons(end,y,body,bh)+gap;
+    }
+    if(s.mayShare&&has){
+        RECT view{};GetClientRect(GetAncestor(h,GA_ROOT),&view);
+        x=cardLeft+dx(5);end=cardRight-dx(5);body=end-x;
+        int bodyPx=MulDiv(body,unit.right,1000);
+        bool stack=DriveSurface::stackActions(float(MulDiv(bodyPx,96,dpi)-18));
+        int row=stack?96:64,rowPx=MulDiv(row,dpi,96);
+        auto list=GetDlgItem(h,TD_LIST);
+        if((int)SendMessageW(list,LB_GETITEMHEIGHT,0,0)!=rowPx)SendMessageW(list,LB_SETITEMHEIGHT,0,rowPx);
+        int count=std::clamp(int(view.bottom)/(2*rowPx),1,int(std::min<size_t>(5,s.shares.size())));
+        int listHeight=MulDiv(count*rowPx+MulDiv(4,dpi,96),1000,unit.bottom);
+        y+=dy(4);put(TD_LIST,x,y,body,listHeight);
+        if(rename||removing){
+            // Leave a gap in the native list for the existing dialog controls.
+            // Locate it by the captured share, even after scrolling or a resize.
+            auto it=std::find_if(s.shares.begin(),s.shares.end(),[&](auto& e){return e.line==s.draft->identity;});
+            require(it!=s.shares.end());
+            int index=int(it-s.shares.begin()),top=int(SendMessageW(list,LB_GETTOPINDEX,0,0));
+            if(index<top||index>=top+count)SendMessageW(list,LB_SETTOPINDEX,std::max(0,index-count+1),0);
+            RECT item{};
+            require(SendMessageW(list,LB_GETITEMRECT,index,(LPARAM)&item)!=LB_ERR);
+            RECT client{};GetClientRect(list,&client);
+            MapWindowPoints(list,h,(POINT*)&item,2);
+            int left=x+dx(51),right=x+MulDiv(client.right,1000,unit.right)-dx(8);
+            int t=MulDiv(item.top,1000,unit.bottom);
+            int fieldWidth=right-left-(stack?0:dx(rename?152:chinese?202:250));
+            if(rename)nameField(left,t+dy(4),fieldWidth,dy(32));
+            else put(TD_LABEL,left,t+dy(6),fieldWidth,dy(24));
+            put(TD_PATH,left,t+dy(rename?36:30),fieldWidth,dy(24));
+            buttons(right,t+dy(stack?60:rename?4:16),right-(stack?x+dx(6):left),dy(32));
+            if(changed||!EqualRect(&s.editRow,&item)){
+                s.editRow=item;
+                RECT bounds{};GetWindowRect(list,&bounds);MapWindowPoints(nullptr,h,(POINT*)&bounds,2);
+                OffsetRect(&item,-bounds.left,-bounds.top);
+                int radius=MulDiv(18,dpi,96);
+                auto mask=CreateRoundRectRgn(0,0,bounds.right-bounds.left+1,bounds.bottom-bounds.top+1,radius,radius);
+                item.left=std::max<LONG>(0,MulDiv(left,unit.right,1000)-bounds.left-2);
+                if(stack&&mask){
+                    auto strip=CreateRectRgn(0,item.top+MulDiv(58,dpi,96),item.left,item.bottom);
+                    if(strip){CombineRgn(mask,mask,strip,RGN_DIFF);DeleteObject(strip);}
+                }
+                auto cut=CreateRectRgnIndirect(&item);
+                if(mask&&cut)CombineRgn(mask,mask,cut,RGN_DIFF);
+                if(cut)DeleteObject(cut);
+                if(mask&&!SetWindowRgn(list,mask,FALSE))DeleteObject(mask);
+                changed=true;
+            }
+        }
+        y+=listHeight+dy(4);
+    }else if(s.mayShare&&!editor){
+        int height=dy(narrow?100:76);
+        put(TD_EMPTY,x,y,body,height);y+=height;
+    }
+    if(s.mayShare){
+        s.card={cardLeft,listTop,cardRight,y};MapDialogRect(h,&s.card);
+        y+=dy(16);
+    }
     y+=gap;
     int notice=narrow?31:17;
     if(rename){
-        hint();
+        if(invalid)hint();
         notice=0;
     }else put(TD_MESSAGE,x,y+2,body,notice);
     RECT extent{0,0,1,y+notice+7};MapDialogRect(h,&extent);
@@ -593,8 +598,10 @@ void run(HWND h, State &s, int action, wstring old = {}, wstring name = {}, wstr
     if(action==TD_REFRESH)r->reading=true;
     auto shown = s.shown;
     auto shownScope = s.scope;auto shownSession=s.session;
-    busy(h, true);
-    set(h, TD_MESSAGE, action==TD_REFRESH&&!s.capsKnown?ui::share::checking.get():tr(L"处理中…", L"Working…"));
+    if(action!=TD_REFRESH||!s.capsKnown){
+        busy(h,true);
+        set(h,TD_MESSAGE,action==TD_REFRESH?ui::share::checking.get():tr(L"处理中…",L"Working…"));
+    }
 #ifdef TN_RESIZE_TEST
     if(s.fixture){s.fixtureAction=action;s.fixtureOld=old;s.fixtureRow=expectedRow;s.fixtureName=name;s.fixturePath=path;return;}
 #endif
@@ -693,11 +700,12 @@ void paintField(HWND h,State& s,HDC dc,RECT slot,bool focused){
     RoundRect(dc,slot.left,slot.top,slot.right,slot.bottom,radius,radius);
 }
 void drawFolder(HWND h,State& s,const DRAWITEMSTRUCT& d){
-    if(s.draft&&s.draft->action==TD_RENAME&&d.itemID<s.shares.size()&&
+    if(s.draft&&s.draft->action!=TD_SHARE&&d.itemID<s.shares.size()&&
        s.shares[d.itemID].line==s.draft->identity){
         if(!s.look.hc&&s.look.surface&&!s.look.noHardware)try{
             s.look.surface->fileRow(h,d,s.look.c,L"",L"",0,true);
         }catch(...){s.look.noHardware=true;}
+        if(s.draft->action==TD_REMOVE)return;
         // WM_PRINT can draw a list without its window region.
         auto slot=s.nameSlot;MapWindowPoints(h,d.hwndItem,(POINT*)&slot,2);
         int saved=SaveDC(d.hDC);
@@ -749,12 +757,11 @@ void drawFolder(HWND h,State& s,const DRAWITEMSTRUCT& d){
 void closeDraft(HWND h,State& s,bool restoreFocus=true){
     if(!s.draft)return;
     int action=s.draft->action;
-    if(action==TD_RENAME){
+    if(action==TD_RENAME||action==TD_REMOVE){
         auto list=GetDlgItem(h,TD_LIST);
         s.editRow={};
         if(s.look.hc)SetWindowRgn(list,nullptr,TRUE);else shapeField(list);
     }
-    set(h,TD_TITLE,ui::share::folders.get());
     s.draft.reset();layout(h,s);busy(h,bool(s.job));
     if(restoreFocus)SendMessageW(GetAncestor(h,GA_ROOT),TN_DRIVE_REMEASURE,0,0);
     if(restoreFocus&&!s.fixture&&s.pageVisible)PostMessageW(h,TN_DRIVE_CHECK,0,0);
@@ -771,7 +778,7 @@ bool validateDraft(HWND h,State& s,const wchar_t* name,bool opening=false){
     if(!rename){
         if(!valid)hint+=L"\n";
         hint+=sharePermissionHint();
-    }else if(valid)hint=tr(L"仅更改共享名称，本地文件夹名称不变。",L"The local folder name stays the same.");
+    }
     auto button=GetDlgItem(h,TD_CONFIRM_EDIT);
     if(bool(IsWindowEnabled(button))!=valid)EnableWindow(button,valid);
     wchar_t current[512]{};GetDlgItemTextW(h,TD_EDITOR_HINT,current,512);
@@ -781,9 +788,8 @@ bool validateDraft(HWND h,State& s,const wchar_t* name,bool opening=false){
 void openDraft(HWND h,State& s,State::Draft draft){
     s.draft=std::move(draft);
     if(s.draft->action==TD_REMOVE){
-        set(h,TD_TITLE,ui::share::stop.get());
-        set(h,TD_PATH,(s.draft->old+L" · "+s.draft->path).c_str());
-        set(h,TD_EDITOR_HINT,ui::share::stopHint.get());
+        set(h,TD_LABEL,s.draft->old.c_str());
+        set(h,TD_PATH,s.draft->path.c_str());
         set(h,TD_CONFIRM_EDIT,ui::share::confirmStop.get());
         set(h,TD_CANCEL_EDIT,tr(L"取消",L"Cancel"));
         layout(h,s);busy(h,false);
@@ -822,14 +828,12 @@ INT_PTR CALLBACK dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             SetWindowLongPtrW(h, DWLP_USER, lp);
             if (!s->resources)
                 s->resources = GetModuleHandleW(nullptr);
-            set(h,TD_TITLE,ui::share::folders.get());
             set(h,TD_RAIL_CAP,tr(L"共享空间",L"SHARING"));
             set(h,TD_KICKER,tr(L"共享空间   /   TAILDRIVE",L"WORKSPACE   /   TAILDRIVE"));
             set(h,TD_PRODUCT,L"Taildrive");set(h,TD_SETUP_NOTE,ui::share::setupNote.get());
             if (chinese) {
                 SetWindowTextW(h, L"TailNova · 共享文件夹");
                 for (auto [id, txt] : {std::pair<int, const wchar_t *>{TD_OWN, L"本机共享目录"},
-                                       {TD_TITLE, ui::share::folders.get()},
                                        {TD_EMPTY, L"尚未共享任何文件夹"},
                                        {TD_SHARE, L"选择文件夹…"},
                                        {TD_RENAME, L"重命名"},
@@ -921,7 +925,6 @@ INT_PTR CALLBACK dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                 s->capsKnown = r->capsKnown;
                 s->mayShare = r->share;
                 s->mayAccess = r->access;
-                set(h,TD_TITLE,ui::share::folders.get());
                 s->shown = r->kind;
                 s->scope = r->scope;s->session=r->session;
                 set(h, TD_NET_HINT,

@@ -244,7 +244,7 @@ struct Prompt:Canvas {
         if(button(id))finish(int(id));
     }
     void keyboard(const MSG& m){
-        auto key=m.wParam;desktopInputCue(hwnd,m.message);
+        auto key=m.wParam;desktopInputCue(hwnd,m.message,m.wParam);
         if(key==VK_ESCAPE){finish(initial);return;}
         if(key==VK_TAB){auto next=GetNextDlgTabItem(hwnd,GetFocus(),GetKeyState(VK_SHIFT)<0);if(next)SetFocus(next);return;}
         if(key==VK_RETURN){HWND focused=GetFocus();for(auto& b:buttons)if(b.hwnd==focused){action(b.id);return;}action(defaultId);return;}
@@ -315,7 +315,7 @@ struct Prompt:Canvas {
         MSG m{};
         while(!done&&GetMessageW(&m,nullptr,0,0)>0){
             if(hwnd&&(m.hwnd==hwnd||IsChild(hwnd,m.hwnd))){
-                desktopInputCue(hwnd,m.message);
+                desktopInputCue(hwnd,m.message,m.wParam);
                 if(m.message==WM_KEYDOWN&&(m.wParam==VK_TAB||m.wParam==VK_ESCAPE||m.wParam==VK_RETURN||m.wParam==VK_NEXT||m.wParam==VK_PRIOR)){
                     keyboard(m);continue;
                 }

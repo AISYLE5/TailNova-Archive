@@ -98,10 +98,10 @@ public:
     GtkWidget *homeActions=nullptr,*homeSend=nullptr,*homeFiles=nullptr,*homeProgress=nullptr,*progressLabel=nullptr;
     GtkWidget *homeMode=nullptr,*chooseMode=nullptr,*checkedMode=nullptr;
     GtkWidget *commandActions=nullptr,*copyStop=nullptr,*copyStart=nullptr;
-    GtkWidget *homeAccount=nullptr,*homeDevices=nullptr,*modeHint=nullptr,*emptyDevices=nullptr;
+    GtkWidget *homeAccount=nullptr,*homeDevices=nullptr,*emptyDevices=nullptr;
     struct PeerRow {GtkWidget *row{},*peerSwitch{},*icon{};std::optional<ui::Device> shown;};
     std::map<string,PeerRow> homePeerRows;
-    vector<GtkWidget*> pageBodies, heroDots, heroSubtitles, heroCounts, heroWarnings, rowIcons;
+    vector<GtkWidget*> pageBodies, heroDots, heroSubtitles, heroWarnings, rowIcons;
     bool serviceConflict=false,coreUpdatePending=false;
     GtkWidget* accountRow=nullptr;
     GtkWidget* accountButton=nullptr;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Native GTK forms over the common asynchronous desktop Taildrive client.
 struct DrivePane:std::enable_shared_from_this<DrivePane> {
-    GtkWidget *root{},*body{},*entry{},*localList{},*formRow{},*addButton{},*copyAddress{},*renameHint{};
+    GtkWidget *root{},*body{},*entry{},*localList{},*formRow{},*addButton{},*copyAddress{};
     bool editing=false;
     int renameIndex=-1;
     Core* core{};vector<GtkWidget*> adaptiveRows;bool compact=false,stackActions=false;
@@ -91,7 +91,9 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
     }
     void nativeWork(std::optional<DriveMutation> mutation={}){
         if(nativeWorking||closed)return;
-        nativeWorking=true;pending=false;enableActions(body,false);
+        nativeWorking=true;pending=false;
+        if(!mutation&&homeFrame)gtk_widget_add_css_class(localList,"tn-refreshing");
+        enableActions(body,false);
         if(!stable())loading(ui::share::checking.get());
         auto keep=shared_from_this();auto scope=current.scope;auto session=current.session;auto stamp=folder;
         struct Completion {std::shared_ptr<DrivePane> pane;DriveSnapshot result;string error;bool mutation;};
@@ -114,6 +116,7 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
                 g_idle_add_full(G_PRIORITY_DEFAULT,+[](gpointer data)->gboolean{
                     auto* done=static_cast<Completion*>(data);auto p=done->pane;
                     p->nativeWorking=false;
+                    if(!p->closed&&p->localList)gtk_widget_remove_css_class(p->localList,"tn-refreshing");
                     if(p->closed||(!p->visible()&&!done->mutation))return G_SOURCE_REMOVE;
                     if(!done->error.empty()){
                         if(done->mutation)p->nativeError(done->error);
@@ -240,7 +243,7 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
         if(style)gtk_widget_add_css_class(w,style);
         gtk_box_append(b,w);return w;
     }
-    void clear(){adaptiveRows.clear();entry=localList=formRow=addButton=copyAddress=renameHint=nullptr;while(auto w=gtk_widget_get_first_child(body))gtk_box_remove(GTK_BOX(body),w);}
+    void clear(){adaptiveRows.clear();entry=localList=formRow=addButton=copyAddress=nullptr;while(auto w=gtk_widget_get_first_child(body))gtk_box_remove(GTK_BOX(body),w);}
     void loading(const char* message){
         homeFrame=onlyGuide=unavailableFrame=false;clear();
         label(GTK_BOX(body),message,"dim-label");
@@ -323,19 +326,25 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
         gtk_label_set_max_width_chars(GTK_LABEL(w),1);
         gtk_widget_set_tooltip_text(w,gtk_label_get_text(GTK_LABEL(w)));
     }
-    void folderRow(size_t i){
-        auto* line=adaptive(listRow(7),6);
+    GtkBox* folderActions(GtkBox* line,GtkAlign align=GTK_ALIGN_CENTER){
+        auto* actions=adaptive(line,6);
+        gtk_widget_add_css_class(GTK_WIDGET(actions),"tn-share-actions");
+        gtk_orientable_set_orientation(GTK_ORIENTABLE(actions),stackActions?GTK_ORIENTATION_VERTICAL:GTK_ORIENTATION_HORIZONTAL);
+        gtk_widget_set_valign(GTK_WIDGET(actions),align);
+        gtk_widget_set_halign(GTK_WIDGET(actions),GTK_ALIGN_END);
+        return actions;
+    }
+    GtkBox* folderLine(GtkBox* parent,size_t i){
+        auto* line=adaptive(parent,6);
         auto* words=folderIdentity(line);
         const auto& share=current.shares[i];
-        auto* name=label(words,share.name.c_str(),"tn-folder-name");
-        singleLine(name,PANGO_ELLIPSIZE_END);
+        singleLine(label(words,share.name.c_str(),"tn-folder-name"),PANGO_ELLIPSIZE_END);
         singleLine(label(words,share.path.c_str(),"tn-folder-path"),PANGO_ELLIPSIZE_MIDDLE);
-        auto* actions=GTK_BOX(gtk_box_new(stackActions?GTK_ORIENTATION_VERTICAL:GTK_ORIENTATION_HORIZONTAL,6));
-        adaptiveRows.push_back(GTK_WIDGET(actions));
-        gtk_widget_add_css_class(GTK_WIDGET(actions),"tn-share-actions");
-        gtk_box_append(line,GTK_WIDGET(actions));
-        gtk_widget_set_halign(GTK_WIDGET(actions),GTK_ALIGN_END);gtk_widget_set_valign(GTK_WIDGET(actions),GTK_ALIGN_CENTER);
-
+        return folderActions(line);
+    }
+    void folderRow(size_t i){
+        auto* actions=folderLine(listRow(7),i);
+        const auto& share=current.shares[i];
         const auto idx=std::to_string(i);
         auto* rename=small(actions,ui::share::rename.get(),("rename:"+idx).c_str());
         auto* stop=small(actions,ui::share::stop.get(),("stop:"+idx).c_str());
@@ -351,29 +360,11 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
         clear();homeFrame=true;onlyGuide=unavailableFrame=false;
         localList=gtk_list_box_new();gtk_widget_add_css_class(localList,"boxed-list");gtk_widget_add_css_class(localList,"tn-section-card");gtk_widget_add_css_class(localList,"tn-share-list");
         gtk_list_box_set_selection_mode(GTK_LIST_BOX(localList),GTK_SELECTION_NONE);gtk_box_append(GTK_BOX(body),localList);
-        if(current.share){
-            auto* head=listRow(0);
-            inset(GTK_WIDGET(head),0,0);
-            gtk_widget_add_css_class(gtk_widget_get_parent(GTK_WIDGET(head)),"tn-share-head");
-            auto* bar=GTK_BOX(gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6));gtk_box_append(head,GTK_WIDGET(bar));
-            auto* heading=label(bar,ui::share::folders.get(),"title-3");gtk_widget_set_hexpand(heading,TRUE);
-            auto* add=addButton=small(bar,ui::share::add.get(),"add");gtk_widget_add_css_class(add,"tn-primary");gtk_widget_set_valign(add,GTK_ALIGN_CENTER);
-            buttonIcon(add,ui::Icon::Add);gtk_widget_set_halign(add,GTK_ALIGN_END);
-            if(!current.shares.empty()){
-                for(size_t i=0;i<current.shares.size();++i)folderRow(i);
-            }else{
-                auto* empty=listRow(14);
-                if(current.note.empty()){
-                    label(empty,ui::share::noFolders.get(),"heading");label(empty,ui::share::emptyHint.get(),"dim-label");
-                }else label(empty,current.note.c_str(),"dim-label");
-            }
-            gtk_widget_add_css_class(gtk_widget_get_last_child(localList),"tn-last-folder");
-        }
         if(current.access){
             auto* row=listRow();
             auto* connection=gtk_widget_get_parent(GTK_WIDGET(row));
             gtk_widget_add_css_class(connection,"tn-connection");
-            if(current.share)gtk_widget_set_margin_top(connection,16);
+            if(current.share)gtk_widget_set_margin_bottom(connection,8);
             auto* slot=adaptive(row,6);
             auto* details=GTK_BOX(gtk_box_new(GTK_ORIENTATION_VERTICAL,4));gtk_box_append(slot,GTK_WIDGET(details));
             gtk_widget_set_hexpand(GTK_WIDGET(details),TRUE);
@@ -393,6 +384,24 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
                 gdk_clipboard_set_text(gtk_widget_get_clipboard(button),ui::share::webdavAddress);
                 pane->core->toast(ui::share::webdavCopied.get());
             }),this);
+        }
+        if(current.share){
+            auto* head=listRow(0);
+            inset(GTK_WIDGET(head),0,0);
+            gtk_widget_add_css_class(gtk_widget_get_parent(GTK_WIDGET(head)),"tn-share-head");
+            auto* bar=GTK_BOX(gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6));gtk_box_append(head,GTK_WIDGET(bar));
+            gtk_widget_set_halign(GTK_WIDGET(bar),GTK_ALIGN_END);
+            auto* add=addButton=small(bar,ui::share::add.get(),"add");gtk_widget_add_css_class(add,"tn-primary");gtk_widget_set_valign(add,GTK_ALIGN_CENTER);
+            buttonIcon(add,ui::Icon::Add);gtk_widget_set_halign(add,GTK_ALIGN_END);
+            if(!current.shares.empty()){
+                for(size_t i=0;i<current.shares.size();++i)folderRow(i);
+            }else{
+                auto* empty=listRow(14);
+                if(current.note.empty()){
+                    label(empty,ui::share::noFolders.get(),"heading");label(empty,ui::share::emptyHint.get(),"dim-label");
+                }else label(empty,current.note.c_str(),"dim-label");
+            }
+            gtk_widget_add_css_class(gtk_widget_get_last_child(localList),"tn-last-folder");
         }
     }
     void guide(){
@@ -417,7 +426,6 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
     }
     void closeForm(){
         entry=nullptr;
-        if(renameHint){gtk_box_remove(GTK_BOX(body),renameHint);renameHint=nullptr;}
         if(formRow&&localList){
             std::erase_if(adaptiveRows,[&](GtkWidget* row){return gtk_widget_is_ancestor(row,formRow);});
             gtk_list_box_remove(GTK_LIST_BOX(localList),formRow);
@@ -426,10 +434,11 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
         }
         formRow=nullptr;
     }
+    int firstFolder()const{return int(current.access)+int(current.share);}
     GtkBox* inlineForm(bool rename=false){
         closeForm();
         formRow=gtk_list_box_row_new();
-        int index=current.share?1:0;
+        int index=firstFolder();
         if(rename&&renameIndex>0){
             index=renameIndex;
             if(auto row=gtk_list_box_get_row_at_index(GTK_LIST_BOX(localList),index)){
@@ -457,20 +466,12 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
         if(row)gtk_widget_child_focus(GTK_WIDGET(row),GTK_DIR_TAB_BACKWARD);
     }
     void confirmStop(int index,const char* action){
-        if(!pending||formFlow||!current.share||index<1)return;
-        const size_t i=size_t(index-1);
+        if(!pending||formFlow||!current.share||index<firstFolder())return;
+        const size_t i=size_t(index-firstFolder());
         if(i>=current.shares.size()||string(action)!="stop:"+std::to_string(i))return;
-        const auto& share=current.shares[i];
         formFlow=true;renameIndex=index;
-        nativeForm=NativeForm::Stop;selected=size_t(index-1);
-        auto* form=inlineForm(true);
-        auto* title=label(form,(string(ui::share::stop.get())+" · "+share.name).c_str(),"heading");
-        gtk_label_set_max_width_chars(GTK_LABEL(title),1);
-        gtk_widget_set_hexpand(title,TRUE);
-        auto* path=label(form,share.path.c_str(),"dim-label");
-        gtk_label_set_max_width_chars(GTK_LABEL(path),1);
-        label(form,ui::share::stopHint.get());
-        auto* actions=adaptive(form,8);gtk_widget_set_halign(GTK_WIDGET(actions),GTK_ALIGN_END);
+        nativeForm=NativeForm::Stop;selected=i;
+        auto* actions=folderLine(inlineForm(true),i);
         auto* back=small(actions,tr("取消","Cancel"),"!back");
         auto* submit=small(actions,ui::share::confirmStop.get(),("!"+string(action)).c_str());
         gtk_widget_add_css_class(submit,"tn-share-danger");
@@ -523,14 +524,9 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
         gtk_accessible_update_property(GTK_ACCESSIBLE(entry),GTK_ACCESSIBLE_PROPERTY_LABEL,tr("共享名称","Share name"),-1);
         gtk_widget_set_hexpand(entry,TRUE);
         gtk_editable_set_width_chars(GTK_EDITABLE(entry),4);gtk_box_append(words,entry);gtk_editable_set_text(GTK_EDITABLE(entry),name.c_str());
-        auto* actions=adaptive(line,6);
-        gtk_widget_add_css_class(GTK_WIDGET(actions),"tn-share-actions");
-        gtk_orientable_set_orientation(GTK_ORIENTABLE(actions),stackActions?GTK_ORIENTATION_VERTICAL:GTK_ORIENTATION_HORIZONTAL);
-        gtk_widget_set_valign(GTK_WIDGET(actions),GTK_ALIGN_CENTER);
-        gtk_widget_set_halign(GTK_WIDGET(actions),GTK_ALIGN_END);
+        auto* actions=folderActions(line,add?GTK_ALIGN_CENTER:GTK_ALIGN_START);
         if(!add)singleLine(label(words,path.c_str(),"tn-folder-path"),PANGO_ELLIPSIZE_MIDDLE);
-        auto* hint=label(add?form:GTK_BOX(body),tr("共享名称：小写英文字母、数字、空格、下划线或括号","Share name: lowercase letters, digits, spaces, underscores or parentheses"),"dim-label");
-        if(!add)renameHint=hint;
+        if(add)label(form,tr("共享名称：小写英文字母、数字、空格、下划线或括号","Share name: lowercase letters, digits, spaces, underscores or parentheses"),"dim-label");
         if(add)label(form,tr("哪些设备能查看或修改取决于网络管理员设置的权限；本机无法列出所有获准用户。","The network administrator sets who can view or edit this folder. This device cannot list every permitted recipient."),"dim-label");
         small(actions,tr("取消","Cancel"),"!cancel");
         auto* submit=small(actions,add?tr("开始共享","Start sharing"):tr("保存","Save"),"!entry");gtk_widget_add_css_class(submit,"tn-primary");

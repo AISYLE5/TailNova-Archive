@@ -8,27 +8,18 @@ inline constexpr Label sections[]={{TN_TEXT("主页"),TN_TEXT("Home")},{TN_TEXT(
 inline constexpr int homeDeviceHeight=60,homeQuickHeight=38;
 inline constexpr int homeConnectionHeight=60,homeModeHeight=78;
 struct HomeLayout {
-    int connection,actions,clipboard,files,mode,hint,devices,bottom;
+    int connection,clipboard,files,mode,devices,bottom;
 };
 constexpr HomeLayout homeLayout(int count,int identityHeight){
-    const int actions=sectionTop+identityHeight+12;
-    const int clipboard=actions+44;
+    const int clipboard=sectionTop+identityHeight+12;
     const int files=clipboard+homeQuickHeight+8;
     const int mode=files+homeQuickHeight+12;
-    const int hint=mode+homeModeHeight;
-    const int devices=hint+28;
-    return {sectionTop,actions,clipboard,files,mode,hint,devices,devices+std::max(1,count)*homeDeviceHeight+16};
+    const int devices=mode+homeModeHeight;
+    return {sectionTop,clipboard,files,mode,devices,devices+std::max(1,count)*homeDeviceHeight+16};
 }
 constexpr int homeHeight(int count){
     return homeLayout(count,homeConnectionHeight).bottom;
 }
-inline Text modeHint(bool checked,bool compact){
-    if(checked)return compact?tr(TN_TEXT("仅发给勾选的设备"),TN_TEXT("Only checked devices")):
-        tr(TN_TEXT("仅发送给勾选且可接收此内容的设备。"),TN_TEXT("Send only to checked devices that can receive this content."));
-    return compact?tr(TN_TEXT("发送时另选在线设备"),TN_TEXT("Pick when sending")):
-        tr(TN_TEXT("每次发送时选择在线设备。"),TN_TEXT("Choose online devices each time you send."));
-}
-
 // A pending edit never replaces the last confirmed preference. Approval
 // of advertised routes is not exposed by NetworkPrefs.
 struct NetworkFeedback {
@@ -62,7 +53,6 @@ inline constexpr Label webdavCopied{TN_TEXT("WebDAV 地址已复制。"),TN_TEXT
 inline constexpr Label confirmStop{TN_TEXT("确认停止共享"),TN_TEXT("Confirm stop sharing")};
 inline constexpr Label stopHint{TN_TEXT("停止共享只撤销共享，不会删除本地文件。"),TN_TEXT("Devices will lose access. Local files will stay on this computer.")};
 inline constexpr Label add{TN_TEXT("添加文件夹"),TN_TEXT("Add folder")},
-    folders{TN_TEXT("共享文件夹"),TN_TEXT("Shared folders")},
     noFolders{TN_TEXT("还没有共享文件夹"),TN_TEXT("No shared folders yet")},
     emptyHint{TN_TEXT("添加一个文件夹，让网络中的设备访问它。"),TN_TEXT("Add a folder to make it available on your network.")},
     rename{TN_TEXT("重命名"),TN_TEXT("Rename")}, stop{TN_TEXT("停止共享"),TN_TEXT("Stop sharing")},

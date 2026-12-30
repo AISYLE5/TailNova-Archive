@@ -43,7 +43,6 @@
 	<string name="sign_in_needs_daemon">Start tailscaled first, from the Daemon section below.</string>
 
 	<!-- send -->
-	<string name="send_folder">Choose folder (ZIP)</string>
 	<string name="send_files">Choose files</string>
 	<string name="send_to">Send to %1$s</string>
 	<string name="send_to_n">Send to %1$d devices</string>
@@ -67,8 +66,6 @@
 	<string name="send_result_counts">Confirmed %1$d/%2$d · Failed %3$d\nUnconfirmed %4$d · Not sent %5$d</string>
 	<string name="send_uncertain_hint">Delivery of an unconfirmed item may already have completed. Check the recipient before resending.</string>
 	<string name="send_speed">%1$s/s</string>
-	<string name="send_background">Continue in background</string>
-	<string name="send_view_progress">View sending progress</string>
 	<string name="send_notification_channel">Sending</string>
 	<string name="send_notification_desc">Transfer progress, controls and results</string>
 	<string name="send_background_unavailable">Could not start background sending. Try again while TailNova is open.</string>
@@ -143,7 +140,6 @@
 	<string name="peer_online">Online</string>
 	<string name="peer_offline">Offline</string>
 	<string name="peer_offline_label">offline</string>
-	<string name="peer_offline_toast">That device is offline. It cannot receive files right now.</string>
 	<string name="state_no_internet">No internet</string>
 	<string name="send_no_online">No device online</string>
 	<string name="send_need_signin">Sign in to send</string>
@@ -315,27 +311,14 @@
 	<string name="update_installing">Installing…</string>
 	<string name="update_confirm">Update the core from %1$s to %2$s? The service will restart and connections may be interrupted.</string>
 	<string name="taildrop_review">Check the receive folder and saved files before retrying</string>
+	<string name="send_queued_files">Files: %1$d · %2$s</string>
 	<string name="send_queued">Queued</string>
-	<string name="send_jobs_count">%1$d transfer jobs</string>
 	<string name="send_queue_full">Transfer queue is full or the send could not start.</string>
 	<string name="send_skipped_targets">Skipping %1$d unavailable selected devices.</string>
 	<string name="send_no_eligible_file">No selected device can receive files now</string>
 	<string name="send_no_eligible_text">No selected device can receive text now</string>
 	<string name="send_account_changed">Account changed. Choose the recipients again.</string>
 	<string name="peer_selection_limit">Choose up to 32 devices.</string>
-	<string name="peer_capabilities">Files: %1$s · Text: %2$s</string>
-	<string name="peer_cap_ready">Ready</string>
-	<string name="peer_cap_denied">Unavailable</string>
-	<string name="peer_cap_identity">Identity unavailable</string>
-	<string name="peer_cap_owner">Different account</string>
-	<string name="peer_cap_tagged">Tagged device</string>
-	<string name="peer_cap_os">Unsupported OS</string>
-	<string name="peer_cap_protocol">Peer core protocol mismatch</string>
-	<string name="peer_cap_netmap">Network state unavailable</string>
-	<string name="peer_cap_stopped">Core not running</string>
-	<string name="peer_cap_ipv4">No usable IPv4 address</string>
-	<string name="peer_cap_policy">Policy disallows transfer</string>
-	<string name="peer_cap_api">Peer API unavailable</string>
 	<string name="peer_missing_count">%1$d saved devices not listed</string>
 	<string name="peer_remove_missing">Remove missing selections</string>
 	<string name="peer_remove_missing_body">Remove only the saved choices for devices not in the current device list?</string>
@@ -343,5 +326,4 @@
 	<string name="bypass_read_only">Last selected profile · read only while the core is stopped.</string>
 	<string name="bypass_profile_changed">The profile changed. Reopen the rule list.</string>
 	<string name="send_file_limit">Choose up to 2048 files per job (URI grant metadata limit: 512 KiB). Split larger batches.</string>
-    <string name="send_cancel_recipient">Cancel recipient</string>
 </resources>

@@ -74,7 +74,7 @@ public class MainActivity extends Activity {
 	/** peers ticked as send targets. */
 	private final Set<String> chosen = new LinkedHashSet<>();
 
-	private TextView statusView, offlineProgress;
+	private TextView statusView;
 	private View dotView;
 
 	private LinearLayout pSend, sendFooter;
@@ -263,10 +263,6 @@ public class MainActivity extends Activity {
 		setIntent(intent);
 		captureShare(intent);
 		tab(TAB_SEND);
-		if (resumed && SendService.OPEN.equals(intent.getAction())) {
-			intent.setAction(null);
-			openNotificationJob(intent);
-		}
 	}
 
 	@Override
@@ -313,12 +309,8 @@ public class MainActivity extends Activity {
 	protected void onResume() {
 		super.onResume();
 		resumed = true;
-		android.content.Intent intent = getIntent();
-		boolean openProgress = intent != null && SendService.OPEN.equals(intent.getAction());
-		if (openProgress) intent.setAction(null);
-		SendService.observeChanges(queueObserver);
-		onQueueChanged();
-		if (openProgress) openNotificationJob(intent);
+		SendService.observeChanges(clipboardObserver);
+		clipboard.reconcile();
 		schedulePagePreparation();
 		monitor.start();
 	}
@@ -328,8 +320,7 @@ public class MainActivity extends Activity {
 		super.onPause();
 		resumed = false;
 		if (pullRefresh != null) pullRefresh.reset();
-		SendService.detachChanges(queueObserver);
-		detachSend();
+		SendService.detachChanges(clipboardObserver);
 		ui.removeCallbacks(preparePage);
 		monitor.stop();
 	}
@@ -339,8 +330,7 @@ public class MainActivity extends Activity {
 		super.onDestroy();
 		if (draft.owner.get() == this) draft.owner.clear();
 		if (pullRefresh != null) pullRefresh.reset();
-		SendService.detachChanges(queueObserver);
-		detachSend();
+		SendService.detachChanges(clipboardObserver);
 		if (!isChangingConfigurations() && !draftTransferred) { draft.closed = true; draft.images.request(); releasePending(); }
 		ui.removeCallbacksAndMessages(null);
 	}
@@ -746,7 +736,6 @@ public class MainActivity extends Activity {
 		status = st;
 		Store.observeReceive(getApplicationContext(), st.optString("receiveDir"));
 		if (openInbox && resumed && !Store.receivePath().isEmpty()) { openInbox = false; openTaildropFolder(); }
-		offlineProgress = null;
 		if (pageAvailability != PageAvailability.READY) {
 			pSend.setGravity(Gravity.NO_GRAVITY);
 			pageAvailability = PageAvailability.READY;
@@ -982,10 +971,6 @@ public class MainActivity extends Activity {
 		olp.leftMargin = dp(8);
 		olp.rightMargin = dp(8);
 		box.addView(open, olp);
-		offlineProgress = Ui.tonal(this, "");
-		offlineProgress.setOnClickListener(v -> showJobs());
-		box.addView(offlineProgress, new LinearLayout.LayoutParams(-1, dp(48)));
-		updateOfflineProgress();
 
 		if (noRoot) {
 			TextView back = new TextView(this);
@@ -1036,7 +1021,7 @@ public class MainActivity extends Activity {
 			content = pending = null;
 			pendingCount = null;
 			peerAdapter.submit(java.util.Collections.emptyList());
-			sendBtn = progressBtn = missingBtn = null;
+			sendBtn = missingBtn = null;
 		}
 
 		private final PeerAdapter peerAdapter = new PeerAdapter();
@@ -1046,7 +1031,7 @@ public class MainActivity extends Activity {
 		private TextView pendingCount;
 		private int buttonIcon;
 		private boolean footerSignedIn;
-		private TextView sendBtn, progressBtn, missingBtn;
+		private TextView sendBtn, missingBtn;
 		private void build() {
 
 			int card = daemonUp(status) ? (signedIn(status) ? 0 : R.string.not_signed_in)
@@ -1083,9 +1068,6 @@ public class MainActivity extends Activity {
 			LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
 					ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
 			content.addView(sendBtn, slp);
-			progressBtn = Ui.tonal(MainActivity.this, getString(R.string.send_view_progress));
-			progressBtn.setOnClickListener(v -> showJobs());
-			content.addView(progressBtn, new LinearLayout.LayoutParams(-1, dp(48)));
 			missingBtn = Ui.tonal(MainActivity.this, "");
 			missingBtn.setOnClickListener(v -> {
 				String expected = account();
@@ -1298,7 +1280,6 @@ public class MainActivity extends Activity {
 			final TextView name = Ui.label(MainActivity.this, "", 15.5f, Theme.text);
 			final TextView address = Ui.label(MainActivity.this, "", 13f, Theme.text2);
 			final TextView state = Ui.label(MainActivity.this, "", 13f, Theme.text2);
-			final TextView capabilities = Ui.label(MainActivity.this, "", 12f, Theme.text2);
 			final Ui.Toggle toggle = Ui.toggle(MainActivity.this, false);
 			final ImageView send;
 			Api.Peer item;
@@ -1318,8 +1299,6 @@ public class MainActivity extends Activity {
 					if (label != name) label.setPadding(0, dp(3), 0, 0);
 					labels.addView(label);
 				}
-				capabilities.setPadding(0, dp(3), 0, 0);
-				labels.addView(capabilities);
 				row.addView(labels, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 				row.addView(toggle);
 				send = (ImageView) iconButton(R.drawable.ic_send, Theme.accent, R.string.send,
@@ -1362,7 +1341,6 @@ public class MainActivity extends Activity {
 				send.setEnabled(p.file && selectable);
 				send.setAlpha(send.isEnabled() ? 1f : 0.35f);
 				send.setColorFilter(send.isEnabled() ? Theme.accent : Theme.hint);
-				capabilities.setText(getString(R.string.peer_capabilities, capability(p, false), capability(p, true)));
 				String when = up ? "" : lastSeenLabel(p.lastSeen);
 				address.setText(p.ip + (p.os.isEmpty() ? "" : "  ·  " + p.os));
 				state.setTextColor(up ? Theme.success : Theme.text2);
@@ -1412,13 +1390,8 @@ public class MainActivity extends Activity {
 			if (hasFiles && n == 1) setText(sendBtn, getString(R.string.send_to, only.name));
 			else if (hasFiles && n > 1) setText(sendBtn, getString(R.string.send_to_n, n));
 			else if (!signedIn(status)) setText(sendBtn, getString(R.string.send_need_signin));
-			else if (n == 0) setText(sendBtn, getString(chosen.isEmpty() ? R.string.pick_a_device : R.string.send_no_eligible_file));
+			else if (chosen.isEmpty()) setText(sendBtn, getString(R.string.pick_a_device));
 			else setText(sendBtn, getString(R.string.send_files));
-			if (progressBtn != null) {
-				int jobs = SendService.jobs().size();
-				progressBtn.setVisibility(jobs == 0 ? View.GONE : View.VISIBLE);
-				setText(progressBtn, getString(R.string.send_jobs_count, jobs));
-			}
 			if (missingBtn != null) {
 				missingBtn.setVisibility(missing > 0 && selectionAccount.equals(account()) && !account().isEmpty() ? View.VISIBLE : View.GONE);
 				setText(missingBtn, getString(R.string.peer_missing_count, missing));
@@ -1463,36 +1436,6 @@ public class MainActivity extends Activity {
 		return ClipRequest.validSession(value) ? value : "";
 	}
 
-	private String capability(Api.Peer p, boolean text) {
-		if (text ? p.text : p.file) return getString(R.string.peer_cap_ready);
-		if (p.key.isEmpty()) return getString(R.string.peer_cap_identity);
-		int reason = p.online ? R.string.peer_cap_denied : R.string.peer_offline_label;
-		if (text) {
-			switch (p.textReason) {
-				case "stopped": reason = R.string.peer_cap_stopped; break;
-				case "offline": reason = R.string.peer_offline_label; break;
-				case "identity": reason = R.string.peer_cap_identity; break;
-				case "other-account": reason = R.string.peer_cap_owner; break;
-				case "tagged": reason = R.string.peer_cap_tagged; break;
-				case "unsupported-os": reason = R.string.peer_cap_os; break;
-				case "unsupported-protocol": reason = R.string.peer_cap_protocol; break;
-				case "no-ipv4": reason = R.string.peer_cap_ipv4; break;
-			}
-		} else {
-			switch (p.fileReason) {
-				case 2: reason = R.string.peer_cap_netmap; break;
-				case 3: reason = R.string.peer_cap_stopped; break;
-				case 4: reason = R.string.peer_cap_policy; break;
-				case 5: reason = R.string.peer_offline_label; break;
-				case 6: reason = R.string.peer_cap_identity; break;
-				case 7: reason = R.string.peer_cap_os; break;
-				case 8: reason = R.string.peer_cap_api; break;
-				case 9: reason = R.string.peer_cap_owner; break;
-			}
-		}
-		return getString(reason);
-	}
-
 	private List<Api.Peer> currentTextTargets() {
 		List<Api.Peer> selected = new ArrayList<>();
 		for (String key : chosen) {
@@ -1502,86 +1445,10 @@ public class MainActivity extends Activity {
 		return selected;
 	}
 
-	private SendService.Job observedSend;
-	private TransferDialog sendDialog;
-	private final java.util.function.Consumer<SendService.State> sendObserver = this::onSendState;
-	private final Runnable queueObserver = this::onQueueChanged;
+	private final Runnable clipboardObserver = clipboard::reconcile;
 
-	private void sendStarted(SendService.Job job) {
+	private void sendStarted() {
 		android.widget.Toast.makeText(this, R.string.send_queued, android.widget.Toast.LENGTH_SHORT).show();
-		onQueueChanged();
-	}
-
-	private void onQueueChanged() {
-		for (SendService.Job job : SendService.jobs()) {
-			if (job.state.finished) clipboard.complete(job, job.state);
-		}
-		clipboard.reconcile();
-		sendPage.updateButton();
-		updateOfflineProgress();
-	}
-
-	private void updateOfflineProgress() {
-		if (offlineProgress == null) return;
-		int count = SendService.jobs().size();
-		offlineProgress.setVisibility(count > 0 ? View.VISIBLE : View.GONE);
-		setText(offlineProgress, getString(R.string.send_jobs_count, count));
-	}
-
-	private void openNotificationJob(Intent intent) {
-		SendService.Job job = SendService.find(SendService.notificationJob(intent));
-		if (job != null) openJob(job);
-		else showJobs();
-	}
-
-	private void showJobs() {
-		List<SendService.Job> jobs = SendService.jobs();
-		if (jobs.isEmpty()) return;
-		if (jobs.size() == 1) { openJob(jobs.get(0)); return; }
-		CharSequence[] labels = new CharSequence[jobs.size()];
-		for (int i = 0; i < jobs.size(); i++) {
-			SendService.Job j = jobs.get(i);
-			labels[i] = getString(j.lane == SendQueue.TEXT ? R.string.clip_send : R.string.send_files)
-					+ " · " + getString(j.state.heading) + (j.state.label.isEmpty() ? "" : " · " + j.state.label);
-		}
-		Sheet.choice(this, getString(R.string.send_jobs_count, jobs.size()), labels, -1, i -> openJob(jobs.get(i)));
-	}
-
-	private void openJob(SendService.Job job) {
-		if (job == null || isDestroyed() || isFinishing()) return;
-		if (job.state.finished) {
-			Sheet.info(this, getString(job.state.heading), job.state.label
-					+ (job.state.detail == null ? "" : "\n" + job.state.detail));
-			job.consume();
-			onQueueChanged();
-			return;
-		}
-		detachSend();
-		observedSend = job;
-		sendDialog = new TransferDialog(this, job, this::dismissJobDialog);
-		job.observe(sendObserver);
-	}
-
-	private void hideSendDialog() {
-		if (sendDialog != null) sendDialog.dismiss();
-		sendDialog = null;
-	}
-
-	private void dismissJobDialog() {
-		if (observedSend != null && observedSend.state.finished) observedSend.consume();
-		detachSend();
-		onQueueChanged();
-	}
-
-	private void detachSend() {
-		if (observedSend != null) observedSend.detach(sendObserver);
-		observedSend = null;
-		hideSendDialog();
-	}
-
-	private void onSendState(SendService.State state) {
-		if (sendDialog != null) sendDialog.render(state);
-		if (state.finished) sendPage.updateButton();
 	}
 
 	private void onSendPressed() {
@@ -1650,33 +1517,25 @@ public class MainActivity extends Activity {
 		}
 		String expectedAccount = account(), expectedSession = session();
 		if (expectedAccount.isEmpty() || expectedSession.isEmpty()) return;
-		Sheet.choice(this, getString(R.string.send),
-				new String[]{getString(R.string.send_files), getString(R.string.send_folder)}, -1,
-				which -> openSendPicker(ids, expectedAccount, expectedSession, which == 1));
-	}
-
-	private void clearPick() {
-		lastPick.clear();
-		lastPickAccount = lastPickSession = "";
-	}
-
-	private void openSendPicker(List<String> ids, String expectedAccount, String expectedSession, boolean folder) {
 		lastPickAccount = expectedAccount;
 		lastPickSession = expectedSession;
 		lastPick.clear();
 		lastPick.addAll(ids);
-		Intent i = new Intent(folder ? Intent.ACTION_OPEN_DOCUMENT_TREE : Intent.ACTION_OPEN_DOCUMENT);
-		if (!folder) {
-			i.addCategory(Intent.CATEGORY_OPENABLE);
-			i.setType("*/*");
-			i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-		}
+		Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+				.addCategory(Intent.CATEGORY_OPENABLE)
+				.setType("*/*")
+				.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
 		try {
 			startActivityForResult(i, REQ_PICK);
 		} catch (Exception e) {
 			clearPick();
 			toast(getString(R.string.no_picker));
 		}
+	}
+
+	private void clearPick() {
+		lastPick.clear();
+		lastPickAccount = lastPickSession = "";
 	}
 
 	@Override
@@ -1737,7 +1596,7 @@ public class MainActivity extends Activity {
 			toast(getString(R.string.send_queue_full));
 			return false;
 		}
-		sendStarted(job);
+		sendStarted();
 		return true;
 	}
 

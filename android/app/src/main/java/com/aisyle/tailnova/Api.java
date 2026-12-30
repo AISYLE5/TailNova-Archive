@@ -114,17 +114,16 @@ final class Api {
 	static final class Peer {
 		final String id, key, name, ip, os;
 		final boolean online, file, text;
-		final int fileReason;
-		final String textReason, lastSeen;
+		final String lastSeen;
 
 		boolean sameAs(Peer p) {
 			return p != null && id.equals(p.id) && key.equals(p.key) && name.equals(p.name) && ip.equals(p.ip)
 					&& os.equals(p.os) && online == p.online && file == p.file && text == p.text
-					&& fileReason == p.fileReason && textReason.equals(p.textReason) && lastSeen.equals(p.lastSeen);
+					&& lastSeen.equals(p.lastSeen);
 		}
 
 		Peer(String id, String key, String name, String ip, String os, boolean online,
-				boolean file, boolean text, int fileReason, String textReason, String lastSeen) {
+				boolean file, boolean text, String lastSeen) {
 			this.id = id;
 			this.key = ClipRequest.validKey(key) && key.endsWith(":" + id) ? key : "";
 			this.name = name;
@@ -133,8 +132,6 @@ final class Api {
 			this.online = online;
 			this.file = file && online && !this.key.isEmpty();
 			this.text = text && online && !this.key.isEmpty();
-			this.fileReason = fileReason;
-			this.textReason = textReason;
 			this.lastSeen = lastSeen;
 		}
 	}
@@ -164,7 +161,7 @@ final class Api {
 					ip,
 					p.optString("os", ""),
 					p.optBoolean("online", false), p.optBoolean("file"), p.optBoolean("text"),
-					p.optInt("fileReason", -1), p.optString("textReason"), p.optString("lastSeen", "")));
+					p.optString("lastSeen", "")));
 		}
 		return out;
 	}

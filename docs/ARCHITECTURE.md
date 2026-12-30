@@ -59,8 +59,8 @@ flowchart TB
 
 ### 发送与接收
 
-- 发送页支持独立的文件与文本能力选择，按稳定本机账号记忆目标（包含离线设备）。[SendService](../android/app/src/main/java/com/aisyle/tailnova/SendService.java) 与 [SendQueue](../android/app/src/main/java/com/aisyle/tailnova/SendQueue.java) 使用文件/文本双 FIFO 通道，共享 32 个目标和 128 MiB 内存负载预算；每任务最多 2048 个 URI，并限制 Binder 授权元数据。任务绑定账号、核心会话和目标，单个前台服务显示通知，按需持有可续期唤醒锁，完成后释放。Activity 退出不打断任务。
-- [Stage](../android/app/src/main/java/com/aisyle/tailnova/Stage.java) 对单目标已知长度内容直接发送；多目标仅在确认同一不可变密封文件时避免暂存，普通可变或未知长度来源安全暂存一次；文件提供器由有界隔离 worker 读取，超时不会阻塞其他通道，临时文件计入磁盘预算。SAF 文件夹 ZIP 限制 10 万项及 32 MiB 总路径，已压缩文件使用低开销存储策略，剪贴板图片转 PNG。[核心文件接口](../tools/android/core/bridge/file_android.go) 按当前账号、稳定节点 ID 和 Taildrop 权限校验，LocalAPI 响应确认完成。
+- 发送页显示设备在线状态，发送前按内容类型检查接收能力，按稳定本机账号记忆目标（包含离线设备）。[SendService](../android/app/src/main/java/com/aisyle/tailnova/SendService.java) 与 [SendQueue](../android/app/src/main/java/com/aisyle/tailnova/SendQueue.java) 使用文件/文本双 FIFO 通道，共享 32 个目标和 128 MiB 内存负载预算；每任务最多 2048 个 URI，并限制 Binder 授权元数据。任务绑定账号、核心会话和目标，单个前台服务为每个任务提供独立的进度和取消通知，按需持有可续期唤醒锁，完成后释放。Activity 退出不打断任务。
+- [Stage](../android/app/src/main/java/com/aisyle/tailnova/Stage.java) 对单目标已知长度内容直接发送；多目标仅在确认同一不可变密封文件时避免暂存，普通可变或未知长度来源安全暂存一次；文件提供器由有界隔离 worker 读取，超时不会阻塞其他通道，临时文件计入磁盘预算。Android 支持多选文件和发送剪贴板图片，图片转为 PNG。[核心文件接口](../tools/android/core/bridge/file_android.go) 按当前账号、稳定节点 ID 和 Taildrop 权限校验，LocalAPI 响应确认完成。
 - 文本通过 [ClipSubmit](../android/app/src/main/java/com/aisyle/tailnova/ClipSubmit.java) 和 [ClipBatch](../android/app/src/main/java/com/aisyle/tailnova/ClipBatch.java) 依次提交独立任务 ID；入队或完成回执丢失时关闭旧通道并查询原 ID，不重复提交正文。核心文本通道保留独立的有界队列及账号、目标与正文摘要绑定的任务 ID，保留有界的近期结果及取消记录。文件和文本均使用独立 TN1 取消请求；取消不能撤回已确认送达的内容。
 - [收件实现](../tools/android/core/bridge/delivery_android.go) 只使用共享私有 inbox；不再保留全局直接收件目录及 Guard 扫描。新文件完成、核心就绪及账号事件触发导出，失败才进行有界重试。明确记录临时/目标文件身份、发布及确认事务，数据和目标目录持久化后才删除源；恢复按稳定 item ID 重试而非名称。收件按页处理，目录权威值为核心配置。APK 只允许系统 SAF 选择的实际读写授权（默认 Downloads 子目录例外），持久记录新旧授权以便崩溃后恢复；Root 再限制为所有者公共存储及合法 removable volume，不进入其他用户或受保护目录。恢复验证实际文件内容，失效目录可重新复制同一 ID，不按名称删除。
 

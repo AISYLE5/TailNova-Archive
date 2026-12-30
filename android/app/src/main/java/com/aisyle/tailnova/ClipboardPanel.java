@@ -10,14 +10,13 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.function.Supplier;
 import java.util.function.BiConsumer;
-import java.util.function.Consumer;
 import java.util.List;
 import java.util.ArrayList;
 import android.net.Uri;
 
 final class ClipboardPanel {
 	private final Activity activity;
-	private final Consumer<SendService.Job> started;
+	private final Runnable started;
 	private final Supplier<List<Api.Peer>> targets;
 	private final Supplier<String> account, session;
 	private final java.util.function.IntSupplier selectedCount;
@@ -25,7 +24,7 @@ final class ClipboardPanel {
 	private String sharedText;
 
 	ClipboardPanel(Activity activity, Supplier<String> account, Supplier<String> session, Supplier<List<Api.Peer>> targets,
-			java.util.function.IntSupplier selectedCount, BiConsumer<List<Uri>, Boolean> files, Consumer<SendService.Job> started) {
+			java.util.function.IntSupplier selectedCount, BiConsumer<List<Uri>, Boolean> files, Runnable started) {
 		this.activity = activity;
 		this.started = started;
 		this.targets = targets;
@@ -37,7 +36,7 @@ final class ClipboardPanel {
 	private void toast(String text) { Snack.show(activity, text); }
 
 	private EditText clipInput;
-	private final java.util.Map<String, String> submitted = new java.util.HashMap<>();
+	private final java.util.Map<SendService.Job, String> submitted = new java.util.HashMap<>();
 
 	void attach(LinearLayout panel) {
 		if (clipInput == null) {
@@ -145,15 +144,17 @@ final class ClipboardPanel {
 		}
 		int skipped = selectedCount.getAsInt() - selected.size();
 		if (skipped > 0) toast(activity.getString(R.string.send_skipped_targets, skipped));
-		submitted.put(job.id, text);
-		started.accept(job);
+		submitted.put(job, text);
+		started.run();
 	}
 
-	void reconcile() { submitted.keySet().removeIf(id -> SendService.find(id) == null); }
-
-	void complete(SendService.Job job, SendService.State state) {
-		String text = submitted.remove(job.id);
-		if (state.success && job.account.equals(account.get()) && job.session.equals(session.get()) && clipInput != null && text != null
-				&& text.contentEquals(clipInput.getText())) clipInput.setText("");
+	void reconcile() {
+		submitted.entrySet().removeIf(entry -> {
+			SendService.Job job = entry.getKey();
+			if (!job.state.finished) return false;
+			if (job.state.success && job.account.equals(account.get()) && job.session.equals(session.get())
+					&& clipInput != null && entry.getValue().contentEquals(clipInput.getText())) clipInput.setText("");
+			return true;
+		});
 	}
 }

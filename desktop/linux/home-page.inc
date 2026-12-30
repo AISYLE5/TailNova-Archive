@@ -38,12 +38,6 @@ GtkWidget* makeHome(Core& core,GtkWidget* page){
     gtk_box_append(GTK_BOX(page),card);
     auto* actions=core.homeActions=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);
     gtk_widget_set_margin_top(actions,6);
-    auto* summary=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);
-    gtk_widget_set_hexpand(summary,TRUE);gtk_widget_set_valign(summary,GTK_ALIGN_CENTER);
-    gtk_box_append(GTK_BOX(summary),textLabel(ui::devicesLabel.get(),"title-3"));
-    auto* count=textLabel("","tn-meta");core.heroCounts.push_back(count);
-    gtk_box_append(GTK_BOX(summary),count);
-    gtk_box_append(GTK_BOX(actions),summary);
     auto* send=core.homeSend=button(ui::send.get(),G_CALLBACK(+[](GtkButton*,gpointer p){
         static_cast<Core*>(p)->requestSend({}, {},true);
     }),&core,"suggested-action");
@@ -105,10 +99,6 @@ GtkWidget* makeHome(Core& core,GtkWidget* page){
     core.checkedMode=makeMode(ui::sendChecked,SendMode::Checked);
     gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(core.checkedMode),GTK_TOGGLE_BUTTON(core.chooseMode));
     gtk_box_append(GTK_BOX(options),mode);
-    auto* hint=core.modeHint=gtk_label_new("");gtk_label_set_xalign(GTK_LABEL(hint),0);
-    gtk_label_set_wrap(GTK_LABEL(hint),TRUE);gtk_label_set_wrap_mode(GTK_LABEL(hint),PANGO_WRAP_WORD_CHAR);
-    gtk_widget_add_css_class(hint,"tn-meta");gtk_widget_set_hexpand(hint,TRUE);
-    gtk_box_append(GTK_BOX(options),hint);
     core.emptyDevices=adw_action_row_new();
     auto settings=gtk_button_new_with_label(ui::sections[int(ui::Page::Settings)].get());
     gtk_widget_set_valign(settings,GTK_ALIGN_CENTER);
@@ -159,10 +149,6 @@ void updateHome(Core& c){
     bool canSend=checked?c.model.state==ui::State::Connected:c.model.available();
     gtk_widget_set_sensitive(c.homeSend,canSend);
     gtk_widget_set_sensitive(c.homeFiles,checked?c.model.state==ui::State::Connected:c.model.available(false));
-    gtk_label_set_text(GTK_LABEL(c.modeHint),ui::modeHint(checked,c.compactLayout));
-    auto totals=c.model.onlineSummary();
-    gtk_label_set_text(GTK_LABEL(c.heroCounts.front()),totals.c_str());
-    gtk_widget_set_visible(c.heroCounts.front(),!c.model.busy()&&c.model.signedIn);
     auto list=GTK_LIST_BOX(c.homeDevices);
     gtk_widget_set_visible(c.emptyDevices,!c.model.totalCount());
     auto settings=GTK_WIDGET(g_object_get_data(G_OBJECT(c.emptyDevices),"tn-sign-in-settings"));
@@ -185,11 +171,11 @@ void updateHome(Core& c){
             if(!widget.shown||widget.shown->mobile!=d.mobile)setIcon(icon,ui::deviceIcon(d.mobile));
             if(d.online)gtk_widget_remove_css_class(icon,"offline");else gtk_widget_add_css_class(icon,"offline");
             adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row),d.label.c_str());
-            const auto state=d.capabilityLabel();
-            adw_action_row_set_subtitle(ADW_ACTION_ROW(row),state.c_str());
+            const auto state=d.presence();
+            adw_action_row_set_subtitle(ADW_ACTION_ROW(row),state);
             const auto desc=d.fullLabel();
             gtk_widget_set_tooltip_text(row,desc.c_str());
-            gtk_accessible_update_property(GTK_ACCESSIBLE(row),GTK_ACCESSIBLE_PROPERTY_DESCRIPTION,state.c_str(),-1);
+            gtk_accessible_update_property(GTK_ACCESSIBLE(row),GTK_ACCESSIBLE_PROPERTY_DESCRIPTION,state,-1);
             gtk_accessible_update_property(GTK_ACCESSIBLE(peerSwitch),GTK_ACCESSIBLE_PROPERTY_LABEL,desc.c_str(),-1);
             widget.shown=d;
         }

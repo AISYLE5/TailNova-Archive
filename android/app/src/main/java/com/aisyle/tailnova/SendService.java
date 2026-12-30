@@ -24,11 +24,9 @@ import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.UUID;
-import java.util.function.Consumer;
 
 /** A foreground service exists only for an active user-initiated send. */
 public final class SendService extends Service {
-	static final String OPEN = "com.aisyle.tailnova.SEND_PROGRESS";
 	private static final String START = "com.aisyle.tailnova.SEND_START", CANCEL = "com.aisyle.tailnova.SEND_CANCEL";
 	private static final String CHANNEL = "sending", EXTRA_ID = "job";
 	private static final int NOTIFICATION = 2;
@@ -42,9 +40,7 @@ public final class SendService extends Service {
 	private static final long WAKE_MS = 30 * 60 * 1000L;
 	private final Runnable renewWake = this::holdWake;
 	private PowerManager.WakeLock wake;
-	private long lastNotice;
 	private int latestStartId;
-	private State lastState;
 
 	static final class State {
 		final int heading;
@@ -100,22 +96,16 @@ public final class SendService extends Service {
 	@FunctionalInterface
 	private interface Work { void run(Context ctx, Job job); }
 
-	static final class Recipient {
-		final String token, label;
-		final SendCancellation cancel = new SendCancellation();
-		volatile boolean finished;
-		Recipient(ClipBatch.Target target) { token = target.id; label = target.label; }
-	}
 	static final class Job {
 		final String id = UUID.randomUUID().toString(), account, session;
 		final int lane, recipients;
 		final long cost;
 		final SendCancellation cancel = new SendCancellation();
-		final LinkedHashMap<String, Recipient> targets = new LinkedHashMap<>();
+		private long lastNotice;
+		private State lastState;
 		State state;
 		private Work work;
 		private Runnable discard;
-		private Consumer<State> observer;
 		private boolean ready;
 		private State pending;
 		private boolean posted, terminalPosted;
@@ -126,36 +116,18 @@ public final class SendService extends Service {
 						previous.amount, previous.total, -1, false, false, false));
 		};
 
-		Job(String account, String session, int lane, List<ClipBatch.Target> recipients, long cost, State initial, Work work, Runnable discard) {
+		Job(String account, String session, int lane, int recipients, long cost, State initial, Work work, Runnable discard) {
 			this.account = account; this.session = session;
 			this.lane = lane;
-			this.recipients = recipients.size();
-			for (ClipBatch.Target target : recipients) targets.put(target.id, new Recipient(target));
+			this.recipients = recipients;
 			this.cost = cost;
 			this.state = initial;
 			this.work = work;
 			this.discard = discard;
 		}
 
-		void observe(Consumer<State> observer) { this.observer = observer; observer.accept(state); }
-		void detach(Consumer<State> observer) { if (this.observer == observer) this.observer = null; }
-		void consume() { if (state.finished) jobs.remove(id, this); observer = null; }
-
-		List<Recipient> cancellableRecipients() {
-			List<Recipient> result = new ArrayList<>();
-			if (!state.finished) for (Recipient target : targets.values())
-				if (!target.finished && !target.cancel.requested()) result.add(target);
-			return result;
-		}
-		void cancelRecipient(Recipient recipient) {
-			if (state.finished || recipient.finished || !recipient.cancel.request()) return;
-			if (cancellableRecipients().isEmpty()) requestCancel();
-			else if (observer != null) observer.accept(state);
-		}
-		Recipient recipient(String token) { return targets.get(token); }
 		void requestCancel() {
 			if (state.finished || !cancel.request()) return;
-			for (Recipient recipient : targets.values()) recipient.cancel.request();
 			deliver(State.phase(R.string.send_cancelling, state.label, state.detail));
 			if (!queue.running(id)) cancelQueued();
 		}
@@ -193,35 +165,23 @@ public final class SendService extends Service {
 			if (!next.finished && next.rate >= 0) MAIN.postDelayed(expireRate, 2500);
 			if (next.finished) {
 				queue.finish(id);
+				jobs.remove(id);
+				lastState = null;
 				work = null; discard = null;
 			}
 			if (live != null) live.changed(this, next);
-			Consumer<State> listener = observer;
-			if (listener != null) listener.accept(next);
-			if (next.finished) { pruneFinished(); notifyChanged(); }
+			if (next.finished && lane == SendQueue.TEXT && changedListener != null) changedListener.run();
 		}
 	}
 
-	static Job current() {
-		for (Job j : jobs.values()) if (!j.state.finished && queue.running(j.id)) return j;
-		for (Job j : jobs.values()) if (!j.state.finished) return j;
+	private static Job current() {
+		for (Job j : jobs.values()) if (queue.running(j.id)) return j;
+		for (Job j : jobs.values()) if (j.ready) return j;
 		return null;
 	}
-	static Job find(String id) { return id == null ? null : jobs.get(id); }
-	static List<Job> jobs() { return new ArrayList<>(jobs.values()); }
-	static boolean busy() { return queue.size() != 0; }
-	static boolean fits(int recipients, long cost) { return queue.fits(recipients, cost); }
+	private static boolean busy() { return queue.size() != 0; }
 	static void observeChanges(Runnable observer) { changedListener = observer; }
 	static void detachChanges(Runnable observer) { if (changedListener == observer) changedListener = null; }
-	private static void notifyChanged() { if (changedListener != null) changedListener.run(); }
-	private static void pruneFinished() {
-		int finished = 0;
-		for (Job j : jobs.values()) if (j.state.finished) finished++;
-		java.util.Iterator<Job> it = jobs.values().iterator();
-		while (finished > 8 && it.hasNext()) {
-			if (it.next().state.finished) { it.remove(); finished--; }
-		}
-	}
 
 	private static List<Api.Peer> eligible(String account, List<Api.Peer> selected, boolean text) {
 		List<Api.Peer> result = new ArrayList<>();
@@ -237,7 +197,7 @@ public final class SendService extends Service {
 		long cost = 0;
 		for (Api.Peer p : peers) {
 			cost += 512L + 2L * ((long) p.id.length() + p.key.length() + p.name.length()
-					+ p.ip.length() + p.os.length() + p.lastSeen.length() + p.textReason.length());
+					+ p.ip.length() + p.os.length() + p.lastSeen.length());
 		}
 		return cost;
 	}
@@ -247,12 +207,18 @@ public final class SendService extends Service {
 		if (unique.size() > SendQueue.MAX_FILES) return false;
 		long grantBytes = 0;
 		for (Uri uri : unique) {
-			if (uri == null) return false;
+			if (uri == null || (android.provider.DocumentsContract.isTreeUri(uri)
+					&& uri.getPathSegments().size() == 2)) return false;
 			if ("content".equals(uri.getScheme())) grantBytes += 128L + 2L * uri.toString().length();
 			else if (!"file".equals(uri.getScheme())) return false;
 			if (grantBytes > SendQueue.MAX_GRANT_BYTES) return false;
 		}
 		return SendQueue.validFiles(unique.size(), grantBytes);
+	}
+
+	private static String destination(Context context, List<Api.Peer> peers) {
+		return peers.size() == 1 ? context.getString(R.string.send_to, peers.get(0).name)
+				: context.getString(R.string.send_to_n, peers.size());
 	}
 
 	static Job files(Context context, String account, String session, List<Uri> uris, List<Api.Peer> selected) {
@@ -268,10 +234,8 @@ public final class SendService extends Service {
 				cost += Stage.charged(new File(uri.getPath())) ? 0 : new File(uri.getPath()).length(); // image draft budget transfers with input
 			if (cost > SendQueue.MAX_BYTES) return null;
 		}
-		List<ClipBatch.Target> recipients = new ArrayList<>();
-		for (Api.Peer peer : peers) recipients.add(new ClipBatch.Target(ClipRequest.target(session, account, peer.key), peer.name, true));
-		Job job = new Job(account, session, SendQueue.FILE, recipients, cost,
-				State.phase(R.string.send_queued, context.getString(R.string.send_files), null),
+		Job job = new Job(account, session, SendQueue.FILE, peers.size(), cost,
+				State.phase(R.string.send_queued, context.getString(R.string.send_queued_files, files.size(), destination(context, peers)), null),
 				(ctx, self) -> sendFiles(ctx, self, files, peers),
 				() -> { for (Uri uri : files) Stage.discardInput(app, uri); });
 		Intent start = new Intent(context, SendService.class).setAction(START).putExtra(EXTRA_ID, job.id);
@@ -293,8 +257,8 @@ public final class SendService extends Service {
 		List<ClipBatch.Target> targets = new ArrayList<>();
 		for (Api.Peer peer : peers) targets.add(new ClipBatch.Target(ClipRequest.target(session, account, peer.key), peer.name, true));
 		long cost = peerCost(peers) + (long) text.length() * 5; // text + UTF-8 wire buffer
-		Job job = new Job(account, session, SendQueue.TEXT, targets, cost,
-				State.phase(R.string.send_queued, context.getString(R.string.clip_send), null),
+		Job job = new Job(account, session, SendQueue.TEXT, targets.size(), cost,
+				State.phase(R.string.send_queued, context.getString(R.string.clip_send) + " · " + destination(context, peers), null),
 				(ctx, self) -> sendTexts(ctx, self, targets, text), null);
 		return start(context, new Intent(context, SendService.class).setAction(START).putExtra(EXTRA_ID, job.id), job);
 	}
@@ -320,7 +284,7 @@ public final class SendService extends Service {
 
 	@Override public int onStartCommand(Intent intent, int flags, int startId) {
 		latestStartId = startId;
-		Job job = intent == null ? null : find(intent.getStringExtra(EXTRA_ID));
+		Job job = intent == null ? null : jobs.get(intent.getStringExtra(EXTRA_ID));
 		Context ctx = AppLanguage.localized(getApplicationContext());
 		if (intent != null && CANCEL.equals(intent.getAction())) {
 			if (job != null) job.requestCancel();
@@ -346,7 +310,8 @@ public final class SendService extends Service {
 		try {
 			if (!foreground) {
 				createChannel(ctx);
-				startForeground(NOTIFICATION, notification(ctx, job, job.state, true));
+				startForeground(NOTIFICATION, notification(ctx, job));
+				noticeJob = job;
 				foreground = true;
 			}
 		} catch (RuntimeException unavailable) {
@@ -355,7 +320,10 @@ public final class SendService extends Service {
 			return START_NOT_STICKY;
 		}
 		if (job.cancel.requested()) job.cancelQueued();
-		else pump();
+		else {
+			pump();
+			if (!queue.running(job.id)) showProgress(job, true);
+		}
 		return START_NOT_STICKY;
 	}
 
@@ -365,7 +333,7 @@ public final class SendService extends Service {
 		for (int lane : new int[]{SendQueue.FILE, SendQueue.TEXT}) {
 			String id = queue.take(lane);
 			if (id == null) continue;
-			Job job = find(id);
+			Job job = jobs.get(id);
 			if (job == null) { queue.finish(id); continue; }
 			if (job.cancel.requested()) {
 				job.cancelQueued(); continue;
@@ -373,7 +341,7 @@ public final class SendService extends Service {
 			Work work = job.work;
 			job.work = null;
 			job.discard = null;
-			job.deliver(State.phase(lane == SendQueue.FILE ? R.string.send_progress_staging : R.string.send_progress_title, "", null));
+			job.deliver(State.phase(lane == SendQueue.FILE ? R.string.send_progress_staging : R.string.send_progress_title, job.state.label, null));
 			new Thread(() -> {
 				try { work.run(ctx, job); }
 				catch (Throwable failure) {
@@ -384,7 +352,15 @@ public final class SendService extends Service {
 		}
 		if (busy()) {
 			if (wake == null) holdWake();
-			showProgress(true);
+			// The foreground slot follows one running job. Other jobs use their
+			// own tags so concurrent and queued sends can be cancelled separately.
+			if (noticeJob == null || noticeJob.state.finished) {
+				noticeJob = current();
+				if (noticeJob != null) {
+					cancelNotice(noticeJob);
+					showProgress(noticeJob, true);
+				}
+			}
 		} else stopIfIdle();
 	}
 
@@ -396,22 +372,22 @@ public final class SendService extends Service {
 		manager.createNotificationChannel(channel);
 	}
 
-	private Notification notification(Context ctx, Job job, State state, boolean summary) {
-		Intent open = new Intent(this, MainActivity.class).setAction(OPEN)
-				.putExtra(EXTRA_ID, job.id).setData(Uri.parse("tailnova:progress/" + job.id))
-				.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-		PendingIntent view = PendingIntent.getActivity(this, 2, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+	private Notification notification(Context ctx, Job job) {
+		State state = job.state;
 		String info = state.recipients && state.detail != null ? state.detail : state.byteLine(ctx);
 		String sub = info.isEmpty() ? null : state.label;
 		if (info.isEmpty()) info = state.label;
 		if (info.isEmpty() && state.detail != null) info = state.detail;
 		Notification.Builder b = new Notification.Builder(ctx, CHANNEL)
-				.setSmallIcon(R.drawable.ic_send).setContentTitle(summary && queue.size() > 1
-						? ctx.getString(R.string.send_jobs_count, queue.size()) : ctx.getString(state.heading))
-				.setContentText(info).setSubText(sub).setContentIntent(view).setOnlyAlertOnce(true)
+				.setSmallIcon(R.drawable.ic_send).setContentTitle(ctx.getString(state.heading))
+				.setContentText(info).setSubText(sub).setOnlyAlertOnce(true)
 				.setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(state.finished).setOngoing(!state.finished);
 		if (!state.finished) {
 			b.setProgress(100, state.percent(), state.total < 0);
+			if (android.os.Build.VERSION.SDK_INT >= 31)
+				b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+			if (!state.recipients && state.detail != null)
+				b.setStyle(new Notification.BigTextStyle().bigText(info + "\n" + state.detail));
 			if (!job.cancel.requested()) {
 				Intent stop = new Intent(this, SendService.class).setAction(CANCEL).putExtra(EXTRA_ID, job.id)
 						.setData(Uri.parse("tailnova:send/" + job.id));
@@ -425,30 +401,34 @@ public final class SendService extends Service {
 		return b.build();
 	}
 
-	static String notificationJob(Intent intent) { return intent == null ? null : intent.getStringExtra(EXTRA_ID); }
-
 	private void changed(Job job, State state) {
 		if (state.finished) {
 			try {
 				Context ctx = AppLanguage.localized(getApplicationContext());
-				getSystemService(NotificationManager.class).notify(3 + job.lane, notification(ctx, job, state, false));
+				if (job != noticeJob) cancelNotice(job);
+				getSystemService(NotificationManager.class).notify(3 + job.lane, notification(ctx, job));
 			} catch (RuntimeException ignored) {}
 			pump();
 			stopIfIdle();
-		} else showProgress(job.cancel.requested());
+		} else showProgress(job, job.cancel.requested());
 	}
 
-	private void showProgress(boolean force) {
-		Job anchor = current();
-		if (!foreground || anchor == null) return;
-		State state = anchor.state;
+	private void cancelNotice(Job job) {
+		try { getSystemService(NotificationManager.class).cancel(job.id, NOTIFICATION); }
+		catch (RuntimeException ignored) {}
+	}
+
+	private void showProgress(Job job, boolean force) {
+		if (!foreground || !job.ready || job.state.finished) return;
+		State state = job.state;
 		long now = SystemClock.elapsedRealtime();
-		if (!force && anchor == noticeJob && lastState != null && state.heading == lastState.heading
-				&& state.label.equals(lastState.label) && now - lastNotice < 800) return;
-		noticeJob = anchor; lastNotice = now; lastState = state;
+		if (!force && job.lastState != null && state.heading == job.lastState.heading
+				&& state.label.equals(job.lastState.label) && now - job.lastNotice < 800) return;
+		job.lastNotice = now; job.lastState = state;
 		try {
 			Context ctx = AppLanguage.localized(getApplicationContext());
-			getSystemService(NotificationManager.class).notify(NOTIFICATION, notification(ctx, anchor, state, true));
+			getSystemService(NotificationManager.class).notify(job == noticeJob ? null : job.id,
+					NOTIFICATION, notification(ctx, job));
 		} catch (RuntimeException ignored) {}
 	}
 
@@ -482,9 +462,9 @@ public final class SendService extends Service {
 	@Override public void onDestroy() {
 		if (live == this) {
 			live = null;
-			for (Job job : jobs()) if (!job.state.finished) {
+			for (Job job : new ArrayList<>(jobs.values())) {
+				if (job != noticeJob) cancelNotice(job);
 				job.requestCancel();
-				if (!queue.running(job.id) && !job.state.finished) job.cancelQueued();
 			}
 		}
 		releaseWake();
@@ -503,21 +483,16 @@ public final class SendService extends Service {
 				Stage.Prepared staged;
 				try {
 					String label = direct == null ? "" : direct.name;
-					Recipient recipient = direct == null ? null : job.recipient(ClipRequest.target(job.session, job.account, direct.key));
-					SendCancellation preparation = recipient == null ? job.cancel : recipient.cancel;
-					preparation.check();
 					staged = Stage.prepare(ctx, uris.get(i), dir,
-							direct == null ? null : ClipRequest.target(job.session, job.account, direct.key), preparation,
+							direct == null ? null : ClipRequest.target(job.session, job.account, direct.key), job.cancel,
 							progress(ctx, job, i + 1, uris.size(), ok, total, label));
-					if (staged == null) { ok++; if (i + 1 == uris.size()) recipient.finished = true; continue; }
+					if (staged == null) { ok++; continue; }
 				} catch (SendCancellation.Cancelled e) {
 					if (e.unconfirmed) uncertain++;
 					throw e;
 				} catch (Stage.Unconfirmed e) { uncertain++; continue; }
 				catch (Exception e) {
-					for (Recipient recipient : job.targets.values()) if (!recipient.cancel.requested()) {
-						failed++; if (i + 1 == uris.size()) recipient.finished = true;
-					}
+					failed += targets.size();
 					problem(problems, error(ctx, e)); continue;
 				}
 				try (Stage.Prepared payload = staged) {
@@ -525,18 +500,15 @@ public final class SendService extends Service {
 						job.cancel.check();
 						String label = peer.name;
 						String token = ClipRequest.target(job.session, job.account, peer.key);
-						Recipient recipient = job.recipient(token);
-						if (recipient.cancel.requested()) continue;
 						try {
-							payload.send(token, recipient.cancel,
+							payload.send(token, job.cancel,
 									progress(ctx, job, i + 1, uris.size(), ok, total, label));
 							ok++;
 						} catch (SendCancellation.Cancelled e) {
 							if (e.unconfirmed) uncertain++;
-							if (job.cancel.requested()) throw e;
+							throw e;
 						} catch (Stage.Unconfirmed e) { uncertain++; }
 						catch (Exception e) { failed++; problem(problems, label + ": " + error(ctx, e)); }
-						finally { if (i + 1 == uris.size()) recipient.finished = true; }
 					}
 				}
 			}
@@ -548,7 +520,7 @@ public final class SendService extends Service {
 		else {
 			if (uncertain > 0) problems.append(ctx.getString(R.string.send_uncertain_hint));
 			String counts = ctx.getString(R.string.send_result_counts, ok, total, failed, uncertain, total-ok-failed-uncertain);
-			int heading = stopped || job.cancel.requested() || job.targets.values().stream().anyMatch(r -> r.cancel.requested()) ? R.string.send_cancelled : R.string.send_fail_title;
+			int heading = stopped || job.cancel.requested() ? R.string.send_cancelled : R.string.send_fail_title;
 			job.publish(State.result(heading, counts, problems.toString().trim(), false));
 		}
 	}
@@ -569,11 +541,7 @@ public final class SendService extends Service {
 
 	private static void sendTexts(Context ctx, Job job, List<ClipBatch.Target> targets, String text) {
 		ClipBatch.Result result = ClipBatch.send(targets, job.cancel,
-				(target, queued) -> {
-					Recipient recipient = job.recipient(target.id);
-					try { return ClipSubmit.send(target.id, text, queued, recipient.cancel); }
-					finally { recipient.finished = true; }
-				},
+				(target, queued) -> ClipSubmit.send(target.id, text, queued, job.cancel),
 				(target, index, total, confirmed, queued) -> {
 					String summary = ctx.getString(R.string.clip_progress_counts, index + 1, total, confirmed, total);
 					job.publish(State.recipients(queued ? R.string.send_confirming : R.string.send_progress_title,

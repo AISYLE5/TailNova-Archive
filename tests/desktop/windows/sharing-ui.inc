@@ -72,6 +72,10 @@ void testTaildriveManager() {
     require(GetDlgItem(h, TD_SHARE) && GetDlgItem(h, TD_COPY_WEBDAV) && GetDlgItem(h, TD_LIST) && s.size.cx > 0);
     require(!childShown(TD_NAME) && !IsWindowEnabled(GetDlgItem(h, TD_REMOVE)));
     require(guessName(L"D:\\OTHER\\BT") == L"bt" && guessName(L"C:\\中文").empty());
+    require(!childShown(TD_TITLE)&&s.addressSlot.bottom<=s.card.top);
+    run(h,s,TD_REFRESH);
+    require(s.job&&IsWindowEnabled(GetDlgItem(h,TD_SHARE)));
+    s.job.reset();
     // Inline add is the original page, with address and list retained.
     s.scope="42:fixture";s.session=string(32,'a');s.fixtureFolder=L"D:\\OTHER\\BT";
     SendMessageW(h,WM_COMMAND,TD_SHARE,0);
@@ -92,6 +96,9 @@ void testTaildriveManager() {
     s.job.reset();busy(h,false);
     SendMessageW(h,TN_DRIVE_FIXTURE_ROWS,TRUE,0);SendMessageW(h,TN_DRIVE_FIXTURE_EDIT,2,0);
     require(s.draft&&s.draft->action==TD_RENAME&&childShown(TD_LIST)&&childShown(TD_WEBDAV_URL)&&childShown(TD_NAME));
+    require(!childShown(TD_EDITOR_HINT));
+    RECT saveBox{};GetWindowRect(GetDlgItem(h,TD_CONFIRM_EDIT),&saveBox);MapWindowPoints(nullptr,h,(POINT*)&saveBox,2);
+    if(saveBox.left>=s.nameSlot.right)require(saveBox.top==s.nameSlot.top&&saveBox.bottom==s.nameSlot.bottom);
     SetDlgItemTextW(h,TD_NAME,L"renamed");SendMessageW(h,WM_COMMAND,TD_CONFIRM_EDIT,0);
     require(!s.draft&&s.job&&s.fixtureAction==TD_RENAME&&s.fixtureOld==s.shares[0].name&&s.fixtureRow==s.shares[0].line&&s.fixtureName==L"renamed");
     s.job.reset();busy(h,false);SendMessageW(h,TN_DRIVE_FIXTURE_ROWS,FALSE,0);
@@ -124,7 +131,9 @@ void testTaildriveManager() {
     require(!s.draft&&IsWindowEnabled(rows)&&!visible(TD_NAME));
     SendMessageW(rows,WM_KEYDOWN,VK_F2,0);
     SendMessageW(h,WM_COMMAND,IDCANCEL,0);
+    RECT beforeStop=s.card;
     SendMessageW(rows,WM_KEYDOWN,VK_DELETE,0);require(s.draft&&s.draft->action==TD_REMOVE&&!s.job);
+    require(EqualRect(&beforeStop,&s.card)&&!visible(TD_EDITOR_HINT)&&visible(TD_CONFIRM_EDIT));
     SendMessageW(h,WM_COMMAND,IDCANCEL,0);require(!s.draft&&!s.job);
     SendMessageW(rows,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(sx,sy));
     SendMessageW(rows,WM_LBUTTONUP,0,MAKELPARAM(sx,sy));

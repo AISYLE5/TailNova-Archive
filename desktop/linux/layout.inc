@@ -78,7 +78,6 @@ void setCompact(Core& c,bool small,bool tiny=false){
     for(auto icon:c.rowIcons)gtk_widget_set_visible(icon,!tiny);
     if(c.commandActions)gtk_orientable_set_orientation(GTK_ORIENTABLE(c.commandActions),small?GTK_ORIENTATION_VERTICAL:GTK_ORIENTATION_HORIZONTAL);
     if(auto drive=static_cast<DrivePane*>(g_object_get_data(G_OBJECT(c.window),"tn-sharing-pane")))drive->setCompact(small,tiny);
-    if(c.modeHint)gtk_label_set_text(GTK_LABEL(c.modeHint),ui::modeHint(c.settings.sendMode==SendMode::Checked,small));
     for(const auto& a:c.adaptiveActions)presentAction(a.widget,a.label,a.icon,a.context,small);
     accountAction(c);
 }

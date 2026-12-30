@@ -43,7 +43,6 @@
 	<string name="sign_in_needs_daemon">请先在下方的“守护进程”中启动 tailscaled。</string>
 
 	<!-- send -->
-	<string name="send_folder">选择文件夹（ZIP）</string>
 	<string name="send_files">选择文件</string>
 	<string name="send_to">发送到 %1$s</string>
 	<string name="send_to_n">发送到 %1$d 台设备</string>
@@ -67,8 +66,6 @@
 	<string name="send_result_counts">已确认 %1$d/%2$d · 失败 %3$d\n未确认 %4$d · 未发送 %5$d</string>
 	<string name="send_uncertain_hint">未确认的内容可能已经送达。请先检查接收端，再决定是否重新发送。</string>
 	<string name="send_speed">%1$s/s</string>
-	<string name="send_background">后台发送</string>
-	<string name="send_view_progress">查看发送进度</string>
 	<string name="send_notification_channel">发送进度</string>
 	<string name="send_notification_desc">显示发送进度、取消操作和发送结果</string>
 	<string name="send_background_unavailable">无法启动后台发送，请在 TailNova 打开时重试。</string>
@@ -143,7 +140,6 @@
 	<string name="peer_online">在线</string>
 	<string name="peer_offline">离线</string>
 	<string name="peer_offline_label">离线</string>
-	<string name="peer_offline_toast">该设备已离线，暂时无法接收文件。</string>
 	<string name="state_no_internet">无互联网连接</string>
 	<string name="send_no_online">没有在线设备</string>
 	<string name="send_need_signin">登录后发送</string>
@@ -313,27 +309,14 @@
 	<string name="update_installing">正在安装…</string>
 	<string name="update_confirm">将核心从 %1$s 更新至 %2$s？服务将重启，连接可能暂时中断。</string>
 	<string name="taildrop_review">收件未完成，请核对目录及已保存的文件后再重试</string>
+	<string name="send_queued_files">%1$d 个文件 · %2$s</string>
 	<string name="send_queued">已加入队列</string>
-	<string name="send_jobs_count">%1$d 个传输任务</string>
 	<string name="send_queue_full">传输队列已满或无法开始发送。</string>
 	<string name="send_skipped_targets">已跳过 %1$d 台不支持本次传输的所选设备。</string>
 	<string name="send_no_eligible_file">所选设备当前均无法接收文件</string>
 	<string name="send_no_eligible_text">所选设备当前均无法接收文本</string>
 	<string name="send_account_changed">账号已切换，请重新选择接收设备。</string>
 	<string name="peer_selection_limit">最多选择 32 台设备。</string>
-	<string name="peer_capabilities">文件：%1$s · 文本：%2$s</string>
-	<string name="peer_cap_ready">可发送</string>
-	<string name="peer_cap_denied">不可发送</string>
-	<string name="peer_cap_identity">身份不可用</string>
-	<string name="peer_cap_owner">不同账号</string>
-	<string name="peer_cap_tagged">标签设备</string>
-	<string name="peer_cap_os">系统不支持</string>
-	<string name="peer_cap_protocol">对端核心协议不兼容</string>
-	<string name="peer_cap_netmap">网络状态不可用</string>
-	<string name="peer_cap_stopped">核心未运行</string>
-	<string name="peer_cap_ipv4">无可用 IPv4 地址</string>
-	<string name="peer_cap_policy">策略不允许</string>
-	<string name="peer_cap_api">接收接口不可用</string>
 	<string name="peer_missing_count">%1$d 台已保存设备未显示</string>
 	<string name="peer_remove_missing">取消未显示设备的选择</string>
 	<string name="peer_remove_missing_body">仅取消未出现在当前设备列表中的已保存设备？</string>
@@ -341,5 +324,4 @@
 	<string name="bypass_read_only">上次选中的配置档案 · 核心停止时仅可读取。</string>
 	<string name="bypass_profile_changed">配置档案已切换，请返回规则列表重新打开。</string>
 	<string name="send_file_limit">每个任务最多选择 2048 个文件（URI 授权元数据上限：512 KiB）。请分批发送。</string>
-    <string name="send_cancel_recipient">取消接收设备</string>
 </resources>

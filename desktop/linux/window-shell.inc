@@ -51,7 +51,7 @@ void buildWindow(Core& core,const char* driveHelper) {
         gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll),content);
         gtk_stack_add_titled(stack,scroll,id,ui::sections[index].get());
     };
-    core.pageBodies.clear();core.heroDots.clear();core.heroSubtitles.clear();core.heroCounts.clear();core.heroWarnings.clear();core.rowIcons.clear();
+    core.pageBodies.clear();core.heroDots.clear();core.heroSubtitles.clear();core.heroWarnings.clear();core.rowIcons.clear();
     auto group=[&](ui::Page which){
         auto box=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);gtk_widget_add_css_class(box,"tn-page");
         gtk_widget_set_margin_start(box,ui::inset);gtk_widget_set_margin_end(box,ui::inset);

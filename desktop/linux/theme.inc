@@ -60,6 +60,8 @@ constexpr auto styleSheet = R"CSS(
 .tn-window list.tn-section-card button:hover {background-color:@tn_hover;}
 .tn-window list.tn-section-card button.tn-primary {background-color:@tn_primary_fill; color:@tn_inverse;}
 .tn-window list.tn-section-card button.tn-primary:disabled {background-color:@tn_control;color:@tn_muted;}
+.tn-window list.tn-refreshing button:disabled {opacity:1;}
+.tn-window list.tn-refreshing .tn-share-head button.tn-primary:disabled {background-color:@tn_primary_fill;color:@tn_inverse;}
 .tn-window list.tn-section-card button.tn-primary:hover {background-color:@tn_primary_hover;}
 .tn-window list.tn-section-card button.tn-quiet {background:@tn_subtle;color:@tn_accent;}
 .tn-window list.tn-section-card button.tn-quiet:hover {background:@tn_control;}

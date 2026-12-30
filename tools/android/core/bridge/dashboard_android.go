@@ -17,17 +17,15 @@ import (
 )
 
 type dashboardPeer struct {
-	ID         string                        `json:"id"`
-	Key        string                        `json:"key"`
-	File       bool                          `json:"file"`
-	Text       bool                          `json:"text"`
-	FileReason ipnstate.TaildropTargetStatus `json:"fileReason"`
-	TextReason string                        `json:"textReason"`
-	Host       string                        `json:"host"`
-	OS         string                        `json:"os"`
-	Online     bool                          `json:"online"`
-	IPs        []netip.Addr                  `json:"ips"`
-	LastSeen   string                        `json:"lastSeen"`
+	ID       string       `json:"id"`
+	Key      string       `json:"key"`
+	File     bool         `json:"file"`
+	Text     bool         `json:"text"`
+	Host     string       `json:"host"`
+	OS       string       `json:"os"`
+	Online   bool         `json:"online"`
+	IPs      []netip.Addr `json:"ips"`
+	LastSeen string       `json:"lastSeen"`
 }
 
 type dashboardExitNode struct {
@@ -70,7 +68,7 @@ func dashboardPeers(st *ipnstate.Status) ([]dashboardPeer, []dashboardExitNode) 
 			continue
 		}
 		c := tnstate.Capabilities(st, n)
-		p := dashboardPeer{ID: string(n.ID), Key: id, File: c.File, Text: c.Text, FileReason: c.FileReason, TextReason: c.TextReason, Host: n.HostName, OS: n.OS, Online: n.Online, IPs: n.TailscaleIPs}
+		p := dashboardPeer{ID: string(n.ID), Key: id, File: c.File, Text: c.Text, Host: n.HostName, OS: n.OS, Online: n.Online, IPs: n.TailscaleIPs}
 		if !n.Online && !n.LastSeen.IsZero() {
 			p.LastSeen = n.LastSeen.UTC().Format(time.RFC3339Nano)
 		}

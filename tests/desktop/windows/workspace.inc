@@ -186,6 +186,11 @@ void verifyWorkspace() {
     s.fixtureResources = (HINSTANCE)resource;
     s.dpi = GetDpiForWindow(wnd);
     ShowWindow(wnd, SW_SHOWNOACTIVATE);
+    desktopInputCue(wnd,WM_LBUTTONDOWN);
+    desktopInputCue(wnd,WM_KEYDOWN,VK_CONTROL);
+    UI_CHECK(!desktopFocusCue(wnd,ODS_FOCUS));
+    desktopInputCue(wnd,WM_KEYDOWN,VK_TAB);
+    UI_CHECK(desktopFocusCue(wnd,ODS_FOCUS));
     seedDevices(s);
     checkHomeSending(s, wnd);
     checkNetworkActions(s, wnd);

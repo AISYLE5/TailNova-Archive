@@ -514,7 +514,7 @@ void dialog() {
             if (!PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) continue;
             if (msg.message==WM_QUIT) break;
         } else if (GetMessageW(&msg,nullptr,0,0)<=0) break;
-        desktopInputCue(state.hwnd,msg.message);
+        desktopInputCue(state.hwnd,msg.message,msg.wParam);
         // Tab moves inside the native navigation rail, then to refresh
         // and the page's own controls.
         if(msg.message==WM_KEYDOWN&&!state.editing&&(msg.hwnd==hwnd||IsChild(hwnd,msg.hwnd))){

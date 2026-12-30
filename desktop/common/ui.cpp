@@ -114,9 +114,6 @@ PeerKeys Devices::onlineSelection(const PeerKeys& selected,std::optional<bool> i
     return keys;
 }
 
-NativeString Devices::onlineSummary() const {
-    return nativeString(std::to_string(count()))+tr(TN_TEXT(" 台在线"),TN_TEXT(" online"));
-}
 NativeString Devices::emptyMessage() const {
     if(busy())return refreshing.get();
     if(state==State::Connected)return tr(TN_TEXT("没有其他 Tailnet 设备"),TN_TEXT("No other tailnet devices"));

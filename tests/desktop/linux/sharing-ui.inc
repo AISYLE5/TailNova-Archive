@@ -139,7 +139,8 @@ static void checkSharing(tn::Core &core, GtkStack *stack) {
         return hit;
     };
 
-    lookup("Shared folders");
+    lookup("Add folder");
+    assert(!labelIn(sharingPage,"Shared folders"));
     assert(!hasPolicyCode(sharingPage) && !labelIn(sharingPage, "First-time setup") &&
            !labelIn(sharingPage, tn::ui::share::policyUrl));
     assert(g_list_model_get_n_items(gtk_window_get_toplevels()) == windowCount);
@@ -163,7 +164,7 @@ static void checkSharing(tn::Core &core, GtkStack *stack) {
     assert(gtk_widget_is_ancestor(lookup("Stop sharing", GTK_TYPE_BUTTON), entry));
     assert(!gtk_widget_get_ancestor(lookup("Stop sharing", GTK_TYPE_BUTTON), GTK_TYPE_POPOVER));
     click("Rename");
-    lookup("Share name: lowercase letters, digits, spaces, underscores or parentheses");
+    lookup("Save");
     auto originalEntry = entryIn(sharingPage);
     assert(originalEntry);
     auto *list = gtk_widget_get_ancestor(originalEntry, GTK_TYPE_LIST_BOX);
@@ -175,11 +176,11 @@ static void checkSharing(tn::Core &core, GtkStack *stack) {
     assert(!strcmp(gtk_editable_get_text(GTK_EDITABLE(originalEntry)), "fixture"));
     gtk_editable_set_text(GTK_EDITABLE(originalEntry), "unsaved fixture rename");
     checkRefresh(core);
-    lookup("Share name: lowercase letters, digits, spaces, underscores or parentheses"); // unsaved form survives
+    lookup("Save"); // unsaved form survives
     gtk_stack_set_visible_child_name(stack, "settings");
     assert(tn::gtkFixture::wait([&] { return !gtk_stack_get_transition_running(stack); }));
     gtk_stack_set_visible_child_name(stack, "shares");
-    lookup("Share name: lowercase letters, digits, spaces, underscores or parentheses");
+    lookup("Save");
     assert(entryIn(sharingPage) == originalEntry &&
            !strcmp(gtk_editable_get_text(GTK_EDITABLE(originalEntry)), "unsaved fixture rename"));
     click("Cancel");

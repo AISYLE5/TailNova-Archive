@@ -54,17 +54,12 @@
                 }
             }else if(coreStartAdviceVisible())copy(copyStartId,{left,top,last,top+34},ui::copyStartCommand.get());
         }
-        y=layout.actions;
-        line(pad,y-12,right,y-12,c.line);
-        text(ui::devicesLabel.get(),{pad,y,right,y+20},c.ink,Heading);
-        if(model.signedIn&&!model.busy())
-            text(model.onlineSummary(),{pad,y+20,right,y+40},c.muted,Small);
+        line(pad,layout.clipboard-12,right,layout.clipboard-12,c.line);
         auto actionRect=[&](float top){return Rect{pad,top,right,top+ui::homeQuickHeight};};
         button(clipboardId,actionRect(layout.clipboard),ui::send.get(),true,sendActionAvailable());
         button(filesId,actionRect(layout.files),ui::sendFilesLabel.get(),false,mode==SendMode::Checked?sendActionAvailable():model.available(false),true);
         box({pad,float(layout.mode),right,float(layout.bottom-16)},10,c.panel,c.line);
         drawSendMode(float(layout.mode));
-        text(ui::modeHint(mode==SendMode::Checked,compact),{pad+12,float(layout.hint),right-12,float(layout.devices-6)},c.muted,Small);
         y=layout.devices;
         line(pad+12,y,right-12,y,c.line);
         if(!model.totalCount()){
@@ -100,16 +95,13 @@
             float cy=top+ui::homeDeviceHeight/2.f;
             iconTile(ui::deviceIcon(d->mobile),pad+12,cy,d->online);
             const float nameX=pad+54,textEnd=right-(selectable?68:12);
-            auto state=d->capabilityLabel();
-            detail(hitRow,d->label+L" · "+state);
-            // Reserve a separate upper-line address region when it fits.
-            // Capability/reason text always owns the entire second line.
+            detail(hitRow,d->fullLabel());
             float addressWidth=8.f*float(d->address.size())+10;
             if(!d->address.empty()&&textEnd-nameX>=addressWidth+100){
                 text(d->name.empty()?d->label:d->name,{nameX,top+6,textEnd-addressWidth,top+30},c.ink,Medium);
                 text(d->address,{textEnd-addressWidth,top+6,textEnd,top+30},c.muted,Small,false,true);
             }else text(d->label,{nameX,top+6,textEnd,top+30},c.ink,Medium);
-            text(state,{nameX,top+30,textEnd,top+54},d->online&&d->file&&d->text?c.good:c.muted,Small);
+            text(d->presence(),{nameX,top+30,textEnd,top+54},d->online?c.good:c.muted,Small);
             if(selectable)toggle(id,{right-56,top+19,right-12,top+41},checked);
         }
     }

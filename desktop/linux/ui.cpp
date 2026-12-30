@@ -255,10 +255,10 @@ void Core::destroyWindow(){
     shortcutRow=receiveDirRow=autostartRow=exitButton=nullptr;
     for(auto& row:networkRows)row=nullptr;
     for(auto& action:networkActions)action=nullptr;
-    pageBodies.clear();heroDots.clear();heroSubtitles.clear();heroCounts.clear();heroWarnings.clear();rowIcons.clear();
+    pageBodies.clear();heroDots.clear();heroSubtitles.clear();heroWarnings.clear();rowIcons.clear();
     commandActions=copyStop=copyStart=nullptr;
     homePeerRows.clear();homeActions=homeFiles=homeSend=homeProgress=homeAccount=homeDevices=nullptr;
-    progressLabel=modeHint=emptyDevices=nullptr;
+    progressLabel=emptyDevices=nullptr;
     homeMode=chooseMode=checkedMode=nullptr;
     sidebarToggle=sidebar=sidebarScroll=brandLabel=navVersion=pageTitle=nullptr;for(auto& n:navButtons)n=nullptr;for(auto& n:navLabels)n=nullptr;
     adaptiveActions.clear();exitChoices.clear();

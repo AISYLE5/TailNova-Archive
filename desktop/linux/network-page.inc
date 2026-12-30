@@ -112,7 +112,7 @@ void syncNetworkRows(Core& c){
         auto row=c.networkRows[i],action=c.networkActions[i];if(!row)continue;
         const bool failed=c.networkFeedback.failed&&c.networkFeedback.matches(c.model,control);
         if(failed)gtk_widget_add_css_class(row,"tn-failed");else gtk_widget_remove_css_class(row,"tn-failed");
-        bool enabled=c.networkAvailable()&&c.model.canChange(control);
+        bool enabled=(c.networkAvailable()||c.networkPending||c.refreshing)&&c.model.canChange(control);
         string sub;
         if(control<=ui::Control::WebClient)sub=c.networkFeedback.detail(c.model,control);
         if(control<=ui::Control::WebClient){
@@ -122,8 +122,8 @@ void syncNetworkRows(Core& c){
         }
         if(ui::networkToggle(control)){
             const bool on=c.model.prefs&&c.model.prefs->enabled(ui::setting(control));
-            adw_switch_row_set_active(ADW_SWITCH_ROW(row),on);
-            gtk_widget_set_sensitive(row,enabled);
+            if(!c.networkFeedback.matches(c.model,control)||failed)adw_switch_row_set_active(ADW_SWITCH_ROW(row),on);
+            gtk_widget_set_sensitive(row,enabled&&!(c.networkPending&&c.networkFeedback.matches(c.model,control)));
             adw_action_row_set_subtitle(ADW_ACTION_ROW(row),sub.c_str());
             continue;
         }
