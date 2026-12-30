@@ -26,6 +26,35 @@ final class Root {
 
 	private Root() {}
 
+	private static final java.util.concurrent.ThreadPoolExecutor reapers = new java.util.concurrent.ThreadPoolExecutor(
+			8, 8, 5, TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(32), task -> {
+				Thread t = new Thread(task, "tailnova-process-reaper"); t.setDaemon(true); return t;
+			});
+	static { reapers.allowCoreThreadTimeOut(true); }
+	private static final java.util.Set<Process> reaping = java.util.concurrent.ConcurrentHashMap.newKeySet();
+	static void destroyLater(Process process) {
+		if (process == null || !reaping.add(process)) return;
+		try {
+			reapers.execute(() -> {
+				try { process.destroy(); }
+				finally { reaping.remove(process); }
+			});
+		} catch (java.util.concurrent.RejectedExecutionException saturated) {
+			reaping.remove(process);
+		}
+	}
+
+	// Bounded even when the producer never emits a newline.
+	static String readFrame(BufferedReader reader) throws IOException {
+		StringBuilder frame = new StringBuilder();
+		for (int c; (c = reader.read()) != -1; ) {
+			if (c == '\n') return frame.toString();
+			if (frame.length() >= 8 * 1024 * 1024) throw new IOException("Guard frame too large");
+			frame.append((char)c);
+		}
+		return frame.length() == 0 ? null : frame.toString();
+	}
+
 	private static final ScheduledThreadPoolExecutor deadlines = new ScheduledThreadPoolExecutor(1, work -> {
 		Thread thread = new Thread(work, "tailnova-deadlines");
 		thread.setDaemon(true);
@@ -83,6 +112,7 @@ final class Root {
 	enum Channel { session, file, watch, enqueue, status, cancel }
 
 	static Process channel(Channel op) throws IOException {
+		if (reapers.getQueue().remainingCapacity() == 0) throw new IOException("guard cleanup busy");
 		String command = "exec /data/adb/tailscale/bin/tn-guard " + op.name();
 		return new ProcessBuilder("/system/bin/su", "-c", command)
 				.redirectError(new java.io.File("/dev/null")).start();
@@ -90,7 +120,7 @@ final class Root {
 
 	// Independently cancel an active transfer, even while its data pipe is busy.
 	static String cancelTransfer(Process channel, String kind, String id) throws IOException {
-		ScheduledFuture<?> timeout = after(12_000, channel::destroy);
+		ScheduledFuture<?> timeout = after(12_000, () -> destroyLater(channel));
 		try (BufferedReader reply = new BufferedReader(new InputStreamReader(
 				channel.getInputStream(), StandardCharsets.US_ASCII))) {
 			try (java.io.OutputStream out = channel.getOutputStream()) {
@@ -116,6 +146,7 @@ final class Root {
 		private static final int RUNNING = 0, FINISHED = 1, EXPIRED = 2;
 
 		private final ChannelFactory factory;
+		private final java.util.concurrent.locks.ReentrantLock lane = new java.util.concurrent.locks.ReentrantLock();
 		private Process proc;
 		private ScheduledFuture<?> idle;
 		private final java.util.concurrent.atomic.AtomicReference<Process> parked = new java.util.concurrent.atomic.AtomicReference<>();
@@ -140,25 +171,28 @@ final class Root {
 			idle = null;
 		}
 
-		@Override public synchronized void close() {
+		@Override public void close() {
+			lane.lock();
+			try { closeLane(); } finally { lane.unlock(); }
+		}
+		private void closeLane() {
 			cancelIdle();
-			try {
-				if (proc != null) proc.destroy();
-			} catch (Throwable ignored) {
-			}
+			destroyLater(proc);
 			proc = null;
 			in = null;
 			out = null;
 		}
 
 		// A lost reply does not establish that the file was never sent.
-		synchronized String once(String cmd, long timeoutMs) throws Exception {
+		String once(String cmd, long timeoutMs) throws Exception {
+			long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+			if (!lane.tryLock(timeoutMs, TimeUnit.MILLISECONDS)) throw new Timeout("guard command queue timed out");
 			try {
-				return run(cmd, timeoutMs);
-			} catch (Exception e) {
-				close();
-				throw e;
-			}
+				long left = TimeUnit.NANOSECONDS.toMillis(until - System.nanoTime());
+				if (left <= 0) throw new Timeout("guard command queue timed out");
+				return run(cmd, left);
+			} catch (Exception e) { closeLane(); throw e; }
+			finally { lane.unlock(); }
 		}
 
 		private String run(String cmd, long timeoutMs) throws Exception {
@@ -168,7 +202,7 @@ final class Root {
 			Process running = proc;
 			AtomicInteger deadline = new AtomicInteger(RUNNING);
 			ScheduledFuture<?> watchdog = after(timeoutMs, () -> {
-				if (deadline.compareAndSet(RUNNING, EXPIRED)) running.destroy();
+				if (deadline.compareAndSet(RUNNING, EXPIRED)) destroyLater(running);
 			});
 			try {
 				byte[] frame = cmd.getBytes(StandardCharsets.UTF_8);
@@ -176,7 +210,7 @@ final class Root {
 				in.writeInt(frame.length);
 				in.write(frame);
 				in.flush();
-				text = out.readLine();
+				text = readFrame(out);
 				if (text == null) {
 					if (!proc.isAlive() && proc.exitValue() == 1) throw new Denied("root permission denied");
 					throw new IOException("Guard disconnected");
@@ -185,7 +219,6 @@ final class Root {
 				boolean finished = deadline.compareAndSet(RUNNING, FINISHED);
 				watchdog.cancel(false);
 				if (!finished) {
-					close();
 					throw new Timeout("the command did not finish in " + (timeoutMs / 1000) + "s");
 				}
 			}
@@ -194,7 +227,7 @@ final class Root {
 			// request sees the closed process before writing a new command.
 			parked.set(running);
 			idle = after(5_000, () -> {
-				if (parked.compareAndSet(running, null)) running.destroy();
+				if (parked.compareAndSet(running, null)) destroyLater(running);
 			});
 			return text;
 		}

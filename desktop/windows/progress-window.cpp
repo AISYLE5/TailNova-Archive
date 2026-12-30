@@ -10,11 +10,12 @@ constexpr UINT updateMessage=WM_APP+30;
 constexpr UINT_PTR hideTimer=1,speedTimer=2,updateTimer=3;
 constexpr ULONGLONG updateInterval=100;
 constexpr int widthDip=360,headHeight=30,rowHeight=78,inset=14;
-constexpr int dismissId=100,cancelId=101;
+constexpr int dismissId=100,cancelId=101,previousPageId=102,nextPageId=103;
 }
 struct ProgressWindow::View {
     ProgressBook& book;
-    HWND hwnd{},dismiss{};
+    HWND hwnd{},dismiss{},previousPage{},nextPage{};
+    size_t offset=0,pageSize=4;
     std::map<uint64_t,HWND> buttons;
     struct Dispatch{
         std::atomic_bool pending=false,reveal=false,urgent=false,dirty=false,deferred=false,visible=false;
@@ -40,6 +41,8 @@ struct ProgressWindow::View {
             style,0,0,1,1,nullptr,nullptr,cls.hInstance,this);
         require(hwnd);
         dismiss=button(tr(L"隐藏",L"Hide"),dismissId);
+        previousPage=button(tr(L"上一页",L"Previous page"),previousPageId);
+        nextPage=button(tr(L"下一页",L"Next page"),nextPageId);
         dispatch->hwnd=hwnd;std::weak_ptr<Dispatch> weak=dispatch;
         book.onChange([weak](bool show,bool urgent){
             if(auto d=weak.lock()){
@@ -82,7 +85,7 @@ struct ProgressWindow::View {
         MONITORINFO info{sizeof info};require(GetMonitorInfoW(monitor,&info));
         int room=MulDiv(info.rcWork.bottom-info.rcWork.top,96,dpi)-headHeight-42;
         size_t limit=size_t(std::clamp(room/rowHeight,1,4));
-        listing=book.listing(limit,manual);
+        pageSize=limit;listing=book.listing(limit,manual,offset);offset=listing.offset;
         auto hDip=headHeight+(listing.rows.empty()?44:int(listing.rows.size())*stride())+6;
         int width=std::max(1,std::min(widthDip,MulDiv(info.rcWork.right-info.rcWork.left,96,dpi)-24));
         RECT r{0,0,px(width),px(hDip)};
@@ -102,6 +105,9 @@ struct ProgressWindow::View {
                 SetWindowPos(w,nullptr,x,top,cx,cy,SWP_NOZORDER|SWP_NOACTIVATE|SWP_SHOWWINDOW);
         };
         place(dismiss,7,4,32,26);
+        if(listing.total>pageSize){place(previousPage,73,4,32,26);place(nextPage,40,4,32,26);}
+        else {ShowWindow(previousPage,SW_HIDE);ShowWindow(nextPage,SW_HIDE);}
+        EnableWindow(previousPage,offset>0);EnableWindow(nextPage,offset+pageSize<listing.total);
         for(auto it=buttons.begin();it!=buttons.end();){
             auto found=std::find_if(listing.rows.begin(),listing.rows.end(),[&](const SendInfo& row){return row.id==it->first&&row.cancellable();});
             if(found==listing.rows.end()){DestroyWindow(it->second);it=buttons.erase(it);}else ++it;
@@ -114,13 +120,14 @@ struct ProgressWindow::View {
         }
     }
     void hide(){
+        manual=false;offset=0;
         KillTimer(hwnd,hideTimer);KillTimer(hwnd,speedTimer);KillTimer(hwnd,updateTimer);
         hideArmed=speedArmed=false;dispatch->deferred=false;dispatch->visible=false;
         if(standalone&&(listing.active||listing.queued)){ShowWindow(hwnd,SW_MINIMIZE);return;}
         ShowWindow(hwnd,SW_HIDE);
     }
     bool sameAppearance(const ProgressListing& a,const ProgressListing& b)const{
-        if(a.active!=b.active||a.queued!=b.queued||a.hidden!=b.hidden||a.rows.size()!=b.rows.size())return false;
+        if(a.active!=b.active||a.queued!=b.queued||a.hidden!=b.hidden||a.offset!=b.offset||a.total!=b.total||a.rows.size()!=b.rows.size())return false;
         RECT r{};GetClientRect(hwnd,&r);
         for(size_t i=0;i<a.rows.size();++i){
             const auto& x=a.rows[i];const auto& y=b.rows[i];
@@ -148,8 +155,8 @@ struct ProgressWindow::View {
     void update(bool reveal,bool requested=false){
         lastRender=GetTickCount64();
         auto previous=listing;
-        if(requested)manual=true;
-        if(reveal&&!requested)manual=false;
+        if(requested){manual=true;offset=0;}
+        if(reveal&&!requested&&!manual)offset=0;
         bool shown=IsWindowVisible(hwnd),opening=false;
         if((reveal||requested)&&!locked){
             if(!shown){theme();resize(true);shown=true;opening=true;}
@@ -178,6 +185,7 @@ struct ProgressWindow::View {
         if(item.itemState&(ODS_SELECTED|ODS_FOCUS))
             cv.box({1,1,w-1,h-1},5,c.tint,item.itemState&ODS_FOCUS?c.accent:0);
         if(item.CtlID==dismissId)cv.line(w/2-5,h/2,w/2+5,h/2,c.muted,1.5f);
+        else if(item.CtlID==previousPageId||item.CtlID==nextPageId){float d=item.CtlID==previousPageId?-1.f:1.f;cv.line(w/2-d*3,h/2-5,w/2+d*3,h/2,c.muted,1.5f);cv.line(w/2+d*3,h/2,w/2-d*3,h/2+5,c.muted,1.5f);}
         else{
             wchar_t caption[32]{};GetWindowTextW(item.hwndItem,caption,32);
             cv.text(caption,{1,0,w-1,h},c.muted,visual::Canvas::Small,true);
@@ -192,7 +200,7 @@ struct ProgressWindow::View {
         auto tone=[&](const SendInfo& row){
             return row.phase==SendPhase::Failed?c.bad:row.phase==SendPhase::Complete?c.good:c.muted;
         };
-        cv.text(listing.caption(),{inset,5,right-26,29},listing.single()?tone(listing.rows.front()):c.muted,visual::Canvas::Small);
+        cv.text(listing.caption(),{inset,5,right-(listing.total>pageSize?92:26),29},listing.single()?tone(listing.rows.front()):c.muted,visual::Canvas::Small);
         float y=headHeight;
         if(listing.rows.empty())
             cv.text(tr(L"暂无发送任务",L"No transfers yet"),{inset,y,right,y+34},c.ink,visual::Canvas::Body);
@@ -224,12 +232,18 @@ struct ProgressWindow::View {
             case WM_COMMAND:
                 if(HIWORD(wp)==BN_CLICKED){
                     if(reinterpret_cast<HWND>(lp)==self->dismiss){self->hide();return 0;}
+                    if(reinterpret_cast<HWND>(lp)==self->previousPage||reinterpret_cast<HWND>(lp)==self->nextPage){
+                        self->manual=true;
+                        if(reinterpret_cast<HWND>(lp)==self->previousPage)self->offset=self->offset>=self->pageSize?self->offset-self->pageSize:0;
+                        else self->offset+=self->pageSize;
+                        self->update(false);return 0;
+                    }
                     for(auto [id,button]:self->buttons)if(button==reinterpret_cast<HWND>(lp)){
                         self->book.cancel(id);return 0;
                     }
                 }
                 break;
-            case WM_DRAWITEM:if(wp==dismissId||wp==cancelId){self->drawButton(*reinterpret_cast<DRAWITEMSTRUCT*>(lp));return TRUE;}break;
+            case WM_DRAWITEM:if(wp==dismissId||wp==cancelId||wp==previousPageId||wp==nextPageId){self->drawButton(*reinterpret_cast<DRAWITEMSTRUCT*>(lp));return TRUE;}break;
             case WM_KEYDOWN:
                 if(wp==VK_ESCAPE){self->hide();return 0;}
                 if(wp==VK_TAB){

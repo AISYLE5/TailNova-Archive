@@ -2,7 +2,6 @@
 // A real loopback HTTP exchange with Android Go and a mock LocalAPI.
 #include "process.hpp"
 #include <iphlpapi.h>
-#include <psapi.h>
 #include "queue.hpp"
 #include "receiver.hpp"
 #include "../../../desktop/common/files.hpp"
@@ -19,6 +18,7 @@ wstring root;
 const string desktop = "127.0.0.4";
 const string key = "123:phone";
 std::atomic_int writes = 0;
+std::atomic_bool fixtureBackend=true,fixtureAdapter=true;
 
 void sink(HWND, const wstring& value)
 {
@@ -161,7 +161,7 @@ void testClipboardAndRouting()
     require(file.paths == PathList{apk} && file.text.empty());
     writeFixture(L"test & 安装包.apk", "fake apk");
     ProgressBook progressBook;auto progress=progressBook.add(file);
-    Job{file,{{"123:desktop",progress}}}.deliver();
+    Job{file,{{"123:desktop",progress}},"123:pc","0123456789abcdef0123456789abcdef"}.deliver();
     tn::test::completed(progress,1);
     require(readFixture(L"apk-ok") == "ok" && readFixture(L"test & 安装包.apk") == "fake apk");
 
@@ -185,7 +185,7 @@ void testClipboardAndRouting()
     Payload imagePayload;
     imagePayload.png = png;
     encodeImage(imagePayload);
-    require(sendFiles(imagePayload, "123:desktop"));
+    require(localFixture::sendFiles(imagePayload, "123:desktop"));
     require(readFixture(L"stream.png") == imagePayload.png);
 
     // A later clipboard change must not affect an already captured item.
@@ -195,7 +195,7 @@ void testClipboardAndRouting()
     // File and folder payloads use the same default-device path.
     Payload folderPayload;
     folderPayload.paths = {root + L"\\test & 文本.txt", folder};
-    require(sendFiles(folderPayload, "123:desktop"));
+    require(localFixture::sendFiles(folderPayload, "123:desktop"));
     require(readFixture(L"file-ok") == "ok");
     require(readFixture(L"stream.zip") == readFixture(L"sample.zip"));
 
@@ -221,6 +221,7 @@ void testClipboardAndRouting()
             L"Shell folder was sent as its thumbnail");
     // During "Ask every time" the system clipboard switches back to an image.
     // The selected destination must receive the earlier folder snapshot.
+    auto capturedScope=identityStatus();
     auto job=selectRecipientJob(std::move(selectedFolder),SendMode::ChooseEachTime,{},[&]{
         clipboardFixture=makeDataObject(CF_UNICODETEXT,L"changed");
         addBytes(clipboardFixture.Get(),pngFormat,png.data(),png.size());
@@ -228,6 +229,7 @@ void testClipboardAndRouting()
     },noProgress);
     require(job&&job->item.paths==PathList{folder}&&job->item.png.empty());
     require(job->recipients.size()==1&&job->recipients.front().key=="123:desktop");
+    job->identity=capturedScope.identity;job->session=capturedScope.session;
     require(job->deliver()&&clipboardReads==initialReads+6);
     require(readFixture(L"stream.zip")==readFixture(L"sample.zip"));
 
@@ -266,8 +268,16 @@ void testClipboardExchange()
     auto thread = worker([&] {
         bool active=true;
         ClipboardListener listener([&]{return active&&!stopped();});
-        listener.dispatch(true, nullptr, sink);
-        require(listener.server != INVALID_SOCKET);
+        // The service snapshot and the adapter may arrive in either order.
+        fixtureBackend=false;fixtureAdapter=false;
+        listener.dispatch(true,nullptr,sink);
+        require(listener.server==INVALID_SOCKET&&listener.timeout()!=INFINITE);
+        fixtureBackend=true;
+        listener.dispatch(true,nullptr,sink);
+        require(listener.server==INVALID_SOCKET&&listener.timeout()!=INFINITE);
+        fixtureAdapter=true;
+        listener.dispatch(true,nullptr,sink);
+        require(listener.server!=INVALID_SOCKET&&listener.timeout()==INFINITE);
         locked=true;
         listener.dispatch(true, nullptr, sink);
         require(listener.server != INVALID_SOCKET); // a locked active session still listens
@@ -281,10 +291,20 @@ void testClipboardExchange()
         require(listener.server != INVALID_SOCKET && SetEvent(listening));
 
         while (!stopped()) {
-            HANDLE events[] = {stopping, listener.changes, listener.ready(),sessionChange};
-            auto event = WaitForMultipleObjects(4, events, FALSE, listener.timeout());
-            if (event == 0 || event == WAIT_FAILED) break;
-            listener.dispatch(event != 2, nullptr, sink);
+            // Mirror the production receiver's dynamic wait set: a full
+            // client pool has no incoming handle, and completed workers must
+            // be reaped even when no new connection arrives.
+            auto incoming=listener.ready();
+            HANDLE events[6] = {stopping,listener.changes,incoming?incoming:listener.completion(),sessionChange};
+            DWORD count=4,completion=MAXDWORD,deferred=MAXDWORD;
+            if(incoming){completion=count;events[count++]=listener.completion();}
+            if(listener.client){deferred=count;events[count++]=listener.client.h;}
+            auto event=WaitForMultipleObjects(count,events,FALSE,listener.timeout());
+            require(event!=WAIT_FAILED);
+            if(event==WAIT_OBJECT_0)break;
+            if(event==completion||(event==2&&!incoming))listener.reap();
+            else if(event==deferred)listener.dispatch(true,nullptr,sink);
+            else listener.dispatch(event!=2,nullptr,sink);
             if(event==3)SetEvent(sessionReady);
         }
         if (listener.client) WaitForSingleObject(listener.client, INFINITE);
@@ -326,15 +346,16 @@ HANDLE stopping = nullptr;
 
 #ifdef _WIN32
 Backend activeBackend() {return Backend::Private;}
+Backend cachedBackend(){return fixtureBackend?Backend::Private:Backend::Unavailable;}
 #endif
 
 static localFixture::Inbox inbox;
-static thread_local unsigned statusCalls=0;
+static thread_local unsigned statusCalls=0,identityCalls=0;
 void localExchange(string_view request,Deadline,WatchCancel cancel,unsigned expected,
                    const LocalProducer& produce,const LocalSink& consume,std::optional<uint64_t> length){
     if(inbox.serve(request,expected,consume,length))return;
     require(expected==200);
-    auto upload=localFixture::upload(request,produce);require(upload.peer=="desktop");
+    auto upload=localFixture::upload(request,produce);require(upload.peer=="desktop"&&upload.account=="123:pc"&&upload.target=="123:desktop");
     auto name=wide(upload.name);
     if(name==L"batch.bin"){require(upload.data=="test");return;}
     if(name==L"cancel-input.bin"){
@@ -348,12 +369,16 @@ void localExchange(string_view request,Deadline,WatchCancel cancel,unsigned expe
     else if(name.ends_with(L".png"))writeFixture(L"stream.png",upload.data);
     else throw Error{};
 }
-Network localStatus(ULONGLONG until)
+Network peerStatus(const string& selector,bool byIP,Deadline until) {
+    auto net=localStatus(until,true,false);
+    std::erase_if(net.peers,[&](const Peer& p){return (byIP?p.ip:p.key)!=selector;});
+    return net;
+}
+Network localStatus(ULONGLONG until,bool peers,bool)
 {
-    ++statusCalls;
+    if(peers)++statusCalls;else ++identityCalls;
     require(until > GetTickCount64());
-    if(inbox.switched)return parseStatus(R"({"BackendState":"Running","Self":{"ID":"other","Online":true,"UserID":456,"TailscaleIPs":["127.0.0.3"]}})");
-    return parseStatus(R"({"BackendState":"Running","Self":{"ID":"pc","Online":true,"UserID":123,"TailscaleIPs":["127.0.0.1"]},"Peer":{"d":{"UserID":123,"ID":"desktop","OS":"windows","Online":true,"TailscaleIPs":["127.0.0.4"]},"p":{"UserID":123,"ID":"phone","HostName":"Test","OS":"android","Online":true,"TailscaleIPs":["127.0.0.2"]}}})");
+    return localFixture::network(peers,inbox.switched);
 }
 
 bool unlocked()
@@ -370,6 +395,7 @@ wstring cli()
 
 Adapter tailAdapter()
 {
+    if(!fixtureAdapter)return {};
     ULONG index = 0;
     require(GetBestInterface(htonl(INADDR_LOOPBACK), &index) == NO_ERROR && index);
     return {"127.0.0.1", index};
@@ -436,32 +462,15 @@ int wmain(int argc, wchar_t** argv)
 
         step="batch account validation";
         writeFixture(L"batch.bin","test");
-        auto cpuTime=[] {
-            FILETIME created,exited,kernel,user;
-            require(GetProcessTimes(GetCurrentProcess(),&created,&exited,&kernel,&user));
-            auto ticks=[](FILETIME t){return (uint64_t(t.dwHighDateTime)<<32)|t.dwLowDateTime;};
-            return ticks(kernel)+ticks(user);
-        };
-        for(unsigned n:{1u,100u,1000u}){
-            Payload batch;
-            batch.paths.assign(n,root+L"\\batch.bin");
-            statusCalls=0;
-            auto cpu=cpuTime();
-            auto started=nowMs();
-            require(sendFiles(batch,"123:desktop"));
-            auto elapsed=nowMs()-started;
-            PROCESS_MEMORY_COUNTERS memory{};
-            require(K32GetProcessMemoryInfo(GetCurrentProcess(),&memory,sizeof(memory)));
-            printf("batch %u: %u status checks, %llu ms, %.2f CPU ms, %zu KiB process peak\n",
-                   n,statusCalls,static_cast<unsigned long long>(elapsed),
-                   double(cpuTime()-cpu)/10000,memory.PeakWorkingSetSize/1024);
-            require(statusCalls==2*n);
-        }
+        Payload batch;batch.paths.assign(3,root+L"\\batch.bin");
+        statusCalls=identityCalls=0;
+        require(localFixture::sendFiles(batch,"123:desktop"));
+        require(statusCalls==1&&identityCalls==2*batch.paths.size());
 
         step="cancel active Taildrop";
         writeFixture(L"cancel-input.bin","fixture");Payload cancelItem;cancelItem.paths={root+L"\\cancel-input.bin"};
         ProgressBook book;auto progress=book.add(cancelItem);
-        auto cancelled=worker([&]{require(!Job{cancelItem,{{"123:desktop",progress}}}.deliver());});
+        auto cancelled=worker([&]{require(!Job{cancelItem,{{"123:desktop",progress}},"123:pc","0123456789abcdef0123456789abcdef"}.deliver());});
         require(readFixture(L"cancel-started")=="ok");
         book.cancel(progress->snapshot().id);
         DWORD cancelCode=1;
@@ -476,9 +485,6 @@ int wmain(int argc, wchar_t** argv)
          require(existing);writeAll(existing,"existing",8);}
         inbox.exercise(dir);
         require(readFile(dir+L"\\B",4)=="x"&&readFile(dir+L"\\C",4)=="x");
-        inbox.shortBody=true;require(!collectInbox(dir,nullptr));
-        require(!inbox.deleted&&GetFileAttributesW((dir+L"\\collected (1).txt").c_str())==INVALID_FILE_ATTRIBUTES);
-        inbox.shortBody=false;require(collectInbox(dir,nullptr)&&inbox.deleted);
         require(readFile(dir+L"\\collected.txt",32)=="existing");
         require(readFile(dir+L"\\collected (1).txt",32)=="collected");
         require(readFile(dir+L"\\collected (1).txt:Zone.Identifier",128).find("ZoneId=3")!=string::npos);

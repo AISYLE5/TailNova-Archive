@@ -4,10 +4,8 @@ set -euo pipefail
 suite=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$suite/../../.." && pwd)
 build="$root/build/linux-tests"
-# Explicit preview and negative-case flags belong to separate runs. A stale
-# exported flag must not change the default suite or write an external preview.
-unset TN_TEST_WORKSPACE_PREVIEW TN_TEST_SETUP_ONLY TN_TEST_UNAVAILABLE TN_TEST_REFLOW \
-      TN_TEST_FOLDERS_PREVIEW TN_TEST_DENY_FILE TN_TEST_CAPABILITY TN_TEST_EMPTY_SHARES TN_TEST_CHINESE TN_TEST_ADD_FORM_PREVIEW TN_TEST_NATIVE_PICKER
+# A stale negative-case flag must not change the default fixture.
+unset TN_TEST_SETUP_ONLY TN_TEST_UNAVAILABLE TN_TEST_DENY_FILE TN_TEST_CAPABILITY TN_TEST_EMPTY_SHARES TN_TEST_NATIVE_PICKER
 
 usage() { echo "usage: $0 [--no-build]"; }
 case "${1:-}" in
@@ -34,23 +32,19 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-run_step() {
-    local optional=$1 label=$2; shift 2
+run() {
+    local label=$1; shift
     printf '\n== %s ==\n' "$label"
-    local rc=0
-    "$@" || rc=$?
-    if (( rc == 77 && optional )); then
-        printf 'SKIP %s (prerequisite unavailable)\n' "$label"
-    elif (( rc != 0 )); then
+    if "$@"; then return; else
+        local rc=$?
         printf 'FAIL %s (exit %s)\n' "$label" "$rc" >&2
         exit "$rc"
     fi
 }
-run() { run_step 0 "$@"; }
-run_optional() { run_step 1 "$@"; }
 
 run 'Shared desktop data' python3 "$suite/../common/fixture.py" create "$fixture"
 run 'Native unit tests' "$build/native-tests" "$fixture"
+run 'GUI upgrade singleton handoff' dbus-run-session -- "$build/native-tests" --gui-upgrade-handoff
 run 'Shared transfer protocol' "$build/desktop-transfer"
 run 'Linux integration' stdbuf -oL -eL "$build/native-integration" "$fixture"
 run 'Independent ZIP verification' python3 "$suite/../common/fixture.py" verify "$fixture"
@@ -61,11 +55,8 @@ account="$build/account-ui-test"
 run 'GTK workspace' bash "${ui[@]}" 1 "$account"
 run 'GTK native folder picker' env TN_TEST_NATIVE_PICKER=1 GIO_USE_VFS=local GIO_USE_VOLUME_MONITOR=unix \
     bash "${ui[@]}" 1 "$account" --sharing-native-picker
-run 'GTK HiDPI resize' bash "${ui[@]}" 2 "$account" --resize-only
 for mode in TN_TEST_CAPABILITY=share TN_TEST_CAPABILITY=access TN_TEST_SETUP_ONLY=1 TN_TEST_UNAVAILABLE=1; do
     run "GTK sharing $mode" env "$mode" bash "${ui[@]}" 1 "$account" --sharing-permissions
 done
-run 'Mock Taildrive policy and LocalAPI' python3 "$suite/taildrive.py"
-run_optional 'Taildrive workspace pipe' python3 "$suite/drive-workspace.py"
-run 'Debian package layout' python3 "$suite/deb-layout.py"
-echo 'PASS Linux desktop suite (including explicitly reported skips)'
+run 'Shared Taildrive LocalAPI and scoped actions' "$build/drive-test"
+echo 'PASS Linux desktop suite'

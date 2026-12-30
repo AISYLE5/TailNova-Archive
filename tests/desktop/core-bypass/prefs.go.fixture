@@ -4,65 +4,57 @@ package ipnlocal
 import (
 	"encoding/json"
 	"net/netip"
+	"runtime"
 	"slices"
-	"testing"
-
 	"tailscale.com/ipn"
+	"tailscale.com/tnpolicy"
+	"testing"
 )
 
+func desktopRule(dst string, enabled bool) bridge.RuleSpec {
+	return bridge.RuleSpec{Name: "NAS", Enabled: enabled, Destination: dst, Interface: "system", Protocol: "all", Ports: "*", When: "core"}
+}
 func TestTailNovaBypassPrefs(t *testing.T) {
 	var p ipn.Prefs
-	data, err := json.Marshal(p.View())
-	if err != nil {
-		t.Fatal(err)
+	a := desktopRule("192.168.1.1/32", true)
+	b := desktopRule("fd00::/64", false)
+	p.ApplyEdits(&ipn.MaskedPrefs{Prefs: ipn.Prefs{TailNovaBypassRules: []bridge.RuleSpec{a, b}}, TailNovaBypassRulesSet: true})
+	if !slices.Equal(p.TailNovaBypassRules, []bridge.RuleSpec{a, b}) {
+		t.Fatal(p.TailNovaBypassRules)
 	}
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(data, &object); err != nil || object["TailNovaBypassRoutes"] == nil {
-		t.Fatalf("missing capability field: %s, %v", data, err)
+	data, e := json.Marshal(p.View())
+	if e != nil {
+		t.Fatal(e)
 	}
-	var mask ipn.MaskedPrefs
-	if err := json.Unmarshal([]byte(`{"TailNovaBypassRoutes":["8.8.8.8/32"],"TailNovaBypassRoutesSet":true}`), &mask); err != nil {
-		t.Fatal(err)
+	var reload ipn.Prefs
+	if e = json.Unmarshal(data, &reload); e != nil || !reload.Equals(&p) {
+		t.Fatal(reload, e)
 	}
-	p.ApplyEdits(&mask)
-	want := netip.MustParsePrefix("8.8.8.8/32")
-	if !slices.Equal(p.TailNovaBypassRoutes, []netip.Prefix{want}) {
-		t.Fatal(p.TailNovaBypassRoutes)
+	clone := reload.Clone()
+	clone.TailNovaBypassRules[0].Enabled = false
+	if clone.Equals(&reload) || !reload.TailNovaBypassRules[0].Enabled {
+		t.Fatal("clone alias")
 	}
-	data, err = json.Marshal(p.View())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var reloaded ipn.Prefs
-	if err := json.Unmarshal(data, &reloaded); err != nil || !reloaded.Equals(&p) {
-		t.Fatalf("round trip %v", err)
-	}
-	clone := reloaded.Clone()
-	clone.TailNovaBypassRoutes[0] = netip.MustParsePrefix("1.1.1.1/32")
-	if clone.Equals(&reloaded) || reloaded.TailNovaBypassRoutes[0] != want {
-		t.Fatal("clone aliases or equality ignores bypass")
-	}
-	p.ApplyEdits(&ipn.MaskedPrefs{TailNovaBypassRoutesSet: true})
-	if len(p.TailNovaBypassRoutes) != 0 || len(reloaded.TailNovaBypassRoutes) != 1 {
-		t.Fatal("clear affected another profile")
+	p.ApplyEdits(&ipn.MaskedPrefs{TailNovaBypassRulesSet: true})
+	if len(p.TailNovaBypassRules) != 0 || len(reload.TailNovaBypassRules) != 2 {
+		t.Fatal("clear alias")
 	}
 }
-
-func TestTailNovaBypassValidation(t *testing.T) {
-	for _, value := range []string{"0.0.0.0/0", "8.8.8.8/24", "100.64.0.0/10", "127.0.0.1/32", "169.254.0.0/16", "224.1.1.1/32", "240.0.0.0/4", "::/0", "192.0.2.0/24"} {
-		if tailnovaValidateBypass([]netip.Prefix{netip.MustParsePrefix(value)}) == nil {
-			t.Errorf("accepted %s", value)
-		}
+func TestTailNovaBypassIndependentStates(t *testing.T) {
+	off := desktopRule("192.168.2.1", false)
+	missing := desktopRule("192.168.2.2", true)
+	missing.Interface = "tn-test-missing"
+	waiting := desktopRule("192.168.2.3", true)
+	waiting.When = "exit"
+	protected := desktopRule("192.168.2.4", true)
+	rows := []bridge.RuleSpec{off, missing, waiting, protected}
+	blocked := func(p netip.Prefix) bool { return p.Overlaps(netip.MustParsePrefix("192.168.2.4/32")) }
+	eligible, routes, states := bridge.Eligible(rows, runtime.GOOS, true, false, false, blocked)
+	if len(eligible) != 0 || len(routes) != 0 || !slices.Equal(states, []string{"off", "interface", "exit", "protected"}) {
+		t.Fatal(eligible, routes, states)
 	}
-	a, b := netip.MustParsePrefix("8.8.8.8/32"), netip.MustParsePrefix("192.168.1.0/24")
-	if err := tailnovaValidateBypass([]netip.Prefix{a, b}); err != nil {
-		t.Fatal(err)
-	}
-	if tailnovaValidateBypass([]netip.Prefix{a, a}) == nil || tailnovaValidateBypass(make([]netip.Prefix, 17)) == nil {
-		t.Fatal("accepted duplicate or oversized list")
-	}
-	got := tailnovaFilterBypass([]netip.Prefix{a, b}, []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("192.168.1.128/25")})
-	if !slices.Equal(got, []netip.Prefix{a}) {
-		t.Fatalf("dynamic conflict: %v", got)
+	_, _, states = bridge.Eligible(rows, runtime.GOOS, true, false, true, blocked)
+	if !slices.Equal(states, []string{"off", "managed", "managed", "managed"}) {
+		t.Fatal(states)
 	}
 }

@@ -9,6 +9,14 @@
 #include <chrono>
 #include <array>
 #include <set>
+#include <sstream>
+#include "bypass.hpp"
+#ifdef _WIN32
+#include <iphlpapi.h>
+#else
+#include <ifaddrs.h>
+#include <net/if.h>
+#endif
 
 namespace tn {
 namespace {
@@ -170,7 +178,8 @@ bool equalAscii(string_view a, string_view b) {
 
 struct Node {
     string id, user, os, ip, ipv6, name;
-    bool online = false, tagged = false, exitOption=false;
+    bool online = false, tagged = false, exitOption=false,file=false,text=false;
+    int taildropTarget=0;string textReason;
 
     bool capsKnown=false, driveAccess=false, driveShare=false;
     explicit Node(Reader& r, bool self=false) {
@@ -180,6 +189,13 @@ struct Node {
             else if (key == "OS") os = r.str();
             else if (key == "Online") online = r.primitive() == "true";
             else if (key == "ExitNodeOption") exitOption = r.primitive() == "true";
+            else if (key == "TailNovaFile") file=r.primitive()=="true";
+            else if (key == "TailNovaText") text=r.primitive()=="true";
+            else if (key == "TailNovaTextReason") textReason=r.str();
+            else if (key == "TaildropTarget") {
+                auto value=r.primitive();int n=0;auto parsed=std::from_chars(value.data(),value.data()+value.size(),n);
+                if(parsed.ec==std::errc{}&&parsed.ptr==value.data()+value.size()&&n>=0&&n<=9)taildropTarget=n;
+            }
             else if (self && key == "CapMap" && r.peek()=='{') {
                 capsKnown=true;
                 r.object([&](const string& cap) {
@@ -209,46 +225,46 @@ struct Node {
 };
 } // namespace
 
-vector<WaitingFile> parseWaitingFiles(string_view json){
-    require(!json.empty()&&json.size()<=bodyLimit&&validUtf8(json));
-    Reader r{json};vector<WaitingFile> out;std::set<string> names;
-    if(r.peek()=='n'){require(json.substr(r.p,4)=="null");r.p+=4;}
-    else{
-        require(r.take('['));
-        if(!r.take(']')){
-            do{
-                WaitingFile item;bool name=false,size=false;
-                r.object([&](const string& key){
-                    if(key=="Name"){require(!name);name=true;item.name=r.str();}
-                    else if(key=="Size"){
-                        require(!size);size=true;item.size=httpNumber(r.primitive());
-                        require(item.size<=uint64_t(INT64_MAX));
-                    }else r.skip();
-                });
-                require(name&&size&&names.insert(item.name).second&&out.size()<100000);
-                out.push_back(std::move(item));
-            }while(r.take(','));
-            require(r.take(']'));
-        }
+namespace {
+vector<WaitingFile> readWaitingFiles(Reader& r){
+    vector<WaitingFile> out;std::set<string> names;
+    require(r.take('['));
+    if(!r.take(']')){
+        do{
+            WaitingFile item;bool name=false,size=false,id=false;
+            r.object([&](const string& key){
+                if(key=="Name"){require(!name);name=true;item.name=r.str();}
+                else if(key=="ID"){require(!id);id=true;item.id=r.str();require(validInboxID(item.id));}
+                else if(key=="Size"){
+                    require(!size);size=true;item.size=httpNumber(r.primitive());
+                    require(item.size<=uint64_t(INT64_MAX));
+                }else r.skip();
+            });
+            require(name&&size&&id&&names.insert(item.name).second&&out.size()<1024&&
+                (out.empty()||out.back().id<item.id));
+            out.push_back(std::move(item));
+        }while(r.take(','));
+        require(r.take(']'));
     }
-    require(json.find_first_not_of(" \t\r\n",r.p)==string_view::npos);
     return out;
 }
-
-namespace {
-template<class Match> bool relevantNotification(string_view json,Match match){
+}
+InboxPage parseInboxPage(string_view json){
     require(!json.empty()&&json.size()<=bodyLimit&&validUtf8(json));
-    Reader r{json};bool changed=false;
-    r.object([&](const string& k){
-        r.peek();const auto start=r.p;r.skip();
-        const auto value=json.substr(start,r.p-start);
-        // Empty collections can explicitly clear previously populated fields.
-        if(match(k)&&value!="null"&&value!="\"\"")changed=true;
+    Reader r{json};InboxPage page;bool revision=false,items=false,next=false,incomplete=false;
+    r.object([&](const string& key){
+        if(key=="Revision"){require(!revision);revision=true;page.revision=httpNumber(r.primitive());}
+        else if(key=="Items"){
+            require(!items);items=true;page.items=readWaitingFiles(r);
+        }else if(key=="Next"){require(!next);next=true;page.next=r.str();}
+        else if(key=="Incomplete"){require(!incomplete);incomplete=true;auto value=r.primitive();require(value=="true"||value=="false");page.incomplete=value=="true";}
+        else r.skip();
     });
-    require(json.find_first_not_of(" \t\r\n",r.p)==string_view::npos);
-    return changed;
+    require(revision&&items&&next&&incomplete&&json.find_first_not_of(" \t\r\n",r.p)==json.npos);
+    require(page.next.empty()||(!page.items.empty()&&page.next==page.items.back().id));
+    return page;
 }
-}
+
 ReceiverNotification receiverNotification(string_view json){
     require(!json.empty()&&json.size()<=bodyLimit&&validUtf8(json));
     ReceiverNotification out;
@@ -257,7 +273,10 @@ ReceiverNotification receiverNotification(string_view json){
         r.peek();const auto start=r.p;r.skip();
         const auto value=json.substr(start,r.p-start);
         if(value=="null"||value=="\"\"")return;
-        if(key=="State"||key=="SessionID"||key=="SelfChange"||key=="Prefs"||key=="ErrMessage")out.session=true;
+        const bool scopeChange=key=="State"||key=="SelfChange"||key=="Prefs"||key=="ErrMessage"||key=="TailNovaSessionChanged";
+        out.session|=scopeChange||key=="SessionID";
+        out.shares|=scopeChange||key=="DriveShares";
+        out.status|=out.shares||key=="Health"||key=="TailNovaBypassChanged"||key=="TailNovaStatusChanged";
         // ipn.Running is 6 in the pinned core; other states must not start a file server.
         if(key=="State")out.running=value=="6";
         if(key=="DriveShares"){
@@ -269,21 +288,6 @@ ReceiverNotification receiverNotification(string_view json){
     require(json.find_first_not_of(" \t\r\n",r.p)==string_view::npos);
     return out;
 }
-bool sessionNotification(string_view json){return receiverNotification(json).session;}
-bool shareNotification(string_view json){
-    return relevantNotification(json,[](string_view k){
-        return k=="State"||k=="SelfChange"||k=="Prefs"||k=="DriveShares"||
-            k=="InitialStatus"||k=="NetMap"||k=="ErrMessage";
-    });
-}
-bool statusNotification(string_view json){
-    return relevantNotification(json,[](string_view k){
-        return k=="State"||k=="Prefs"||k=="SelfChange"||k=="PeerChangedPatch"||
-            k=="PeersChanged"||k=="PeersRemoved"||k=="UserProfiles"||k=="Health"||
-            k=="DriveShares"||k=="InitialStatus"||k=="NetMap"||k=="ErrMessage";
-    });
-}
-
 bool validShareName(string_view name) {
     return !name.empty() && name.size() <= 128 && name.front()!=' ' && name.back()!=' ' &&
         name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_() ")==string_view::npos;
@@ -459,6 +463,24 @@ Network parseStatus(string_view s) {
             if(!prefix.empty() && prefix.size()<=32 && prefix.front()!='.' && prefix.back()!='.' &&
                prefix.find("..")==string::npos && std::count(prefix.begin(),prefix.end(),'.')==2)
                 net.coreVersion=prefix;
+        } else if(field=="TailNovaProtocol"){
+            require(net.protocol==0&&r.primitive()==std::to_string(tailnovaProtocol),
+                tr(TN_TEXT("核心协议不兼容。"),TN_TEXT("Core protocol mismatch.")));
+            net.protocol=tailnovaProtocol;
+        } else if(field=="TailNovaSession"&&r.peek()=='"'){net.session=r.str();require(validSession(net.session));
+        } else if(field=="TailNovaNetworkCapabilities"&&r.peek()=='{'){
+            r.object([&](const string& key){
+                if(key=="ssh")net.sshSupported=r.primitive()=="true";
+                else if(key=="webclient")net.webClientSupported=r.primitive()=="true";
+                else r.skip();
+            });
+        } else if(field=="TailNovaBypassStates"&&r.peek()=='['){
+            r.take('[');
+            if(!r.take(']')){
+                do{require(net.bypassStates.size()<32);net.bypassStates.push_back(r.str());}while(r.take(','));
+                require(r.take(']'));
+            }
+        } else if(field=="TailNovaBypassSnapshot"){net.bypassSnapshot=r.str();
         } else if (field == "BackendState") {
             net.backend = r.str();
             running = net.backend == "Running";
@@ -467,7 +489,7 @@ Network parseStatus(string_view s) {
         } else if (field == "Self" && r.peek() == '{') {
             Node me(r, true);
             if (!validNodeId(me.id) || me.user.empty() || (me.ip.empty()&&me.ipv6.empty())) return;
-            net.online = me.online && !me.tagged && !me.ip.empty();
+            net.online=me.online;net.textReady=me.online&&!me.tagged&&!me.ip.empty();
             net.pc = me.ip;
             net.ipv6 = me.ipv6;
             net.driveCapsKnown=me.capsKnown; net.driveAccess=me.driveAccess; net.driveShare=me.driveShare;
@@ -478,6 +500,8 @@ Network parseStatus(string_view s) {
             // The profile map can precede Self. Inspect only our own LoginName
             // after the owning ID is known; do not retain other account profiles.
             auto start=r.p; r.skip(); profiles=s.substr(start,r.p-start);
+        } else if (field=="Prefs"&&r.peek()=='{'){
+            auto start=r.p;r.skip();net.prefs=parseNetworkPrefs(r.s.substr(start,r.p-start));
         } else if (field == "Peer" && r.peek() == '{') {
             r.object([&](const string&) { peers.emplace_back(r); });
         } else {
@@ -485,6 +509,7 @@ Network parseStatus(string_view s) {
         }
     });
     require(s.find_first_not_of(" \t\r\n", r.p) == string::npos, TN_TEXT("Tailscale 状态数据无效。"));
+    require(net.protocol==tailnovaProtocol,tr(TN_TEXT("核心协议不兼容。"),TN_TEXT("Core protocol mismatch.")));
     if(!selfTagged && !owner.empty() && !profiles.empty() && net.backend!="NeedsLogin"){
         Reader users{profiles};
         users.object([&](const string& id){
@@ -504,13 +529,14 @@ Network parseStatus(string_view s) {
     if (!running && (net.backend=="NeedsLogin" || net.backend=="NoState" ||
         net.backend=="Starting" || net.backend=="NeedsMachineAuth" || net.backend=="Stopped")) {
         net.hasAccount=net.backend=="NeedsMachineAuth" || (net.backend!="NeedsLogin" && haveNodeKey && !owner.empty());
-        net.online=false;
+        net.online=net.textReady=false;
         return net;
     }
     require((!net.pc.empty()||!net.ipv6.empty()) && !owner.empty(),
             TN_TEXT("Tailscale 状态数据无效。"));
     net.hasAccount=running;
     net.online = net.online && running;
+    net.textReady=net.textReady&&net.online;
     for (auto& p : peers) {
         // Exit nodes may belong to another user, be tagged, or run a different OS.
         // Keep this list independent of the much narrower clipboard trust boundary.
@@ -518,19 +544,16 @@ Network parseStatus(string_view s) {
            p.id!=net.identity.substr(net.identity.find(':')+1) &&
            (p.ip.empty()||p.ip!=net.pc) && (p.ipv6.empty()||p.ipv6!=net.ipv6))
             net.exitNodes.push_back({p.id,p.ip,p.ipv6,nativeString(p.name.empty()?p.id:p.name),p.online});
-        bool android = equalAscii(p.os, "android");
-        if (!android && !equalAscii(p.os, "windows") && !equalAscii(p.os, "linux")) continue;
-        if (selfTagged||p.user != owner || p.tagged ||
-            (!p.ip.empty()&&p.ip == net.pc) || !validNodeId(p.id) || owner + ":" + p.id == net.identity)
-            continue;
-        // Offline peers are retained exclusively for UI selection. Never
-        // broaden Network::find/byAddress, which guard the transfer protocol.
-        if(!p.online){
-            net.offlinePeers.push_back({owner+":"+p.id,p.ip.empty()?p.ipv6:p.ip,
-                nativeString(p.name.empty()?p.id:p.name),android});
-        }else if(!p.ip.empty()){
-            net.peers.push_back({owner + ":" + p.id, p.ip, nativeString(p.name.empty() ? p.id : p.name), android});
-        }
+        bool android=equalAscii(p.os,"android");
+        if(p.user.empty()||!validNodeId(p.id)||p.id==net.identity.substr(net.identity.find(':')+1)||
+           (!p.ip.empty()&&p.ip==net.pc)||(!p.ipv6.empty()&&p.ipv6==net.ipv6))continue;
+        bool supported=android||equalAscii(p.os,"windows")||equalAscii(p.os,"linux");
+        in_addr address{};
+        bool text=net.textReady&&p.online&&p.text&&supported&&!p.tagged&&!selfTagged&&p.user==owner&&
+            parseIp(p.ip,address)&&tailnetAddress(ntohl(address.s_addr));
+        Peer peer{p.user+":"+p.id,p.ip.empty()?p.ipv6:p.ip,nativeString(p.name.empty()?p.id:p.name),android,
+            p.online&&p.file,text,p.taildropTarget,p.textReason};
+        (p.online?net.peers:net.offlinePeers).push_back(std::move(peer));
     }
     std::sort(net.exitNodes.begin(),net.exitNodes.end(),[](const ExitPeer& a,const ExitPeer& b){
         if(a.online!=b.online)return a.online>b.online;
@@ -597,51 +620,25 @@ string normalizeSubnetRoutes(string_view value) {
     for(auto& route:routes){if(!joined.empty())joined+=',';joined+=route;}
     return joined;
 }
-string normalizeBypassRoutes(string_view value){
-    auto fail=tr(TN_TEXT("请输入最多 16 条 IPv4 地址或规范 CIDR 网段；以逗号分隔，留空清除。"),
-                 TN_TEXT("Enter at most 16 IPv4 addresses or canonical CIDRs, comma-separated; leave blank to clear."));
-    require(value.size()<=4096,fail);value=trim(value);if(value.empty())return {};
-    std::set<string> routes;unsigned count=0;
-    for(;;){
-        auto comma=value.find(',');auto token=trim(value.substr(0,comma));
-        require(++count<=16&&!token.empty()&&token.find(':')==token.npos,fail);
-        auto slash=token.find('/');string ip(token.substr(0,slash));in_addr addr{};
-        require(parseIp(ip,addr),fail);
-        unsigned bits=32;
-        if(slash!=token.npos){
-            auto start=token.data()+slash+1,last=token.data()+token.size();
-            auto parsed=std::from_chars(start,last,bits);
-            require(parsed.ec==std::errc{}&&parsed.ptr==last&&bits>0&&bits<=32,fail);
-        }
-        uint32_t host=ntohl(addr.s_addr),mask=UINT32_MAX<<(32-bits);
-        require((host&mask)==host,fail);
-        char text[INET_ADDRSTRLEN]{};require(inet_ntop(AF_INET,&addr,text,sizeof text)!=nullptr,fail);
-        routes.insert(string(text)+"/"+std::to_string(bits));
-        if(comma==value.npos)break;
-        value.remove_prefix(comma+1);
-    }
-    string out;for(auto& route:routes){if(!out.empty())out+=',';out+=route;}return out;
-}
+#include "bypass.inc"
 NetworkPrefs parseNetworkPrefs(string_view json){
     require(!json.empty()&&validUtf8(json));
     Reader r{json};NetworkPrefs prefs;unsigned flags=0;bool v4=false,v6=false;
     r.object([&](const string& name){
         if(name=="RouteAll"){prefs.acceptRoutes=jsonBool(r);flags|=1;}
         else if(name=="ShieldsUp"){prefs.shieldsUp=jsonBool(r);flags|=2;}
+        else if(name=="RunSSH")prefs.runSSH=jsonBool(r);
+        else if(name=="RunWebClient")prefs.runWebClient=jsonBool(r);
         else if(name=="CorpDNS"){prefs.acceptDNS=jsonBool(r);flags|=4;}
         else if(name=="ExitNodeAllowLANAccess"){prefs.exitLAN=jsonBool(r);flags|=8;}
         else if(name=="ExitNodeID"){prefs.exitID=r.str();require(prefs.exitID.empty()||validNodeId(prefs.exitID));}
         else if(name=="ExitNodeIP"){prefs.exitIP=r.str();require(prefs.exitIP.empty()||validIp(prefs.exitIP)||validIpv6(prefs.exitIP));}
         else if(name=="AutoExitNode"){prefs.autoExit=r.str();}
-        else if(name=="TailNovaBypassRoutes"){
-            require(!prefs.bypassRoutes);prefs.bypassRoutes=string{};
-            if(r.peek()!='['){require(r.primitive()=="null");return;}
-            r.take('[');if(r.take(']'))return;
-            unsigned count=0;do{
-                auto entry=r.str();require(++count<=16&&!entry.empty()&&entry.find(',')==string::npos);
-                if(!prefs.bypassRoutes->empty())*prefs.bypassRoutes+=',';
-                *prefs.bypassRoutes+=entry;
-            }while(r.take(','));require(r.take(']'));
+        else if(name=="TailNovaBypassRules"){
+            require(!prefs.bypassRoutes);
+            if(r.peek()!='['){require(r.primitive()=="null");prefs.bypassRoutes="[]";return;}
+            auto start=r.p;r.skip();
+            prefs.bypassRoutes=normalizeBypassRoutes(r.s.substr(start,r.p-start));
         }
         else if(name=="AdvertiseRoutes"){
             flags|=16;
@@ -659,17 +656,11 @@ NetworkPrefs parseNetworkPrefs(string_view json){
     require(flags==31&&r.s.find_first_not_of(" \t\r\n",r.p)==string::npos,
             TN_TEXT("Tailscale 配置数据无效。"));
     prefs.routes=normalizeSubnetRoutes(prefs.routes);
-    if(prefs.bypassRoutes)prefs.bypassRoutes=normalizeBypassRoutes(*prefs.bypassRoutes);
     prefs.advertiseExit=v4&&v6;
     return prefs;
 }
 
-NetworkPrefs localNetworkPrefs(Deadline until){
-    static constexpr auto request="GET /localapi/v0/prefs HTTP/1.0\r\nHost: local-tailscaled.sock\r\nConnection: close\r\n\r\n";
-    auto prefs=parseNetworkPrefs(localRequest(request,until));
-    return prefs;
-}
-
+vector<BypassLink> localBypassLinks(){return bypassLinks();}
 string networkSetArgument(const Network& net,NetworkSetting setting,const string& value){
     if(setting==NetworkSetting::ExitNode){
         if(value.empty())return "--exit-node=";
@@ -680,7 +671,7 @@ string networkSetArgument(const Network& net,NetworkSetting setting,const string
     }
     if(setting==NetworkSetting::BypassRoutes){
         require(net.prefs&&net.prefs->bypassRoutes,tr(TN_TEXT("当前内核不支持绕行规则。"),TN_TEXT("Bypass rules are not supported by this core.")));
-        return "--tailnova-bypass-routes="+normalizeBypassRoutes(value);
+        return "--tailnova-bypass-rules="+normalizeBypassRoutes(value);
     }
     if(setting==NetworkSetting::AdvertiseRoutes)return "--advertise-routes="+normalizeSubnetRoutes(value);
     require(value=="true"||value=="false");
@@ -691,39 +682,59 @@ string networkSetArgument(const Network& net,NetworkSetting setting,const string
     case NetworkSetting::AdvertiseExit:flag="--advertise-exit-node=";break;
     case NetworkSetting::AcceptRoutes:flag="--accept-routes=";break;
     case NetworkSetting::ShieldsUp:flag="--shields-up=";break;
+    case NetworkSetting::SSH:require(net.sshSupported);flag="--ssh=";break;
+    case NetworkSetting::WebClient:require(net.webClientSupported);flag="--webclient=";break;
     default:require(false);
     }
     return string(flag)+value;
 }
 
-Network editNetwork(const string& identity,NetworkSetting setting,const string& value){
-    auto same=[&](const Network& n){require(n.hasAccount&&!identity.empty()&&n.identity==identity,
+string preferenceBody(const string& account,const string& session,const string& key,const string& value){
+    require(validPeerKey(account)&&validSession(session));
+    // All keys/values are validated by networkSetArgument before mutation; JSON-quote again for framing.
+    auto quote=[](string_view s){string out(1,'"');for(char c:s){require((unsigned char)c>=32);if(c=='"'||c=='\\')out+='\\';out+=c;}return out+'"';};
+    return "{\"account\":"+quote(account)+",\"session\":"+quote(session)+",\"key\":"+quote(key)+",\"value\":"+quote(value)+"}";
+}
+Network editNetwork(const string& identity,NetworkSetting setting,const string& value,const std::optional<string>& expected,const string& session){
+    auto same=[&](const Network& n){require(n.hasAccount&&!identity.empty()&&n.identity==identity&&n.protocol==tailnovaProtocol&&validSession(session)&&n.session==session,
         tr(TN_TEXT("内核或账号已切换，请刷新重试。"),TN_TEXT("Backend or account changed. Refresh and try again.")));};
-    auto before=status();same(before);
+    auto before=status(0,setting==NetworkSetting::ExitNode,true);same(before);
     if(setting==NetworkSetting::BypassRoutes){
-        before.prefs=localNetworkPrefs(nowMs()+5000);same(status());
+        require(expected&&before.prefs&&before.prefs->bypassRoutes==expected,
+            tr(TN_TEXT("规则已更新，请刷新后重试。"),TN_TEXT("Rules changed. Refresh and try again.")));
     }
     auto flag=networkSetArgument(before,setting,value);
-    runNetworkSet(identity,flag);
-    auto after=status();same(after);
-    after.prefs=localNetworkPrefs(nowMs()+5000);
-    if(setting==NetworkSetting::BypassRoutes)same(status());
+    string normalized;
+    if(setting==NetworkSetting::BypassRoutes){
+        normalized=flag.substr(flag.find('=')+1);
+        flag="--tailnova-bypass-rules={\"expectedAccount\":\""+identity+"\",\"expectedSession\":\""+session+"\",\"expected\":"+*expected+",\"rules\":"+normalized+"}";
+        runNetworkSet(identity,flag);
+    }else{
+        auto split=flag.find('=');require(split!=flag.npos);
+        string key=flag.substr(2,split-2),selected=flag.substr(split+1);
+        if(setting==NetworkSetting::ExitNode)selected=value; // stable node ID rather than address
+        if(key=="ssh")key="run-ssh";else if(key=="webclient")key="run-webclient";
+        normalized=selected;
+        runBoundPreference(identity,session,key,selected);
+    }
+    auto after=status(0,true,true);same(after);
+    require(after.prefs.has_value());
     const auto& p=*after.prefs;
     bool applied=false;
     if(setting==NetworkSetting::ExitNode){
         applied=value.empty()?!p.usingExit():(p.autoExit.empty()&&(p.exitID==value||
             (!p.exitIP.empty()&&flag=="--exit-node="+p.exitIP)));
-    }else if(setting==NetworkSetting::BypassRoutes)applied=p.bypassRoutes&&*p.bypassRoutes==normalizeBypassRoutes(value);
-    else if(setting==NetworkSetting::AdvertiseRoutes)applied=p.routes==normalizeSubnetRoutes(value);
+    }else if(setting==NetworkSetting::BypassRoutes)applied=p.bypassRoutes&&*p.bypassRoutes==normalized;
+    else if(setting==NetworkSetting::AdvertiseRoutes)applied=p.routes==normalized;
     else applied=p.enabled(setting)==(value=="true");
     require(applied,tr(TN_TEXT("内核尚未确认设置，请刷新重试。"),TN_TEXT("The core has not confirmed the setting. Refresh and try again.")));
     return after;
 }
 
-Network status(Deadline until) {
+Network status(Deadline until,bool peers,bool prefs) {
     auto now = nowMs();
     if (!until) until = now + 5000;
     require(!stopped() && now < until);
-    return localStatus(until);
+    return localStatus(until,peers,prefs);
 }
 } // namespace tn

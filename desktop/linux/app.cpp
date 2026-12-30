@@ -2,10 +2,11 @@
 #include "core.hpp"
 #include "shortcuts.hpp"
 #include "tray.hpp"
+#include "upgrade-watch.hpp"
 #include <adwaita.h>
 #include <clocale>
 #include <cstdio>
-#include <tuple>
+#include <unistd.h>
 
 namespace tn {
 struct App {
@@ -13,72 +14,74 @@ struct App {
     std::unique_ptr<Core> core;
     std::unique_ptr<Tray> tray;
     std::unique_ptr<Shortcuts> shortcuts;
-    GDBusConnection* lockBus = nullptr;
-    guint lockSubscription = 0, lockSubscription2 = 0;
+    GDBusProxy* lockSession = nullptr;
+    GuiUpgradeWatch upgrades;
+    bool restart=false,reopenWindow=false;
     bool shuttingDown = false, held=false;
 };
 
 namespace {
 App* instance = nullptr;
 constexpr auto appId = "org.aisyle.TailNova";
+constexpr auto reopenAfterUpgrade="--reopen-after-upgrade";
+void cleanup(App& app);
 
-void lockChanged(GDBusConnection*, const gchar*, const gchar*, const gchar*, const gchar*,
-                 GVariant* parameters, gpointer data) {
-    (void)data;
-    if (!g_variant_is_of_type(parameters, G_VARIANT_TYPE("(b)"))) return;
-    gboolean active = FALSE;
-    g_variant_get(parameters, "(b)", &active);
-    if (locked.exchange(active) != bool(active) && instance && instance->core) {
-        if (active) instance->core->picker.close();
-        instance->core->rebindClipboardListener();
+void updateLock(App& app) {
+    // The system bus authenticates logind; unknown, inactive or invalidated
+    // properties never grant a background action.
+    bool active=false,knownUnlocked=false;
+    if(app.lockSession){
+        auto* owner=g_dbus_proxy_get_name_owner(app.lockSession);
+        auto* sessionActive=g_dbus_proxy_get_cached_property(app.lockSession,"Active");
+        auto* hint=g_dbus_proxy_get_cached_property(app.lockSession,"LockedHint");
+        active=owner&&sessionActive&&g_variant_is_of_type(sessionActive,G_VARIANT_TYPE_BOOLEAN)&&g_variant_get_boolean(sessionActive);
+        knownUnlocked=hint&&g_variant_is_of_type(hint,G_VARIANT_TYPE_BOOLEAN)&&!g_variant_get_boolean(hint);
+        g_free(owner);if(sessionActive)g_variant_unref(sessionActive);if(hint)g_variant_unref(hint);
+    }
+    bool next=!(active&&knownUnlocked);
+    if(locked.exchange(next)!=next&&app.core){
+        if(next)app.core->cancelSendRequests();
+        if(!next)app.core->updateBackend();
     }
 }
 
 void initLockWatcher(App& app) {
-    GError* error = nullptr;
-    app.lockBus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
-    if (!app.lockBus) {
-        g_clear_error(&error);
-        return;
-    }
-    app.lockSubscription = g_dbus_connection_signal_subscribe(
-        app.lockBus, nullptr, "org.gnome.ScreenSaver", "ActiveChanged", "/org/gnome/ScreenSaver",
-        nullptr, G_DBUS_SIGNAL_FLAGS_NONE, lockChanged, nullptr, nullptr);
-    app.lockSubscription2 = g_dbus_connection_signal_subscribe(
-        app.lockBus, nullptr, "org.freedesktop.ScreenSaver", "ActiveChanged", "/org/freedesktop/ScreenSaver",
-        nullptr, G_DBUS_SIGNAL_FLAGS_NONE, lockChanged, nullptr, nullptr);
-    for (auto [service, path, interface] : {
-             std::tuple{"org.gnome.ScreenSaver", "/org/gnome/ScreenSaver", "org.gnome.ScreenSaver"},
-             std::tuple{"org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver"}}) {
-        GVariant* reply = g_dbus_connection_call_sync(
-            app.lockBus, service, path, interface, "GetActive", nullptr, G_VARIANT_TYPE("(b)"),
-            G_DBUS_CALL_FLAGS_NO_AUTO_START, 400, nullptr, &error);
-        if (reply) {
-            gboolean active = FALSE;
-            g_variant_get(reply, "(b)", &active);
-            g_variant_unref(reply);
-            locked.store(active);
-            break;
-        }
-        g_clear_error(&error);
-    }
+    locked=true;
+    auto* bus=g_bus_get_sync(G_BUS_TYPE_SYSTEM,nullptr,nullptr);
+    if(!bus)return;
+    Finally done{[&]{g_object_unref(bus);}};
+    constexpr auto name="org.freedesktop.login1";
+    constexpr auto manager="/org/freedesktop/login1";
+    constexpr auto iface="org.freedesktop.login1.Manager";
+    auto* reply=g_dbus_connection_call_sync(bus,name,manager,iface,"GetSessionByPID",
+        g_variant_new("(u)",guint(getpid())),G_VARIANT_TYPE("(o)"),
+        G_DBUS_CALL_FLAGS_NO_AUTO_START,400,nullptr,nullptr);
+    // User-service launched applications can lack a session cgroup. Accept
+    // only the explicit session belonging to this Unix UID.
+    if(!reply)if(auto id=g_getenv("XDG_SESSION_ID");id&&*id)
+        reply=g_dbus_connection_call_sync(bus,name,manager,iface,"GetSession",g_variant_new("(s)",id),
+            G_VARIANT_TYPE("(o)"),G_DBUS_CALL_FLAGS_NO_AUTO_START,400,nullptr,nullptr);
+    if(!reply)return;
+    const char* path;g_variant_get(reply,"(&o)",&path);
+    app.lockSession=g_dbus_proxy_new_sync(bus,G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START,nullptr,
+        name,path,"org.freedesktop.login1.Session",nullptr,nullptr);
+    g_variant_unref(reply);
+    if(!app.lockSession)return;
+    auto* user=g_dbus_proxy_get_cached_property(app.lockSession,"User");
+    guint uid=0;const char* object=nullptr;
+    if(user&&g_variant_is_of_type(user,G_VARIANT_TYPE("(uo)")))g_variant_get(user,"(u&o)",&uid,&object);
+    if(!object||uid!=getuid()){if(user)g_variant_unref(user);g_clear_object(&app.lockSession);return;}
+    g_variant_unref(user);
+    g_signal_connect(app.lockSession,"g-properties-changed",G_CALLBACK(+[](GDBusProxy*,GVariant*,const gchar* const*,gpointer ptr){
+        updateLock(*static_cast<App*>(ptr));
+    }),&app);
+    g_signal_connect(app.lockSession,"notify::g-name-owner",G_CALLBACK(+[](GObject*,GParamSpec*,gpointer ptr){
+        updateLock(*static_cast<App*>(ptr));
+    }),&app);
+    updateLock(app);
 }
 
-void cleanupLockWatcher(App& app) {
-    if (app.lockBus && app.lockSubscription) {
-        g_dbus_connection_signal_unsubscribe(app.lockBus, app.lockSubscription);
-        app.lockSubscription = 0;
-    }
-    if (app.lockBus && app.lockSubscription2) {
-        g_dbus_connection_signal_unsubscribe(app.lockBus, app.lockSubscription2);
-        app.lockSubscription2 = 0;
-    }
-    if (app.lockBus) {
-        g_object_unref(app.lockBus);
-        app.lockBus = nullptr;
-    }
-}
-
+void cleanupLockWatcher(App& app) {g_clear_object(&app.lockSession);}
 void onActivate(GApplication*, gpointer data) {
     auto* app = static_cast<App*>(data);
     if (app->core) showWindow();
@@ -90,6 +93,13 @@ gint onCommandLine(GApplication*, GApplicationCommandLine* commandLine, gpointer
     char** argv = g_application_command_line_get_arguments(commandLine, &argc);
     Finally freeArgs{[&] { g_strfreev(argv); }};
     if (!app->core) return 1;
+    if(argc==2&&string_view(argv[1])==reopenAfterUpgrade){
+        // Lock state may have changed while the old process shut down. This
+        // is a restart, not an explicit user gesture, so verify the new
+        // primary's state too and never present through a remote instance.
+        if(!g_application_command_line_get_is_remote(commandLine)&&unlocked())showWindow();
+        return 0;
+    }
     switch (command(argc, argv)) {
     case Command::Window: showWindow(); break;
     case Command::Background: break;
@@ -138,11 +148,20 @@ void onStartup(GApplication* gtkApp, gpointer data) {
     app->shortcuts->start(app->core->settings.hotkey);
     app->tray = std::make_unique<Tray>(appId);
     app->tray->start();
+    app->upgrades.startInstalled([app](Fd){
+        if(app->shuttingDown||!app->core)return;
+        app->restart=true;
+        app->reopenWindow=unlocked()&&app->core->windowVisible();
+        // Normal shutdown cancels/drains outstanding native operations. Do not
+        // replay queued sends or clipboard writes into the replacement process.
+        cleanup(*app);g_application_quit(G_APPLICATION(app->gtk));
+    });
 }
 
 void cleanup(App& app) {
     if (app.shuttingDown) return;
     app.shuttingDown = true;
+    app.upgrades.stop();
     if (app.shortcuts) {
         app.shortcuts->stop();
     }
@@ -192,9 +211,22 @@ int runApplication(int argc, char** argv) {
     g_signal_connect(app.gtk, "command-line", G_CALLBACK(onCommandLine), &app);
     int status = g_application_run(G_APPLICATION(app.gtk), argc, argv);
     cleanup(app);
+    app.shortcuts.reset();app.tray.reset();
     app.core.reset();
     g_object_unref(app.gtk);
     instance = nullptr;
+    if(app.restart){
+        // The user-session singleton and tray are already gone. Validate the
+        // final installed image once more in case dpkg rolled back during
+        // shutdown. Do not resurrect a removed package.
+        auto next=trustedGuiExecutable(installedGui,0);
+        if(!next)return status;
+        char* args[]={const_cast<char*>(installedGui),
+            const_cast<char*>(app.reopenWindow?reopenAfterUpgrade:"--background"),nullptr};
+        ::fexecve(next.get(),args,environ);
+        std::perror("TailNova restart after package upgrade");
+        return 1;
+    }
     return status;
 }
 } // namespace tn

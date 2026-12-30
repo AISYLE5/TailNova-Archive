@@ -27,27 +27,37 @@ struct Share {
     wstring name, line, path;
     bool operator==(const Share&)const=default;
 };
-vector<Share> listedShares() {
-    auto response=localRequest(localHttpRequest("GET",driveSharesPath),nowMs()+5000);
+vector<Share> nativeShares(const vector<DriveShare>& rows){
     vector<Share> out;
-    for(auto& e:parseDriveShares(response)){
-        // Canonical record identity includes the access username, not a
-        // whitespace-padded human-readable CLI row.
-        auto key=driveJsonString(e.name)+driveJsonString(e.path)+driveJsonString(e.who);
-        out.push_back({wide(e.name),wide(key),wide(e.path)});
-    }
+    for(const auto& e:rows)out.push_back({wide(e.name),wide(driveShareKey(e)),wide(e.path)});
     return out;
 }
-void editShare(int action,const wstring& old,const wstring& name,const wstring& path) {
-    string method,body;unsigned expected=204;
-    if(action==TD_SHARE){
-        method="PUT";expected=201;
-        body="{\"name\":"+driveJsonString(utf8(name))+",\"path\":"+driveJsonString(utf8(path))+"}";
-    }else if(action==TD_RENAME){
-        method="POST";body="["+driveJsonString(utf8(old))+","+driveJsonString(utf8(name))+"]";
-    }else {method="DELETE";body=utf8(old);}
-    localRequest(localHttpRequest(method,driveSharesPath,body),nowMs()+5000,expected);
-}
+struct FolderStamp {
+    wstring chosen,path;
+    DWORD volume{},high{},low{};
+    static FolderStamp read(const wstring& chosen){
+        Handle dir(CreateFileW(chosen.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+                              nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr));
+        BY_HANDLE_FILE_INFORMATION info{};
+        require(dir&&GetFileInformationByHandle(dir,&info)&&(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY),
+            tr(L"请选择本机文件夹。",L"Choose a local folder."));
+        wchar_t finalPath[32768]{};
+        auto n=GetFinalPathNameByHandleW(dir,finalPath,DWORD(std::size(finalPath)),FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
+        require(n&&n<std::size(finalPath),tr(L"无法确认本机文件夹。",L"Could not verify the local folder."));
+        wstring path(finalPath,n);
+        require(path.starts_with(LR"(\\?\)")&&path.size()>=7&&path[5]==L':'&&path[6]==L'\\',
+            tr(L"不能转发网络盘。",L"Network drives cannot be reshared here."));
+        path.erase(0,4);
+        const auto drive=GetDriveTypeW(path.substr(0,3).c_str());
+        require(drive==DRIVE_FIXED||drive==DRIVE_REMOVABLE,tr(L"不能转发网络盘。",L"Network drives cannot be reshared here."));
+        return {chosen,path,info.dwVolumeSerialNumber,info.nFileIndexHigh,info.nFileIndexLow};
+    }
+    void verify()const{
+        auto fresh=read(chosen);
+        require(fresh.path==path&&fresh.volume==volume&&fresh.high==high&&fresh.low==low,
+            tr(L"文件夹已变更，请重新选择。",L"Folder changed. Choose it again."));
+    }
+};
 wstring localFolder(HWND w) {
     ComPtr<IFileOpenDialog> f;
     check(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f)));
@@ -72,26 +82,11 @@ wstring localFolder(HWND w) {
         fail(msg(L"不能转发网络盘。", L"Network drives cannot be reshared here."));
     return path;
 }
-Network driveState(Backend k) {
-    require(k!=Backend::Unavailable);
-    auto n=parseStatus(localRequest(localHttpRequest("GET","/localapi/v0/status?peers=false"),nowMs()+5000));
-    if (n.backend != "Running" || n.identity.empty())
-        fail(msg(L"网络服务未连接或已切换。", L"Backend disconnected or changed."));
-    return n;
-}
 wstring denied(bool publish) {
     return publish ? msg(L"这台电脑还不能共享文件夹。",
                          L"This computer cannot share folders yet.")
                    : msg(L"这台电脑还不能访问共享文件夹。",
                          L"This computer cannot access shared folders yet.");
-}
-void requireDrive(const Network &n, bool publishing) {
-    if (!n.driveCapsKnown)
-        fail(msg(L"内核未返回本机 Taildrive 权限；请刷新或检查当前核心版本。",
-                 L"The core did not report this device's Taildrive permissions. Refresh or check the core "
-                 L"version."));
-    if (publishing ? !n.driveShare : !n.driveAccess)
-        fail(denied(publishing));
 }
 #include "drive-surface.inc"
 // Use the system RichEdit renderer for per-range colours. Keep the resource's
@@ -172,11 +167,11 @@ struct Look {
         if (heading) DeleteObject(heading);
         if (body) DeleteObject(body);
     }
-    void apply(HWND h, int previewMode = -1) {
+    void apply(HWND h) {
         HIGHCONTRASTW a{sizeof a};
         hc = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof a, &a, 0) && (a.dwFlags & HCF_HIGHCONTRASTON);
         // Monochrome, without islands of inverse color. System high contrast wins.
-        BOOL dark = !hc && (previewMode < 0 ? visual::isDark() : previewMode != 0);
+        BOOL dark = !hc && visual::isDark();
         c=visual::palette(dark!=FALSE);
         DwmSetWindowAttribute(h,20,&dark,sizeof dark);
         for(int id:{TD_LIST,TD_WEBDAV_URL,TD_NAME,TD_PATH,TD_POLICY})if(HWND field=GetDlgItem(h,id)){
@@ -325,7 +320,7 @@ LRESULT CALLBACK policyKeys(HWND w,UINT m,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_
     return DefSubclassProc(w,m,wp,lp);
 }
 struct Result {
-    string scope;
+    string scope,session;
     std::atomic<bool> done{false};
     UINT_PTR token=0;
     Backend kind = Backend::Unavailable;
@@ -342,16 +337,16 @@ struct State {
     HINSTANCE resources{};
     SIZE size{}, outer{};
 
-    string scope;
+    string scope,session;
     Backend shown = Backend::Unavailable;
     vector<Share> shares;
-    struct Draft {int action;wstring old,name,path,identity;string scope;Backend backend;};
+    struct Draft {int action;wstring old,name,path,identity;string scope,session;Backend backend;std::optional<FolderStamp> folder={};};
     std::optional<Draft> draft;
     RECT card{},addressSlot{},nameSlot{},editRow{};
     int hotRow=-1,hotAction=0;
     int pressAction=0,pressRow=-1;
     wstring pressIdentity;
-    string pressScope;
+    string pressScope,pressSession;
     void (*copyText)(HWND,const wstring&)=putClipboard;
     std::shared_ptr<Result> job;
 #ifdef TN_RESIZE_TEST
@@ -589,7 +584,7 @@ void busy(HWND h, bool yes) {
         EnableWindow(GetDlgItem(h, id), !yes && selected);
 }
 void run(HWND h, State &s, int action, wstring old = {}, wstring name = {}, wstring path = {},
-         wstring expectedRow = {}) {
+         wstring expectedRow = {},std::optional<FolderStamp> folder={}) {
     if (s.job)
         return;
     auto r = s.job = std::make_shared<Result>();
@@ -597,7 +592,7 @@ void run(HWND h, State &s, int action, wstring old = {}, wstring name = {}, wstr
     KillTimer(h,1);
     if(action==TD_REFRESH)r->reading=true;
     auto shown = s.shown;
-    auto shownScope = s.scope;
+    auto shownScope = s.scope;auto shownSession=s.session;
     busy(h, true);
     set(h, TD_MESSAGE, action==TD_REFRESH&&!s.capsKnown?ui::share::checking.get():tr(L"处理中…", L"Working…"));
 #ifdef TN_RESIZE_TEST
@@ -609,39 +604,25 @@ void run(HWND h, State &s, int action, wstring old = {}, wstring name = {}, wstr
             auto kind = activeBackend();
             r->kind = kind;
             r->reading = true;
-            auto n = driveState(kind);
-            r->scope = n.identity;
-            r->capsKnown = n.driveCapsKnown;
-            r->access = n.driveAccess;
-            r->share = n.driveShare;
-            if(action==TD_REFRESH && (!n.driveCapsKnown||!n.driveShare)){return;}
-            requireDrive(n,true);
-            if (action != TD_REFRESH) {
-                if (kind != shown || r->scope != shownScope)
-                    fail(msg(L"服务已切换，请刷新。", L"Backend changed. Refresh first."));
-                auto before = listedShares();
-                bool exists = false;
-                for (auto &e : before) {
-                    if (e.name == old && e.line==expectedRow)
-                        exists = true;
-                    if ((action == TD_SHARE || action == TD_RENAME) && e.name == name)
-                        fail(msg(L"共享名已被使用。", L"That share name is already in use."));
-                }
-                if (action != TD_SHARE && !exists)
-                    fail(msg(L"共享已不存在。", L"Share no longer exists."));
-                auto fresh=driveState(kind);requireDrive(fresh,true);
-                if (fresh.identity != shownScope)
-                    fail(msg(L"账号已切换，请刷新。", L"Account changed. Refresh first."));
-                editShare(action,old,name,path);
+            require(kind!=Backend::Unavailable);
+            DriveClient client;
+            DriveSnapshot result;
+            if(action== TD_REFRESH)result=client.snapshot();
+            else {
+                require(kind==shown&&!shownScope.empty(),
+                    tr(L"服务已切换，请刷新。",L"Backend changed. Refresh first."));
+                DriveMutation mutation{action==TD_SHARE?DriveAction::Add:action==TD_RENAME?DriveAction::Rename:DriveAction::Stop,
+                    utf8(old),utf8(name),utf8(path),utf8(expectedRow)};
+                result=client.mutate(shownScope,shownSession,mutation,[&]{if(action==TD_SHARE){require(folder.has_value());folder->verify();}});
             }
-            r->shares = listedShares();
-            auto final=driveState(kind);
-            if (final.identity!=r->scope||!final.driveCapsKnown||!final.driveShare){r->capsKnown=r->access=r->share=false;r->scope.clear();
-                fail(msg(L"账号或权限已切换，请刷新。",L"Account or permissions changed. Refresh first."));}
-            r->access=final.driveAccess;
-            r->listed = true;
+            r->scope=result.scope;r->session=result.session;r->capsKnown=result.known;
+            r->access=result.access;r->share=result.share;r->listed=result.listed;
+            r->shares=nativeShares(result.shares);r->note=std::move(result.note);
         } catch (const wstring &e) {
             r->note = e;
+        } catch (const Error& e) {
+            if(e.hasMessage())r->note=e.why;
+            else r->note=msg(L"无法访问 Taildrive，请检查服务及权限。",L"Cannot access Taildrive. Check the service and permissions.");
         } catch (...) {
             r->note = msg(L"无法访问 Taildrive，请检查服务及权限。",
                           L"Cannot access Taildrive. Check the service and permissions.");
@@ -686,14 +667,14 @@ LRESULT CALLBACK folderInput(HWND w,UINT m,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD
         clear();POINT p{(short)LOWORD(lp),(short)HIWORD(lp)};int row=folderAt(w,p);
         if(IsWindowEnabled(w)&&!s->job&&s->mayShare&&row>=0&&size_t(row)<s->shares.size()){
             s->pressAction=folderActionAt(w,p,row);s->pressRow=row;
-            s->pressIdentity=s->shares[row].line;s->pressScope=s->scope;
+            s->pressIdentity=s->shares[row].line;s->pressScope=s->scope;s->pressSession=s->session;
         }
     }
     if(s&&m==WM_LBUTTONUP){
         POINT p{(short)LOWORD(lp),(short)HIWORD(lp)};int row=folderAt(w,p),action=folderActionAt(w,p,row);
         bool execute=IsWindowEnabled(w)&&!s->job&&s->mayShare&&action&&action==s->pressAction&&
             row==s->pressRow&&row==chosen()&&row>=0&&size_t(row)<s->shares.size()&&
-            s->pressIdentity==s->shares[row].line&&s->pressScope==s->scope;
+            s->pressIdentity==s->shares[row].line&&s->pressScope==s->scope&&s->pressSession==s->session;
         clear();auto result=DefSubclassProc(w,m,wp,lp);
         if(execute)SendMessageW(parent,WM_COMMAND,action,0);
         return result;
@@ -919,9 +900,6 @@ INT_PTR CALLBACK dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             else SendMessageW(h,WM_COMMAND,TD_CANCEL_EDIT,0);
             return TRUE;
         }
-        if(m==TN_DRIVE_FIXTURE_POLICY && s->fixture){
-            s->capsKnown=true;s->mayAccess=bool(wp&1);s->mayShare=bool(wp&2);if(!s->mayShare)closeDraft(h,*s,false);if(lp)s->look.apply(h,lp==1?1:0);layout(h,*s);return TRUE;
-        }
 #endif
         if((m==WM_SHOWWINDOW||m==TN_DRIVE_VISIBILITY) && !s->fixture){
             if(m==TN_DRIVE_VISIBILITY)s->pageVisible=wp!=0;
@@ -945,7 +923,7 @@ INT_PTR CALLBACK dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                 s->mayAccess = r->access;
                 set(h,TD_TITLE,ui::share::folders.get());
                 s->shown = r->kind;
-                s->scope = r->scope;
+                s->scope = r->scope;s->session=r->session;
                 set(h, TD_NET_HINT,
                     r->capsKnown && !r->access
                         ? tr(L"本机尚未开通共享访问。",
@@ -976,7 +954,7 @@ INT_PTR CALLBACK dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                         : tr(L"无法读取我共享的文件夹", L"Could not load local shares"));
             else if (r->listed)
                 set(h, TD_EMPTY, ui::share::noFolders.get());
-            set(h, TD_MESSAGE, r->reading&&!s->capsKnown?ui::share::permissionsUnknown.get():r->note.c_str());
+            set(h, TD_MESSAGE, r->reading&&!s->capsKnown&&r->note.empty()?ui::share::permissionsUnknown.get():r->note.c_str());
             layout(h,*s);
             if(!s->fixture&&s->pageVisible&&!s->workspace()&&IsWindowVisible(h)&&GetForegroundWindow()==GetAncestor(h,GA_ROOT))SetTimer(h,1,60000,nullptr);
             return TRUE;
@@ -1043,7 +1021,7 @@ INT_PTR CALLBACK dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if(id==TD_CANCEL_EDIT){closeDraft(h,*s);return TRUE;}
         if(id==TD_CONFIRM_EDIT){
             if(!s->draft)return TRUE;
-            if(!s->capsKnown||!s->mayShare||s->scope.empty()||s->scope!=s->draft->scope||s->shown!=s->draft->backend){
+            if(!s->capsKnown||!s->mayShare||s->scope.empty()||s->scope!=s->draft->scope||s->session!=s->draft->session||s->shown!=s->draft->backend){
                 closeDraft(h,*s);fail(tr(L"连接或权限已变化，请刷新。",L"Connection or permissions changed. Refresh first."));
             }
             if(s->draft->action==TD_REMOVE){
@@ -1057,32 +1035,37 @@ INT_PTR CALLBACK dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             auto draft=*s->draft;
             if(draft.action==TD_RENAME&&draft.old==name){closeDraft(h,*s);return TRUE;}
             closeDraft(h,*s,false);
-            run(h,*s,draft.action,draft.old,name,draft.path,draft.identity);return TRUE;
+            run(h,*s,draft.action,draft.old,name,draft.path,draft.identity,draft.folder);return TRUE;
         }
         if(id==TD_SHARE||id==TD_RENAME||id==TD_REMOVE){
             if(s->draft)return TRUE;
             if(s->scope.empty())fail(tr(L"连接尚未就绪，请刷新。",L"Connection is not ready. Refresh first."));
-            const auto observed=s->scope;const auto backend=s->shown;
+            const auto observed=s->scope;const auto session=s->session;const auto backend=s->shown;
             if(id==TD_SHARE){
                 wstring path;
                 try{
 #ifdef TN_RESIZE_TEST
                     if(s->fixture&&!s->fixtureFolder.empty())path=s->fixtureFolder;
-                    else if(s->fixture&&!GetEnvironmentVariableW(L"TN_TEST_SHELL_PICKER",nullptr,0))return TRUE;
+                    else if(s->fixture)return TRUE;
                     else
 #endif
                     path=localFolder(h);
                 }catch(const Error&){fail(tr(L"Windows 未能打开系统文件夹选择器。",L"Windows could not open its folder picker."));}
                 if(path.empty())return TRUE;
-                if(s->job||!s->capsKnown||!s->mayShare||s->scope!=observed||s->shown!=backend)
+                if(s->job||!s->capsKnown||!s->mayShare||s->scope!=observed||s->session!=session||s->shown!=backend)
                     fail(tr(L"连接或权限已变化，请刷新。",L"Connection or permissions changed. Refresh first."));
-                openDraft(h,*s,{TD_SHARE,L"",guessName(path),path,L"",observed,backend});
+                std::optional<FolderStamp> stamp;
+#ifdef TN_RESIZE_TEST
+                if(!s->fixture)
+#endif
+                {stamp=FolderStamp::read(path);path=stamp->path;}
+                openDraft(h,*s,{TD_SHARE,L"",guessName(path),path,L"",observed,session,backend,std::move(stamp)});
                 return TRUE;
             }
             if(old.empty()||idx<0||size_t(idx)>=s->shares.size())fail(tr(L"请先选择共享文件夹。",L"Select a local share first."));
             const auto item=s->shares[idx];
-            if(id==TD_RENAME)openDraft(h,*s,{TD_RENAME,item.name,item.name,item.path,item.line,observed,backend});
-            else openDraft(h,*s,{TD_REMOVE,item.name,L"",item.path,item.line,observed,backend});
+            if(id==TD_RENAME)openDraft(h,*s,{TD_RENAME,item.name,item.name,item.path,item.line,observed,session,backend});
+            else openDraft(h,*s,{TD_REMOVE,item.name,L"",item.path,item.line,observed,session,backend});
             return TRUE;
         }
     } catch (const wstring &e) {

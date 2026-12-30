@@ -41,7 +41,7 @@
             enabled=app?!appCheckProcess:(!updateProcess&&!netEdit&&model.serviceReady);
             caption=(app?bool(appCheckProcess):bool(updateProcess))?tr(L"检查中…",L"Checking…"):tr(L"检查更新",L"Check updates");break;}
         case ui::Control::Drive:
-            id=driveId;sub=tr(L"本机共享和网络驱动器",L"Local shares and network drives");caption=tr(L"管理",L"Manage");break;
+            id=driveId;sub=tr(L"本机共享与 WebDAV 地址",L"Local shares and WebDAV address");caption=tr(L"管理",L"Manage");break;
         case ui::Control::Shortcut:
             id=recordId;keyBounds=action;bad=invalid;
             sub=shortcutHint.empty()?keyLabel(code):shortcutHint;

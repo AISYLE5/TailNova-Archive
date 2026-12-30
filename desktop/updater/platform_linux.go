@@ -78,6 +78,7 @@ func (s platformService) active() (bool, error) {
 }
 func (s platformService) start() error   { return s.operations().start(os.Stderr) }
 func (s platformService) healthy() error { return s.operations().check(os.Stderr) }
+func (s platformService) stop() error    { return s.operations().stop() }
 
 func notice(zh bool, s string) {
 	exec.Command("/usr/bin/zenity", "--info", "--no-markup", "--title=TailNova", "--width=420", "--text="+s).Run()
@@ -180,11 +181,11 @@ func (s platformService) inspectUnit() (unitState, error) {
 func (s platformService) state() (unitState, error) {
 	return s.inspectUnit()
 }
-func daemonExists(image string) (bool, error) {
+func daemonExists(image, procRoot string) (bool, error) {
 	if resolved, e := filepath.EvalSymlinks(image); e == nil {
 		image = resolved
 	}
-	entries, e := os.ReadDir("/proc")
+	entries, e := os.ReadDir(procRoot)
 	if e != nil {
 		return false, e
 	}
@@ -192,7 +193,7 @@ func daemonExists(image string) (bool, error) {
 		if _, e := strconv.Atoi(entry.Name()); e != nil {
 			continue
 		}
-		dir := filepath.Join("/proc", entry.Name())
+		dir := filepath.Join(procRoot, entry.Name())
 		comm, e := os.ReadFile(filepath.Join(dir, "comm"))
 		if e != nil {
 			continue
@@ -213,10 +214,10 @@ func daemonExists(image string) (bool, error) {
 	}
 	return false, nil
 }
-func waitDaemonExit(image string) error {
+func waitDaemonExit(image, procRoot string) error {
 	until := time.Now().Add(15 * time.Second)
 	for {
-		live, e := daemonExists(image)
+		live, e := daemonExists(image, procRoot)
 		if e != nil {
 			return e
 		}
@@ -233,18 +234,20 @@ func waitDaemonExit(image string) error {
 // Keep startup and health checks identical for the updater and package
 // configuration; only the destination for non-fatal diagnostics differs.
 type linuxServiceOperations struct {
-	command  func(...string) (string, error)
-	state    func() (unitState, error)
-	waitExit func() error
-	health   func(func() error) error
+	restartMarker string
+	command       func(...string) (string, error)
+	state         func() (unitState, error)
+	waitExit      func() error
+	health        func(func() error) error
 }
 
 func (s platformService) operations() linuxServiceOperations {
 	return linuxServiceOperations{
-		command:  systemctl,
-		state:    s.state,
-		waitExit: func() error { return waitDaemonExit(s.daemonPath()) },
-		health:   func(check func() error) error { return privateHealth(s.root, check) },
+		restartMarker: "/var/lib/tailnova-core/.restart-after-upgrade",
+		command:       systemctl,
+		state:         s.state,
+		waitExit:      func() error { return waitDaemonExit(s.daemonPath(), "/proc") },
+		health:        func(check func() error) error { return privateHealth(s.root, check) },
 	}
 }
 
@@ -283,16 +286,16 @@ func (s linuxServiceOperations) start(out io.Writer) error {
 	return nil
 }
 
-func (s platformService) stop() error {
-	st, e := s.inspectUnit()
+func (s linuxServiceOperations) stop() error {
+	st, e := s.state()
 	if e != nil {
 		return e
 	}
 	if st.present {
-		if _, e := systemctl("stop", coreUnit); e != nil {
+		if _, e := s.command("stop", coreUnit); e != nil {
 			return e
 		}
-		st, e = s.inspectUnit()
+		st, e = s.state()
 		if e != nil {
 			return e
 		}
@@ -300,7 +303,7 @@ func (s platformService) stop() error {
 			return errors.New("TailNova core did not stop")
 		}
 	}
-	return waitDaemonExit(s.daemonPath())
+	return s.waitExit()
 }
 func (s linuxServiceOperations) check(out io.Writer) error {
 	check := func() error {
@@ -394,6 +397,14 @@ func (s platformService) packageService(action string) error {
 	return s.operations().packageService(action)
 }
 
+func (s linuxServiceOperations) clearRestartMarker() error {
+	err := os.Remove(s.restartMarker)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
 func (s linuxServiceOperations) packageService(action string) error {
 	switch action {
 	case "configure-fresh", "configure-upgrade":
@@ -411,19 +422,42 @@ func (s linuxServiceOperations) packageService(action string) error {
 			if _, e := s.command("enable", coreUnit); e != nil {
 				return e
 			}
-			if e := s.start(io.Discard); e != nil {
-				if errors.Is(e, errCoreConflict) {
-					return nil
+		} else {
+			// dpkg can repeat configure after any failure. Remember the running
+			// state before stopping, even across reboots and interrupted starts.
+			if st.running {
+				if !st.startable {
+					return missingCore
 				}
-				return e
+				if err := os.Mkdir(s.restartMarker, 0700); err != nil && !os.IsExist(err) {
+					return err
+				}
+				if err := s.stop(); err != nil {
+					return err
+				}
+			} else {
+				if err := s.waitExit(); err != nil {
+					return err
+				}
+				info, err := os.Lstat(s.restartMarker)
+				if os.IsNotExist(err) {
+					return nil // originally stopped
+				}
+				if err != nil {
+					return err
+				}
+				if !info.IsDir() {
+					return errors.New("invalid upgrade restart marker")
+				}
 			}
-			if e := s.check(io.Discard); !errors.Is(e, errCoreConflict) {
-				return e
-			}
-			return nil
 		}
-
-		return nil
+		if e = s.start(io.Discard); e == nil {
+			e = s.check(io.Discard)
+		}
+		if e != nil && !errors.Is(e, errCoreConflict) {
+			return e
+		}
+		return s.clearRestartMarker()
 	case "remove":
 		st, e := s.state()
 		if e != nil {
@@ -435,8 +469,10 @@ func (s linuxServiceOperations) packageService(action string) error {
 		if st.running {
 			return errors.New("stop tailnova-core.service manually before removing TailNova")
 		}
-		_, e = s.command("disable", coreUnit)
-		return e
+		if _, e = s.command("disable", coreUnit); e != nil {
+			return e
+		}
+		return s.clearRestartMarker()
 	default:
 		return errors.New("unknown package service operation")
 	}

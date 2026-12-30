@@ -59,15 +59,26 @@ set_perm() {
 set_perm_recursive() { test -d "$1" || fail "set_perm_recursive target missing: $1"; }
 ln() { printf '%s\n' "$*" >> links; }
 
-# Keep all HTTP requests offline. For the slim module, serve the actual
-# candidate bytes, then stub only execution of the verified ARM64 binary.
+# Keep HTTP requests offline. The slim fixture runs the actual shared verifier
+# compiled natively with an ephemeral TEST key; only ARM64 daemon execution is stubbed.
+if [[ -n "$candidate" ]]; then
+    python3 "$root/tests/android/check_core.py" "$candidate" --seed "$root/build/seed-bin/tailscaled-arm64"
+    cp "$candidate/latest.json" "$TMPDIR/fixture-feed.json"
+    python3 "$root/tools/android/core/feed.py" prepare "$TMPDIR/fixture-feed.json" "$TMPDIR/unused-feed" AISYLE5/TailNova >/dev/null
+    openssl genpkey -algorithm ED25519 -out "$TMPDIR/test-signing.pem"
+    export TAILNOVA_RELEASE_PUBLIC_KEY=$(openssl pkey -in "$TMPDIR/test-signing.pem" -pubout -outform DER | tail -c 32 | od -An -tx1 -v | tr -d ' \n')
+    TAILNOVA_RELEASE_PRIVATE_KEY_FILE="$TMPDIR/test-signing.pem" python3 "$root/tools/core_sign.py" android "$TMPDIR/fixture-feed.json"
+    sed 's/package bridge/package main/' "$root/tools/android/core/bridge/release.go" > "$TMPDIR/release.go"
+    cp "$root/tools/android/core/installverify/main.go.fixture" "$TMPDIR/main.go"
+    go_tool=$(command -v go || true); [[ -n "$go_tool" ]] || go_tool="$root/build/toolchain/go/bin/go"
+    env -u GOOS -u GOARCH GOWORK=off GOFLAGS= GOTOOLCHAIN=local "$go_tool" build -ldflags="-X main.releasePublicKey=$TAILNOVA_RELEASE_PUBLIC_KEY" -o "$TMPDIR/verifier" "$TMPDIR/main.go" "$TMPDIR/release.go"
+fi
 curl() {
     [[ -n "$candidate" ]] || return 1
     local url="${!#}"
     case "$url" in
         */feeds/android-core-update.json)
-            python3 -c 'import json,sys; print(json.dumps(dict(json.load(open(sys.argv[1])),repo="AISYLE5/TailNova")))' "$candidate/latest.json" ;;
-        */core/*.tgz.sha256) cat "$candidate/SHA256SUMS" ;;
+            cat "$TMPDIR/fixture-feed.json" ;;
         */core/*.tgz) cat "$candidate/${url##*/}" ;;
         *) return 1 ;;
     esac
@@ -75,18 +86,26 @@ curl() {
 stub() {
     mv "$1" "$1.elf"
     printf '%s\n' '#!/bin/sh' \
-        'case "$1" in --tailnova-info) echo TailNova-ABI-1 1.2.3 ;; *) exit 1 ;; esac' > "$1"
-}
-tar() {
-    command tar "$@" || return 1
-    cmp "$stage/tailscaled" "$root/build/seed-bin/tailscaled-arm64" || return 1
-    stub "$stage/tailscaled"
+        'case "$1" in --tailnova-info) echo TailNova-ABI-1 1.2.3 1 ;; *) exit 1 ;; esac' > "$1"
 }
 unzip() {
     command unzip "$@" || return 1
     if [[ ${3:-} == 'tailscale/bin/*-arm64' ]]; then
         if [[ -n "$candidate" ]]; then
             [[ ! -e "$5/tailscaled-arm64" ]] || return 1
+            mv "$5/tn-verify-arm64" "$5/tn-verify-arm64.elf"
+            cat > "$5/tn-verify-arm64" <<WRAP
+#!/bin/bash
+set -e
+"$TMPDIR/verifier" "\$@"
+if [ "\$1" = extract ]; then
+    cmp "\$4" "$root/build/seed-bin/tailscaled-arm64"
+    info=\$($TMPDIR/verifier metadata "$TMPDIR/fixture-feed.json")
+    read -r version revision rest <<< "\$info"
+    printf '%s\n' '#!/bin/sh' "echo TailNova-ABI-1 \$version \$revision" > "\$4.stub"
+    mv "\$4.stub" "\$4"
+fi
+WRAP
         else
             stub "$5/tailscaled-arm64"
         fi
@@ -94,10 +113,11 @@ unzip() {
 }
 
 source "$TMPDIR/install.sh"
+trap 'cd "$root"; rm -rf "$TMPDIR"' EXIT
 
 check_line 'install -r -g ./private/app/TailNova.apk' pm.log
-check_line './private/clipboard/bridge.dex.new 0400' modes
-check_line '-sf tailscaled ./private/bin/tailscale' links
+grep -Eq '/new/clipboard/bridge.dex 0400$' modes || fail 'clipboard mode not restricted'
+grep -Eq '^-sf tailscaled .*/new/bin/tailscale$' links || fail 'CLI link not staged'
 check_line 'description=tailscaled 已停止' "$MODPATH/module.prop"
 for alias in tailscaled.service tailscaled.update; do
     check_line "-sf ./private/bin/tn-guard $MODPATH/system/bin/$alias" links

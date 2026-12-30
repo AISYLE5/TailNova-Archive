@@ -1,91 +1,98 @@
 // SPDX-License-Identifier: BSD-3-Clause
 package com.aisyle.tailnova;
 
-import java.util.ArrayList;
+import java.net.InetAddress;
 import java.util.List;
 
-/** One editor row can represent multiple kernel port selectors. */
+/** Immutable rule definition. The core is authoritative for normalization and overlaps. */
 final class BypassRule {
 	final boolean enabled;
-	final String destination, device, subnet, protocol, ports;
+	final String name, destination, device, subnet, protocol, ports, when;
 
-	BypassRule(String destination, String device, String subnet, String protocol, String ports) {
-		this(destination, device, subnet, protocol, ports, true);
-	}
-
-	BypassRule(String destination, String device, String subnet, String protocol, String ports, boolean enabled) {
+	BypassRule(boolean enabled, String name, String destination, String device, String subnet,
+			String protocol, String ports, String when) {
 		this.enabled = enabled;
+		this.name = name.trim();
 		this.destination = destination.trim();
 		this.device = device.trim();
 		this.subnet = subnet.trim();
 		this.protocol = protocol;
-		this.ports = ports.trim().replace('，', ',').replaceAll("\\s*,\\s*", ",");
+		this.ports = ports.trim().replace('，', ',');
+		this.when = when;
 	}
 
-	static boolean paused(String config) {
-		return config.equals("paused") || config.startsWith("paused\n") || config.startsWith("paused\r\n");
+	static BypassRule create() {
+		return new BypassRule(true, "", "", "", "", "all", "*", "core");
 	}
-
-	static String config(String rows, boolean paused) {
-		return paused && !rows.isEmpty() ? "paused\n" + rows : rows;
-	}
-
 	BypassRule enabled(boolean value) {
-		return new BypassRule(destination, device, subnet, protocol, ports, value);
+		return new BypassRule(value, name, destination, device, subnet, protocol, ports, when);
 	}
-
-	static List<String> lines(String config) {
-		if (paused(config)) config = config.substring("paused".length());
-		List<String> result = new ArrayList<>();
-		for (String line : config.split("\n")) {
-			if (!line.trim().isEmpty()) result.add(line.trim());
-		}
-		return result;
-	}
-
-	static BypassRule from(String line) {
-		String[] fields = line.split("\\s+");
-		boolean enabled = !fields[0].equals("off");
-		if (!enabled) fields = java.util.Arrays.copyOfRange(fields, 1, fields.length);
-		if (fields.length != 4) return new BypassRule(line, "", "", "tcp", "");
-		String[] via = fields[1].split("@", 2);
-		return new BypassRule(fields[0], via[0], via.length == 2 ? via[1] : "", fields[2], fields[3], enabled);
-	}
-
 	boolean sameDefinition(BypassRule other) {
-		return destination.equals(other.destination) && device.equals(other.device)
-				&& subnet.equals(other.subnet) && protocol.equals(other.protocol) && ports.equals(other.ports);
+		return name.equals(other.name) && destination.equals(other.destination)
+				&& device.equals(other.device) && subnet.equals(other.subnet)
+				&& protocol.equals(other.protocol) && ports.equals(other.ports) && when.equals(other.when);
 	}
 
-	String via() {
-		return device + (subnet.isEmpty() ? "" : "@" + subnet);
+	static boolean network(String text) {
+		String[] parts = text.trim().split("/", -1);
+		if (parts.length > 2) return false;
+		String address = parts[0];
+		try {
+			byte[] bytes;
+			if (address.contains(":")) {
+				if (!address.matches("[0-9a-fA-F:.]+")) return false;
+				bytes = InetAddress.getByName(address).getAddress();
+				if (bytes.length != 16) return false;
+			} else {
+				String[] octets = address.split("\\.", -1);
+				if (octets.length != 4) return false;
+				bytes = new byte[4];
+				for (int i = 0; i < 4; i++) {
+					if (!octets[i].matches("0|[1-9][0-9]{0,2}")) return false;
+					int value = Integer.parseInt(octets[i]);
+					if (value > 255) return false;
+					bytes[i] = (byte) value;
+				}
+			}
+			if (parts.length == 1) return true;
+			if (!parts[1].matches("[1-9][0-9]{0,2}")) return false;
+			int prefix = Integer.parseInt(parts[1]);
+			if (prefix > bytes.length * 8) return false;
+			for (int i = prefix; i < bytes.length * 8; i++)
+				if ((bytes[i / 8] & (1 << (7 - i % 8))) != 0) return false;
+			return true;
+		} catch (Exception e) {
+			return false;
+		}
 	}
 
-	enum InvalidField { NONE, DESTINATION, DEVICE, SCOPE, PROTOCOL, PORTS }
+	enum InvalidField { NONE, NAME, DESTINATION, DEVICE, SCOPE, PROTOCOL, PORTS, WHEN }
 
-	// The module validates networks, reserved ports and conflicts across rows.
 	InvalidField invalidField() {
-		if (!destination.matches("[0-9./]+")) return InvalidField.DESTINATION;
-		if (!device.matches("[a-zA-Z][a-zA-Z0-9._-]{0,14}")) return InvalidField.DEVICE;
-		if (!subnet.matches("[0-9./]*")) return InvalidField.SCOPE;
-		if (!"tcp".equals(protocol) && !"udp".equals(protocol)) return InvalidField.PROTOCOL;
-		if (!ports.matches("[0-9]{1,5}(,[0-9]{1,5}){0,31}")) return InvalidField.PORTS;
+		if (name.codePointCount(0, name.length()) > 32 || name.codePoints().anyMatch(Character::isISOControl))
+			return InvalidField.NAME;
+		if (!network(destination)) return InvalidField.DESTINATION;
+		if (!device.equals("system") && !device.matches("[a-zA-Z][a-zA-Z0-9._-]{0,14}")) return InvalidField.DEVICE;
+		if (!subnet.isEmpty() && !network(subnet)) return InvalidField.SCOPE;
+		if (!List.of("all", "tcp", "udp", "both", "icmp").contains(protocol)) return InvalidField.PROTOCOL;
+		if (!when.equals("core") && !when.equals("exit")) return InvalidField.WHEN;
+		if (ports.equals("*")) return InvalidField.NONE;
+		if (protocol.equals("all") || protocol.equals("icmp")) return InvalidField.PORTS;
+		String[] ranges = ports.split(",", -1);
+		if (ranges.length > 32) return InvalidField.PORTS;
+		for (String range : ranges) {
+			String[] bounds = range.trim().split("-", -1);
+			if (bounds.length > 2) return InvalidField.PORTS;
+			int previous = 0;
+			for (String bound : bounds) {
+				String token = bound.trim();
+				if (!token.matches("[1-9][0-9]{0,4}")) return InvalidField.PORTS;
+				int value = Integer.parseInt(token);
+				if (value > 65535 || value < previous) return InvalidField.PORTS;
+				previous = value;
+			}
+		}
 		return InvalidField.NONE;
 	}
-
 	boolean validFields() { return invalidField() == InvalidField.NONE; }
-	/** Build a candidate configuration without changing the list on a failed save. */
-	static String changed(List<String> original, int index, BypassRule replacement) {
-		List<String> next = new ArrayList<>(original);
-		if (replacement == null) {
-			next.remove(index);
-		} else {
-			if (!replacement.validFields()) throw new IllegalArgumentException("Invalid rule fields");
-			String line = (replacement.enabled ? "" : "off ") + replacement.destination + " " + replacement.via() + " "
-					+ replacement.protocol + " " + replacement.ports;
-			if (index == -1) next.add(line);
-			else next.set(index, line);
-		}
-		return String.join("\n", next);
-	}
 }

@@ -32,7 +32,9 @@ def safe_environment():
     # real state or disable assertions/omit cases in the default suites.
     for key in ("TN_NATIVE_TEST", "TN_NATIVE_DIR", "TN_NATIVE_FIXTURE", "TN_NETNS", "TN_TEST_DIR",
                 "TN_TEST_INSTALLED_SCM", "TN_TEST_SWITCH_USER_UNITS", "TAILNOVA_TEST_ARCHIVE",
-                "PYTHONOPTIMIZE", "GOOS", "GOARCH", "GOFLAGS", "CGO_ENABLED"):
+                "PYTHONOPTIMIZE", "GOOS", "GOARCH", "GOFLAGS", "CGO_ENABLED",
+                "TAILNOVA_RELEASE_BUILD", "TAILNOVA_RELEASE_PUBLIC_KEY", "TAILNOVA_RELEASE_PRIVATE_KEY_FILE",
+                "TAILNOVA_APK_CERT_SHA256"):
         env.pop(key, None)
     env["GOWORK"] = "off"
     return env
@@ -64,10 +66,13 @@ def python_test(path, env, *args):
     run(path, [sys.executable, HERE / path, *args], env)
 
 
-def go_test(module, package, env):
-    go = executable("go", env.get("GO"), ROOT / "build/toolchain/go/bin" / ("go.exe" if WINDOWS else "go"))
-    run(f"Go {module}", [go, "-C", ROOT / module, "test", "-mod=readonly", "-count=1",
-                        "-timeout=120s", package], env)
+def go_tool(env):
+    return executable("go", env.get("GO"), ROOT / "build/toolchain/go/bin" / ("go.exe" if WINDOWS else "go"))
+
+
+def go_test(module, env, *packages):
+    run(f"Go {module}", [go_tool(env), "-C", ROOT / module, "test", "-mod=readonly", "-count=1",
+                        "-timeout=120s", *packages], env)
 
 
 def packaging(env):
@@ -79,17 +84,18 @@ def java_tests(env, suite):
 
 
 def bridge_tests(env):
-    go_test("tools/android/core", "./bridge", env)
+    go_test("tools/android/core", env, "./bridge", *(["./route"] if LINUX else []))
 
 
 def updater_tests(env):
-    go_test("desktop/updater", "./...", env)
+    go_test("desktop/updater", env, "./...")
 
 
 def android_runtime(env):
     if not LINUX:
         raise RuntimeError("Android module/guard fixtures require Linux; run android-runtime in a Linux VM")
     run("Android module", [executable("sh"), HERE / "android/module.sh"], env)
+    python_test("android/relay.py", env)
     python_test("android/guard.py", env)
 
 
@@ -97,7 +103,7 @@ def desktop(env, no_build):
     # The Windows native runner uses Go for its real protocol interoperability
     # test and the updater. Linux runs the updater host tests separately.
     env = dict(env)
-    env["GO"] = executable("go", env.get("GO"), ROOT / "build/toolchain/go/bin" / ("go.exe" if WINDOWS else "go"))
+    env["GO"] = go_tool(env)
     if WINDOWS:
         command = [executable("pwsh"), "-NoProfile", "-File", HERE / "desktop/windows/test.ps1"]
         if no_build:
@@ -118,7 +124,7 @@ def desktop_core(env):
     if platform is None:
         raise RuntimeError("Desktop core tests support Windows and Linux only")
     env = dict(env)
-    env["GO"] = executable("go", env.get("GO"), ROOT / "build/toolchain/go/bin" / ("go.exe" if WINDOWS else "go"))
+    env["GO"] = go_tool(env)
     python_test("desktop/core-bypass/check.py", env, "--system", platform, "--go-test", "--cli-build")
 
 

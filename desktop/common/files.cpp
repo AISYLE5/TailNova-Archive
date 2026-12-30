@@ -3,6 +3,7 @@
 #include "clipboard.hpp"
 #include "protocol.hpp"
 #include <algorithm>
+#include <exception>
 #include <limits>
 #include <unordered_set>
 
@@ -17,39 +18,82 @@ void cancellation(WatchCancel cancel){
     if(cancel>=0){pollfd p{cancel,POLLIN,0};int n;do{n=::poll(&p,1,0);}while(n<0&&errno==EINTR);require(n==0);}
 #endif
 }
-struct SendItem {
-    NativeString path,name;
-    std::unique_ptr<Folder> folder;
-    const string* png=nullptr;
-};
-void sendLocalFile(string_view peer,const NativeString& name,
-                   std::optional<uint64_t> length,const LocalProducer& body,SendProgress* progress){
+void sendLocalFile(string_view peer,const NativeString& name,const string& id,
+                   std::optional<uint64_t> length,const LocalProducer& body,SendProgress* progress,const Network& net,const string& target){
     auto filename=utf8(name);require(validTaildropName(filename));
     require(!peer.empty()&&peer.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")==peer.npos);
-    auto path="/localapi/v0/file-put/"+string(peer)+"/"+urlFileSegment(filename);
-    // Unknown ZIP size is streamed as a legitimate HTTP/1.1 chunked body. The
-    // daemon handles its usual partial-file hashes/resumption, not this client.
-    string head="PUT "+path+(length?" HTTP/1.0\r\n":" HTTP/1.1\r\n")+
-        "Host: local-tailscaled.sock\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n"+
-        (length?"Content-Length: "+std::to_string(*length)+"\r\n":"Transfer-Encoding: chunked\r\n")+"\r\n";
+    require(validPeerKey(net.identity)&&validPeerKey(target)&&validSession(net.session));
+    auto escaped=urlFileSegment(filename),boundary="tailnova-"+randomReceiveName();
+    string prefix="--"+boundary+"\r\nContent-Type: application/json\r\n\r\n"
+        "[{\"ID\":\""+id+"\",\"PeerID\":\""+string(peer)+"\",\"Name\":\""+escaped+"\",\"DeclaredSize\":"+
+        (length?std::to_string(*length):"-1")+"}]\n\r\n--"+boundary+
+        "\r\nContent-Disposition: form-data; name=\"file\"; filename=\""+escaped+
+        "\"\r\nContent-Type: application/octet-stream\r\n\r\n";
+    string suffix="\r\n--"+boundary+"--\r\n";
+    require(!length||*length<=INT64_MAX-prefix.size()-suffix.size());
+    string path="/localapi/v0/file-put/"+string(peer);
+    string head="POST "+path+(length?" HTTP/1.0\r\n":" HTTP/1.1\r\n")+
+        "Host: local-tailscaled.sock\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary="+boundary+
+        "\r\nX-TailNova-Account: "+net.identity+"\r\nX-TailNova-Session: "+net.session+"\r\nX-TailNova-Target: "+target+"\r\n"+
+        (length?"Content-Length: "+std::to_string(*length+prefix.size()+suffix.size())+"\r\n":"Transfer-Encoding: chunked\r\n")+"\r\n";
     localExchange(head,nowMs()+transferTimeoutMs,progress?progress->cancelEvent():noLocalCancel,200,
         [&](const LocalSink& write){
             uint64_t count=0;
-            body([&](string_view part){
+            auto part=[&](string_view data){
                 if(progress)progress->checkCancelled();
-                if(part.empty())return;
-                require(part.size()<=UINT64_MAX-count&&(!length||part.size()<=*length-count));
-                count+=part.size();
-                if(length)write(part);
+                if(data.empty())return;
+                if(length)write(data);
                 else{
-                    char hex[24];auto n=std::to_chars(hex,hex+sizeof hex,part.size(),16);
-                    require(n.ec==std::errc{});write({hex,size_t(n.ptr-hex)});write("\r\n");write(part);write("\r\n");
+                    char hex[24];auto n=std::to_chars(hex,hex+sizeof hex,data.size(),16);
+                    require(n.ec==std::errc{});write({hex,size_t(n.ptr-hex)});write("\r\n");write(data);write("\r\n");
                 }
+            };
+            part(prefix);
+            body([&](string_view data){
+                require(data.size()<=UINT64_MAX-count&&(!length||data.size()<=*length-count));
+                count+=data.size();part(data);
             });
             if(length)require(count==*length);
-            else write("0\r\n\r\n");
+            part(suffix);if(!length)write("0\r\n\r\n");
         },{});
 }
+void readSource(InputFile& source,uint64_t length,const LocalSink& write,const std::function<void()>& check){
+    unsigned char data[65536];
+    while(length){check();auto n=readEntry(source,data,size_t(std::min<uint64_t>(length,sizeof data)));
+        require(n&&n<=length);write({reinterpret_cast<const char*>(data),n});length-=n;}
+}
+string encode(string_view bytes){
+    string out;constexpr char h[]="0123456789abcdef";out.reserve(bytes.size()*2);
+    for(unsigned char c:bytes){out+=h[c>>4];out+=h[c&15];}return out;
+}
+string decode(string_view bytes){
+    require(bytes.size()%2==0&&validHexID(bytes,bytes.size()));string out;out.reserve(bytes.size()/2);
+    auto digit=[](char c){return c<='9'?c-'0':c-'a'+10;};
+    for(size_t i=0;i<bytes.size();i+=2)out+=char(digit(bytes[i])*16+digit(bytes[i+1]));
+    require(validUtf8(out)&&out.find('\0')==out.npos);return out;
+}
+string serialize(const Receipt& r){
+    require(validInboxID(r.id)&&!r.directory.empty()&&!r.temp.empty()&&(!r.committed||!r.target.empty()));
+    return r.id+"\n"+(r.committed?"1":"0")+"\n"+encode(utf8(r.directory))+"\n"+encode(utf8(r.temp))+"\n"+encode(utf8(r.target))+"\n"+
+        std::to_string(r.stamp.volume)+"\n"+std::to_string(r.stamp.id)+"\n"+std::to_string(r.stamp.size)+"\n"+
+        std::to_string(r.stamp.modified)+"\n"+std::to_string(r.stamp.changed)+"\n"+
+        std::to_string(r.directoryStamp.volume)+"\n"+std::to_string(r.directoryStamp.id)+"\n"+
+        std::to_string(r.stamp.idHigh)+"\n"+std::to_string(r.directoryStamp.idHigh)+"\n";
+}
+Receipt parseReceipt(string_view data){
+    require(data.size()<=1024*1024);
+    auto line=[&]{auto n=data.find('\n');require(n!=data.npos);auto l=data.substr(0,n);data.remove_prefix(n+1);return l;};
+    Receipt r;r.id=string(line());require(validInboxID(r.id));
+    auto state=line();require(state=="0"||state=="1");r.committed=state=="1";
+    r.directory=nativeString(decode(line()));r.temp=nativeString(decode(line()));r.target=nativeString(decode(line()));
+    r.stamp={httpNumber(line()),httpNumber(line()),httpNumber(line()),httpNumber(line()),httpNumber(line()),false};
+    r.directoryStamp={httpNumber(line()),httpNumber(line()),0,0,0,true};
+    r.stamp.idHigh=httpNumber(line());r.directoryStamp.idHigh=httpNumber(line());
+    require(data.empty()&&!r.directory.empty()&&!r.temp.empty()&&(!r.committed||!r.target.empty())&&
+        utf8(r.temp).starts_with(".tailnova-")&&validTaildropName(utf8(r.temp))&&(r.target.empty()||validTaildropName(utf8(r.target))));
+    return r;
+}
+
 }
 string randomReceiveName(){
     unsigned char bytes[16];randomBytes(bytes);string out;
@@ -60,9 +104,12 @@ bool validTaildropName(string_view name){
     if(name.empty()||name.size()>255||!validUtf8(name)||name=="."||name==".."||
        name.find_first_of("/\\:*\"<>|\0",0,9)!=name.npos)return false;
     for(unsigned char c:name)if(c<32||c==127)return false;
-#ifdef _WIN32
     // No DOS devices, streams or normalized aliases (trailing dot/space).
-    if(name.find('?')!=name.npos||name.back()=='.'||name.back()==' ')return false;
+    if(name.find('?')!=name.npos||name.back()=='.')return false;
+    constexpr string_view spaces[]={" ","\xc2\xa0","\xe1\x9a\x80","\xe2\x80\x80","\xe2\x80\x81","\xe2\x80\x82","\xe2\x80\x83","\xe2\x80\x84","\xe2\x80\x85","\xe2\x80\x86","\xe2\x80\x87","\xe2\x80\x88","\xe2\x80\x89","\xe2\x80\x8a","\xe2\x80\xaf","\xe2\x81\x9f","\xe3\x80\x80"};
+    for(auto space:spaces)if(name.starts_with(space)||name.ends_with(space))return false;
+    auto lower=lowerHttp(name);
+    if(lower.ends_with(".partial")||lower.ends_with(".deleted"))return false;
     auto stem=lowerHttp(name.substr(0,name.find('.')));
     while(!stem.empty()&&stem.back()==' ')stem.pop_back();
     if(stem=="con"||stem=="prn"||stem=="aux"||stem=="nul"||stem=="conin$"||stem=="conout$")return false;
@@ -70,7 +117,6 @@ bool validTaildropName(string_view name){
         auto suffix=string_view(stem).substr(3);
         if((suffix.size()==1&&suffix[0]>='0'&&suffix[0]<='9')||suffix=="\xc2\xb9"||suffix=="\xc2\xb2"||suffix=="\xc2\xb3")return false;
     }
-#endif
     return true;
 }
 NativeString numberedReceiveName(const NativeString& name,unsigned n){
@@ -84,7 +130,7 @@ NativeString numberedReceiveName(const NativeString& name,unsigned n){
     }
     auto stem=utf8(name.substr(0,pos));
     auto suffix=" ("+std::to_string(n)+")"+(pos==name.npos?string{}:utf8(name.substr(pos)));
-    if(suffix.size()>=255)throw ReceiveNameError{};
+    if(suffix.size()+4>255){stem=utf8(name);suffix=" ("+std::to_string(n)+")";}
     if(stem.size()>255-suffix.size()){
         stem.resize(255-suffix.size());
         while(!stem.empty()&&!validUtf8(stem))stem.pop_back();
@@ -92,148 +138,160 @@ NativeString numberedReceiveName(const NativeString& name,unsigned n){
     if(stem.empty()||!validTaildropName(stem+suffix))throw ReceiveNameError{};
     return nativeString(stem+suffix);
 }
-bool sendFiles(const Payload& item,const string& key,std::shared_ptr<SendProgress> progress){
-    vector<SendItem> files;
-    for(const auto& raw:item.paths){
-        if(progress)progress->checkCancelled();
-        auto [path,directory]=inspectPath(raw);
-        SendItem send;
-        if(directory){send.folder=std::make_unique<Folder>(path);send.name=send.folder->name;}
-        else{send.name=fileLeaf(path);send.path=std::move(path);}
-        require(validTaildropName(utf8(send.name)));
-        files.push_back(std::move(send));
-    }
-    if(!item.png.empty()){require(validPng(item.png),unreadableImage());files.push_back({{},imageName(),{},&item.png});}
-    require(!files.empty());
-
-    std::unique_ptr<OutgoingWatch> watcher;
-    string identity;size_t confirmed=0;
-    for(auto& file:files){
-        if(progress)progress->checkCancelled();
-        auto net=status();auto peer=net.find(key);
-        if(!peer&&!confirmed){
-            if(progress)if(auto* display=net.offlineDisplayPeer(key))progress->target(display->name);
-            return false;
+PreparedFile prepareFile(const NativeString& raw,bool multi,const std::function<void()>& check){
+    constexpr uint64_t spoolLimit=64ULL*1024*1024*1024;
+    check();auto [path,dir]=inspectPath(raw);
+    PreparedFile file;file.path=std::move(path);file.directory=dir;
+    file.name=fileLeaf(file.path);if(dir)file.name+=TN_TEXT(".zip");
+    require(validTaildropName(utf8(file.name)));
+    if(multi)file.spool=createSpool();
+    if(!dir){
+        auto source=openAnchored(file.path,false);file.stamp=fileStamp(source);file.length=file.stamp.size;
+        if(multi){
+            require(file.length<=spoolLimit);
+            readSource(source,file.length,[&](string_view b){spoolWrite(file.spool,b);},check);
+            require(fileStamp(source)==file.stamp,tr(TN_TEXT("文件在准备期间变化。"),TN_TEXT("File changed while preparing.")));
         }
-        require(peer);checkedAdapter(net,*peer);
-        auto colon=peer->key.find(':');require(colon!=string::npos);
-        auto stable=peer->key.substr(colon+1);
-        if(!confirmed){
-            identity=net.identity;
-            if(progress){
-                progress->target(peer->name);
-                try{watcher=std::make_unique<OutgoingWatch>(stable,progress);}catch(...){}
-            }
-        }else require(net.identity==identity,
-            tr(TN_TEXT("发送期间连接内核或账号发生变化，请核对已收到的项目。"),TN_TEXT("Backend or account changed during sending. Check received items.")));
-        std::optional<uint64_t> length;
-        InputFile source;
-        if(file.png)length=file.png->size();
-        else if(!file.folder){uint64_t size=0;source=openSendFile(file.path,size);length=size;}
-        if(watcher)watcher->start(confirmed+1,{{file.name,length}});
-        else if(progress)progress->file(confirmed+1,file.name,length);
-        try{
-            sendLocalFile(stable,file.name,length,[&](const LocalSink& write){
-                if(file.folder)file.folder->writeTo(write,progress.get());
-                else if(file.png)write(*file.png);
-                else{
-                    unsigned char data[65536];uint64_t left=*length;
-                    while(left){
-                        if(progress)progress->checkCancelled();
-                        auto n=readEntry(source,data,size_t(std::min<uint64_t>(left,sizeof data)));
-                        require(n&&n<=left);write({reinterpret_cast<const char*>(data),n});left-=n;
-                    }
-                    // A growing file is not the original snapshot.
-                    require(readEntry(source,data,1)==0);
-                }
-            },progress.get());
-            // Never claim an uncertain request as success after profile changes.
-            auto current=status();require(current.identity==identity);
-            ++confirmed;
-            if(watcher)watcher->finish(confirmed);else if(progress)progress->confirmed(confirmed);
-        }catch(const Error& e){
-            if(stopped()||(progress&&progress->cancelRequested())||e.hasMessage())throw;
-            throw Error{tr(TN_TEXT("Taildrop 未完成传输。请先核对对方已收到的项目，再重试。"),
-                           TN_TEXT("Taildrop did not finish. Check what the recipient received before retrying."))};
-        }
+    }else{
+        Folder folder(file.path);file.stamp=folder.rootStamp;
+        if(multi)folder.writeTo([&](string_view b){check();require(b.size()<=spoolLimit-file.length,
+            tr(TN_TEXT("发送暂存超过 64 GiB。"),TN_TEXT("Send staging exceeds 64 GiB.")));
+            spoolWrite(file.spool,b);file.length+=b.size();},nullptr,check);
     }
-    return true;
+    return file;
 }
-bool collectInbox(const NativeString& directory,WatchCancel cancel){
+bool sendFileBatch(const Payload& item,const Network& net,const vector<Recipient>& recipients){
+    require(item.validPaths()&&net.protocol==tailnovaProtocol&&validPeerKey(net.identity)&&validSession(net.session)&&unlocked());
+    struct Target {const Recipient* recipient;string stable;size_t confirmed=0;};
+    vector<Target> targets;
+    const auto unavailable=tr(TN_TEXT("该接收设备已离线或不可用。请检查连接。"),TN_TEXT("This recipient is offline or unavailable. Check the connection."));
+    auto failureMessage=tr(TN_TEXT("未完成发送，请核对对方已收到的项目。"),TN_TEXT("Send not completed. Check what the recipient received."));
+    bool failed=false;std::exception_ptr firstError;
+    for(const auto& r:recipients){
+        if(r.progress&&!r.progress->preparing()){r.progress->fail({});continue;}
+        auto peer=net.findFile(r.key);
+        if(!peer){
+            if(r.progress){if(auto* display=net.offlineDisplayPeer(r.key))r.progress->target(display->name);r.progress->fail(unavailable);}
+            failed=true;continue;
+        }
+        if(r.progress)r.progress->target(peer->name);
+        targets.push_back({&r,peer->key.substr(peer->key.find(':')+1)});
+    }
+    auto active=[](const Target& t){return !t.recipient->progress||!t.recipient->progress->cancelRequested();};
+    auto scope=[&]{require(unlocked());auto current=identityStatus();require(current.identity==net.identity&&current.session==net.session);};
+    auto check=[&]{require(!stopped()&&!locked.load()&&std::any_of(targets.begin(),targets.end(),active));};
+    std::unique_ptr<OutgoingWatch> watcher;
+    const size_t total=item.paths.size()+!item.png.empty();
+    for(size_t index=0;index<total&&std::any_of(targets.begin(),targets.end(),active);++index){
+        try{
+            check();scope();
+            PreparedFile file;
+            if(index<item.paths.size())file=prepareFile(item.paths[index],std::count_if(targets.begin(),targets.end(),active)>1,check);
+            else{
+                require(validPng(item.png),unreadableImage());
+                file.name=imageName();file.png=&item.png;file.length=item.png.size();
+            }
+            for(auto& t:targets){
+                if(!active(t))continue;
+                auto progress=t.recipient->progress;
+                auto targetCheck=[&]{check();if(progress)progress->checkCancelled();};
+                try{
+                    targetCheck();std::optional<uint64_t> length;
+                    InputFile source;
+                    if(file.png||file.spool||!file.directory)length=file.length;
+                    if(!file.spool&&!file.directory&&!file.png){source=openAnchored(file.path,false);require(fileStamp(source)==file.stamp);}
+                    auto id=randomReceiveName();
+                    if(progress){
+                        try{if(watcher)watcher->retarget(t.stable,progress);else watcher=std::make_unique<OutgoingWatch>(t.stable,progress);}catch(...){}
+                        if(watcher)watcher->start(index+1,{{file.name,length,id}});
+                        else progress->file(index+1,file.name,length);
+                    }
+                    sendLocalFile(t.stable,file.name,id,length,[&](const LocalSink& write){
+                        if(file.png)write(*file.png);
+                        else if(file.spool){seekInput(file.spool,0);readSource(file.spool,file.length,write,targetCheck);}
+                        else if(file.directory){Folder folder(file.path);require(folder.rootStamp==file.stamp);folder.writeTo(write,progress.get(),targetCheck);}
+                        else {readSource(source,file.length,write,targetCheck);require(fileStamp(source)==file.stamp);}
+                    },progress.get(),net,t.recipient->key);
+                    scope();++t.confirmed;
+                    if(progress){if(watcher)watcher->finish(t.confirmed);else progress->confirmed(t.confirmed);}
+                }catch(...){if(active(t)&&!firstError)firstError=std::current_exception();}
+            }
+        }catch(...){if(!firstError&&std::any_of(targets.begin(),targets.end(),active))firstError=std::current_exception();}
+    }
+    bool sent=false;
+    for(auto& t:targets){
+        auto progress=t.recipient->progress;
+        if(!active(t)){if(progress)progress->fail({});continue;}
+        if(t.confirmed==total&&total){if(progress)progress->complete();sent=true;continue;}
+        if(progress)progress->fail(failureMessage);
+        failed=true;
+    }
+    if(failed&&firstError)std::rethrow_exception(firstError);
+    if(failed&&(!targets.empty()||std::any_of(recipients.begin(),recipients.end(),[](const Recipient& r){return bool(r.progress);})))
+        throw Error{failureMessage};
+    return sent;
+}
+bool collectInbox(const NativeString& directory,WatchCancel cancel,InboxRun& run){
     cancellation(cancel);
-    auto snapshot=status();
-    if(!inboxReady(snapshot))throw InboxIdle{};
-    auto identity=snapshot.identity;
-    auto validate=[&]{
-        cancellation(cancel);
-        auto current=status();if(!inboxReady(current))throw InboxIdle{};
-        require(current.identity==identity);
+    auto snapshot=identityStatus();
+    if(!inboxReady(snapshot)||snapshot.protocol!=tailnovaProtocol||!validSession(snapshot.session))throw InboxIdle{};
+    const auto& identity=snapshot.identity;const auto& session=snapshot.session;
+    if(run.session!=session)run={session};
+    auto scope=[&]{cancellation(cancel);auto current=identityStatus();require(current.identity==identity&&current.session==session);};
+    auto request=[&](string_view method,string_view path){
+        auto req=localHttpRequest(method,path);
+        req.insert(req.size()-2,"X-TailNova-Account: "+identity+"\r\nX-TailNova-Session: "+session+"\r\n");return req;
     };
-    string json;
-    auto endpoint="/localapi/v0/files/?waitsec="+std::to_string(collectorWaitSeconds);
-    localExchange(localHttpRequest("GET",endpoint),nowMs()+collectorWaitSeconds*1000ULL+10000,
-        cancel,200,{},[&](string_view p){json.append(p);});
-    auto waiting=parseWaitingFiles(json);
-    validate();
-    auto held=pendingReceipts(identity);
-    std::unordered_set<string> blocked;
-    for(size_t start=0;start<held.size();){
-        auto end=held.find('\n',start);
-        require(end!=string::npos);
-        blocked.insert(held.substr(start,end-start));
-        start=end+1;
-    }
-    string remaining;
-    for(const auto& file:waiting){
-        if(blocked.contains(file.name))remaining+=file.name+"\n";
-    }
-    if(remaining!=held)saveReceipts(identity,remaining);
-    bool ok=remaining.empty();
-    for(auto& file:waiting){
+    auto path=[](const string& id){return "/localapi/v0/tailnova-inbox/"+id;};
+    auto acknowledge=[&](const Receipt& receipt){
         cancellation(cancel);
-        if(!validTaildropName(file.name)||blocked.contains(file.name)){
-            ok=false;
-            continue;
-        }
-        if(&file!=&waiting.front())validate();
-        auto path="/localapi/v0/files/"+urlFileSegment(file.name);
-        bool recorded=false,reading=false;
+        try{localExchange(request("DELETE",path(receipt.id)),nowMs()+5000,cancel,204,{},{});}
+        catch(const LocalStatusError& e){if(e.status!=404)throw;}
+        saveReceipt(identity,receipt.id,{});
+    };
+    auto list=[&](const string& after,unsigned wait){
+        string json,endpoint="/localapi/v0/tailnova-inbox?limit=1024&waitsec="+std::to_string(wait);
+        if(!after.empty())endpoint+="&after="+after;
+        localExchange(request("GET",endpoint),nowMs()+wait*1000ULL+10000,cancel,200,{},[&](string_view p){json.append(p);});
+        return parseInboxPage(json);
+    };
+    bool ok=true;
+    std::unordered_set<string> blocked;
+    auto failure=[&](const string& id){scope();ok=false;blocked.insert(id);};
+    for(const auto& [id,data]:pendingReceipts(identity)){
         try{
-            receiveFileAtomically(directory,nativeString(file.name),[&](const LocalSink& write){
-                reading=true;
-                localExchange(localHttpRequest("GET",path),nowMs()+transferTimeoutMs,
-                    cancel,200,{},[&](string_view data){
-                        reading=false; // A destination write failure affects the whole batch.
-                        write(data);
-                        reading=true;
-                    },file.size);
-                reading=false;
-            },[&]{
-                validate();
-                saveReceipts(identity,remaining+file.name+"\n");
-                recorded=true;
-            });
-        }catch(const Error&){
-            if(!reading)throw;
-            validate();
-            ok=false;
-            continue;
-        }catch(const ReceiveNameError&){
-            if(recorded)saveReceipts(identity,remaining);
-            ok=false;
-            continue;
-        }
-        validate();
-        try{
-            localExchange(localHttpRequest("DELETE",path),nowMs()+5000,cancel,204,{},{});
-        }catch(const Error&){
-            validate();
-            remaining+=file.name+"\n"; // Preserve this hold when recording the next file.
-            ok=false;
-            continue;
-        }
-        saveReceipts(identity,remaining);
+            auto receipt=parseReceipt(data);require(receipt.id==id);
+            switch(recoverReceipt(receipt)){
+            case Recovery::Published: acknowledge(receipt);break;
+            case Recovery::Retry: saveReceipt(identity,id,{});break;
+            case Recovery::Uncertain: failure(id);break;
+            }
+        }catch(const Error&){failure(id);}
     }
+    // Local repairs do not change the inbox revision. The worker already backed off.
+    auto page=list({},ok&&!run.retry?collectorWaitSeconds:0);
+    for(;;){
+        if(page.incomplete)ok=false;
+        for(const auto& file:page.items){
+            cancellation(cancel);
+            if(blocked.contains(file.id))continue;
+            if(!validTaildropName(file.name)){ok=false;continue;}
+            Receipt receipt;receipt.id=file.id;
+            try{
+                receiveFileTransaction(directory,nativeString(file.name),[&](const LocalSink& write){
+                    localExchange(request("GET",path(file.id)),nowMs()+transferTimeoutMs,cancel,200,{},write,file.size);
+                    scope();
+                },receipt,[&](const Receipt& prepared){receipt=prepared;saveReceipt(identity,file.id,serialize(prepared));});
+                require(receipt.committed);acknowledge(receipt);
+            }catch(const ReceiveNameError&){failure(file.id);}
+            catch(const Error&){failure(file.id);}
+        }
+        if(page.next.empty())break;
+        auto after=std::move(page.next);
+        page=list(after,0);
+        require(page.items.empty()||page.items.front().id>after);
+    }
+    run.retry=!ok;
     return ok;
 }
 } // namespace tn

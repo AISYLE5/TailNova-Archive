@@ -11,7 +11,7 @@ void onExitNode(GSimpleAction*,GVariant* value,gpointer data){
     if((id.empty()&&!p.usingExit())||(!id.empty()&&p.autoExit.empty()&&p.exitID==id))return;
     c.changeNetworkPreference(NetworkSetting::ExitNode,id);
 }
-struct RoutePrompt { Core* core; GtkWidget* entry; string identity; bool bypass; };
+struct RoutePrompt { Core* core; GtkWidget* entry; string identity; };
 void onNetworkAction(GtkButton* button,gpointer data){
     auto& c=*static_cast<Core*>(data);
     auto control=static_cast<ui::Control>(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button),"tn-network-control")));
@@ -30,10 +30,13 @@ void onNetworkAction(GtkButton* button,gpointer data){
         }
         return;
     }
-    const bool bypass=control==ui::Control::BypassRoutes;
-    if((control!=ui::Control::AdvertiseRoutes&&!bypass)||!c.networkAvailable()||c.networkDialog||
-       (bypass&&!c.model.bypassEditable()))return;
-    auto heading=bypass?tr("绕行规则","Bypass rules"):tr("发布子网路由","Advertise subnet routes");
+    if(!c.networkAvailable()||c.networkDialog)return;
+    if(control==ui::Control::BypassRoutes){
+        if(c.model.bypassEditable())BypassPage::open(c);
+        return;
+    }
+    if(control!=ui::Control::AdvertiseRoutes)return;
+    auto heading=tr("发布子网路由","Advertise subnet routes");
     auto dialog=ADW_MESSAGE_DIALOG(adw_message_dialog_new(c.window,nullptr,nullptr));
     gtk_window_set_title(GTK_WINDOW(dialog),heading);
     auto form=gtk_box_new(GTK_ORIENTATION_VERTICAL,10);
@@ -48,10 +51,10 @@ void onNetworkAction(GtkButton* button,gpointer data){
         return label;
     };
     line(heading,"title-2");
-    line(bypass?ui::bypassHelp.get():ui::routeHelp.get(),nullptr);
+    line(ui::routeHelp.get(),nullptr);
     auto entry=gtk_entry_new();gtk_entry_set_max_length(GTK_ENTRY(entry),4096);
-    gtk_editable_set_text(GTK_EDITABLE(entry),bypass?c.model.prefs->bypassRoutes->c_str():c.model.prefs->routes.c_str());
-    gtk_entry_set_placeholder_text(GTK_ENTRY(entry),bypass?"192.0.2.1, 198.51.100.0/24":"192.168.1.0/24, fd12:3456::/64");
+    gtk_editable_set_text(GTK_EDITABLE(entry),c.model.prefs->routes.c_str());
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry),"192.168.1.0/24, fd12:3456::/64");
     gtk_box_append(GTK_BOX(form),entry);
     gtk_accessible_update_property(GTK_ACCESSIBLE(entry),GTK_ACCESSIBLE_PROPERTY_LABEL,heading,-1);
     auto error=line(tr("请输入有效的 IP 地址或 CIDR。","Enter valid IP addresses or CIDRs."),"tn-dot-error");
@@ -63,14 +66,14 @@ void onNetworkAction(GtkButton* button,gpointer data){
     adw_message_dialog_add_responses(dialog,"cancel",tr("取消","Cancel"),"save",tr("保存","Save"),nullptr);
     adw_message_dialog_set_default_response(dialog,"save");adw_message_dialog_set_close_response(dialog,"cancel");
     adw_message_dialog_set_response_appearance(dialog,"save",ADW_RESPONSE_SUGGESTED);
-    auto* prompt=new RoutePrompt{&c,entry,c.model.identity,bypass};
+    auto* prompt=new RoutePrompt{&c,entry,c.model.identity};
     g_object_set_data_full(G_OBJECT(dialog),"tn-route-prompt",prompt,+[](gpointer p){delete static_cast<RoutePrompt*>(p);});
     gtk_window_set_destroy_with_parent(GTK_WINDOW(dialog),TRUE);c.networkDialog=true;
     g_signal_connect(entry,"changed",G_CALLBACK(+[](GtkEditable* e,gpointer target){
         auto d=ADW_MESSAGE_DIALOG(target);auto p=static_cast<RoutePrompt*>(g_object_get_data(G_OBJECT(d),"tn-route-prompt"));
         if(!p)return;
         bool valid=true;
-        try{if(p->bypass)normalizeBypassRoutes(gtk_editable_get_text(e));else normalizeSubnetRoutes(gtk_editable_get_text(e));}
+        try{normalizeSubnetRoutes(gtk_editable_get_text(e));}
         catch(...){valid=false;}
         adw_message_dialog_set_response_enabled(d,"save",valid);
         auto error=GTK_WIDGET(g_object_get_data(G_OBJECT(e),"tn-route-error"));
@@ -87,15 +90,9 @@ void onNetworkAction(GtkButton* button,gpointer data){
         try{
             require(core.model.identity==p->identity&&core.model.prefs,
                     tr("内核或账号已切换，请刷新重试。","Backend or account changed. Refresh and try again."));
-            if(p->bypass){
-                require(core.model.bypassEditable(),tr("当前核心不支持绕行规则。","Bypass rules are unavailable for the current core."));
-                auto value=normalizeBypassRoutes(gtk_editable_get_text(GTK_EDITABLE(p->entry)));
-                if(value!=*core.model.prefs->bypassRoutes)core.changeNetworkPreference(NetworkSetting::BypassRoutes,value);
-            }else{
-                auto value=normalizeSubnetRoutes(gtk_editable_get_text(GTK_EDITABLE(p->entry)));
-                if(value!=core.model.prefs->routes)core.changeNetworkPreference(NetworkSetting::AdvertiseRoutes,value);
-            }
-        }catch(const Error& e){core.toast(e.hasMessage()?e.what():(p->bypass?tr("请输入有效的 IPv4 地址或 CIDR。","Enter valid IPv4 addresses or CIDRs."):tr("请输入有效的 CIDR 子网。","Enter valid CIDR subnets.")),true);}
+            auto value=normalizeSubnetRoutes(gtk_editable_get_text(GTK_EDITABLE(p->entry)));
+            if(value!=core.model.prefs->routes)core.changeNetworkPreference(NetworkSetting::AdvertiseRoutes,value);
+        }catch(const Error& e){core.toast(e.hasMessage()?e.what():(tr("请输入有效的 CIDR 子网。","Enter valid CIDR subnets.")),true);}
     }),prompt);
     gtk_window_set_focus(GTK_WINDOW(dialog),entry);
     gtk_window_present(GTK_WINDOW(dialog));
@@ -117,8 +114,8 @@ void syncNetworkRows(Core& c){
         if(failed)gtk_widget_add_css_class(row,"tn-failed");else gtk_widget_remove_css_class(row,"tn-failed");
         bool enabled=c.networkAvailable()&&c.model.canChange(control);
         string sub;
-        if(control<=ui::Control::ShieldsUp)sub=c.networkFeedback.detail(c.model,control);
-        if(control<=ui::Control::ShieldsUp){
+        if(control<=ui::Control::WebClient)sub=c.networkFeedback.detail(c.model,control);
+        if(control<=ui::Control::WebClient){
             gtk_widget_set_tooltip_text(row,sub.empty()?nullptr:sub.c_str());
             if(c.networkFeedback.matches(c.model,control)&&!failed)gtk_widget_add_css_class(row,"tn-pending");
             else gtk_widget_remove_css_class(row,"tn-pending");

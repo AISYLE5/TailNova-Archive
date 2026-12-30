@@ -17,7 +17,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
-from tools.desktop.core import writable_module_copy, cache_identity, overlay_files, apply_private_core
+from tools.desktop.core import writable_module_copy, cache_identity, overlay_files, apply_private_core, download_module
 
 
 def check(source, system, gofmt):
@@ -29,8 +29,8 @@ def check(source, system, gofmt):
     for field in ("bypassOverlaySHA256", "bypassSHA256", "bypassRouterSHA256", "conflictGuardSHA256"):
         assert field in lock
     files = overlay_files(source, system)
-    assert "TailNovaBypassRoutes []netip.Prefix" in files["ipn/prefs.go"]
-    assert "tailnova-bypass-routes" in files["cmd/tailscale/cli/set.go"]
+    assert "TailNovaBypassRules []bridge.RuleSpec" in files["ipn/prefs.go"]
+    assert "tailnova-bypass-rules" in files["cmd/tailscale/cli/set.go"]
     assert "TailNovaPrepareRouteSwaps" in files["wgengine/router/osrouter/router_linux.go"]
     assert "TailNovaSystemRoutes(true)" in files["wgengine/router/osrouter/ifconfig_windows.go"]
     assert "TailNovaLocalRoutes()" in files["wgengine/router/osrouter/router_windows.go"]
@@ -38,7 +38,7 @@ def check(source, system, gofmt):
         for name, text in files.items():
             if name.endswith(".go"):
                 subprocess.run([str(gofmt)], input=text.encode("utf8"), stdout=subprocess.DEVNULL, check=True)
-        for path in (ROOT / "desktop/common/core-bypass.go", ROOT / "desktop/common/core-bypass-router.go", HERE / "prefs.go.fixture", HERE / "router.go.fixture", ROOT / "desktop" / system / "core-conflict.go", HERE.parent / "core-conflict" / (system + ".go.fixture")):
+        for path in (ROOT / "desktop/common/core-bypass.go", ROOT / "desktop/common/core-bypass-router.go", HERE / "prefs.go.fixture", HERE / "router.go.fixture", HERE / "policy.go.fixture", HERE / "windows.go.fixture", HERE / "netmon.go.fixture", ROOT / "desktop" / system / "core-conflict.go", HERE.parent / "core-conflict" / (system + ".go.fixture")):
             subprocess.run([str(gofmt)], input=path.read_bytes(), stdout=subprocess.DEVNULL, check=True)
     print(f"PASS {system}: exact core overlays, cache identity and Go source syntax")
     return files
@@ -50,10 +50,7 @@ def offline_env():
 
 def cached_source(go):
     pin = json.loads((ROOT / "desktop/core-lock.json").read_text("utf8"))
-    meta = json.loads(subprocess.check_output([str(go), "mod", "download", "-json", "tailscale.com@v" + pin["version"]], cwd=ROOT, env=offline_env()))
-    if meta.get("Version") != "v" + pin["version"] or meta.get("Sum") != pin["moduleSum"]:
-        raise ValueError("Pinned Tailscale module version/checksum mismatch")
-    return Path(meta["Dir"])
+    return download_module(go, offline_env(), pin, ROOT)
 
 
 def tests(source, system, files, go, go_test=False, cli_build=False):
@@ -63,14 +60,18 @@ def tests(source, system, files, go, go_test=False, cli_build=False):
         apply_private_core(stage, system, files)
         fixtures = [(HERE / "prefs.go.fixture", "ipn/ipnlocal/tailnova_bypass_test.go"),
                     (HERE / "router.go.fixture", "wgengine/router/tailnova_bypass_test.go"),
+                    (HERE / "policy.go.fixture", "tnpolicy/tailnova_policy_test.go"),
+                    (HERE / "netmon.go.fixture", "net/netmon/tailnova_route_test.go"),
                     (HERE.parent / "core-conflict" / (system + ".go.fixture"), "cmd/tailscaled/tailnova_conflict_" + system + "_test.go")]
+        if system == "windows":
+            fixtures.append((HERE / "windows.go.fixture", "wgengine/router/osrouter/tailnova_generation_test.go"))
         for src, dest in fixtures:
             shutil.copyfile(src, stage / dest)
-        pattern = "^TestTailNova(Bypass|DriveProfileRegistration|Conflict)" if system == "windows" else "^TestTailNova(Bypass|Conflict)"
+        pattern = "^TestTailNova"
         if go_test:
-            packages = ["./ipn/ipnlocal", "./wgengine/router", "./cmd/tailscaled", "./net/dns"]
+            packages = ["./ipn/ipnlocal", "./wgengine/router", "./cmd/tailscale/cli", "./cmd/tailscaled", "./net/dns", "./tnpolicy", "./tnstate", "./wgengine/router/osrouter", "./net/netmon", "./feature/taildrop", "./ipn/localapi"]
             if system == "linux":
-                packages += ["./util/linuxfw", "./wgengine/router/osrouter"]
+                packages += ["./util/linuxfw"]
             subprocess.run([str(go), "test", "-p=1", "-count=1", "-timeout=120s", "-mod=readonly",
                             "-tags=ts_omit_clientupdate", "-run", pattern, *packages], cwd=stage, env=offline_env(), check=True)
         if cli_build:

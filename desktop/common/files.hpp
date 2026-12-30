@@ -16,23 +16,39 @@ struct InboxIdle {};
 inline bool inboxReady(const Network& net){
     return net.hasAccount && (net.backend.empty() || net.backend=="Running") && validPeerKey(net.identity);
 }
-// The daemon exposes no immutable delivery ID. Pending names are a hold,
-// never evidence that a later item may be deleted.
-string pendingReceipts(const string& identity);
-void saveReceipts(const string& identity,const string& data);
-struct WaitingFile {string name;uint64_t size=0;};
-vector<WaitingFile> parseWaitingFiles(string_view json);
+// Durable journal is scoped to the profile and stable core delivery ID.
+vector<std::pair<string,string>> pendingReceipts(const string& identity);
+void saveReceipt(const string& identity,const string& id,const string& data);
+struct WaitingFile {string name;uint64_t size=0;string id;};
+struct InboxPage {uint64_t revision=0;vector<WaitingFile> items;string next;bool incomplete=false;};
+InboxPage parseInboxPage(string_view json);
 bool validTaildropName(string_view name);
 NativeString numberedReceiveName(const NativeString& name,unsigned n);
 void randomBytes(unsigned char (&bytes)[16]);
 string randomReceiveName();
 
-// Native file handles reject a replaced file with links/reparse points.
-InputFile openSendFile(const NativeString& path,uint64_t& size);
-// Stage in the destination filesystem; apply quarantine and publish atomically
-// without replacing an existing file. The body producer validates the pinned
-// account and complete transfer before it returns.
-void receiveFileAtomically(const NativeString& directory,const NativeString& name,
-                           const LocalProducer& body,const std::function<void()>& beforePublish);
-bool collectInbox(const NativeString& directory,WatchCancel cancel);
+struct Receipt {
+    string id;
+    NativeString directory,temp,target;
+    FileStamp stamp,directoryStamp;
+    bool committed=false;
+};
+using SaveReceipt=std::function<void(const Receipt&)>;
+enum class Recovery { Retry, Published, Uncertain };
+void receiveFileTransaction(const NativeString& directory,const NativeString& name,
+                            const LocalProducer& body,Receipt receipt,const SaveReceipt& record);
+Recovery recoverReceipt(const Receipt& receipt);
+struct PreparedFile {
+    NativeString path,name;
+    bool directory=false;
+    const string* png=nullptr;
+    uint64_t length=0;
+    FileStamp stamp;
+    InputFile spool;
+};
+PreparedFile prepareFile(const NativeString&,bool multi,const std::function<void()>& check);
+struct Recipient {string key;std::shared_ptr<SendProgress> progress;};
+bool sendFileBatch(const Payload&,const Network&,const vector<Recipient>&);
+struct InboxRun {string session;bool retry=false;};
+bool collectInbox(const NativeString& directory,WatchCancel cancel,InboxRun& run);
 } // namespace tn

@@ -2,19 +2,18 @@
 #pragma once
 #include "native.hpp"
 #include "progress.hpp"
+#include "files.hpp"
 #include <deque>
 #include <exception>
 
 namespace tn {
-struct Recipient {
-    string key;
-    std::shared_ptr<SendProgress> progress;
-};
 struct Job {
     Payload item;
     // A fan-out shares one captured payload / file list, rather than storing
     // N clipboard copies. Each recipient still has its own progress and cancel.
     vector<Recipient> recipients;
+    string identity; // pinned account and local node for the whole batch
+    string session; // opaque, rotating private-core session
 
     size_t recipientCount() const {return recipients.size();}
     bool allCancelled() const {
@@ -38,19 +37,23 @@ struct Job {
         return sent;
     }
     bool deliver() const {
-        return deliverRecipients([&](const string& destination,const std::shared_ptr<SendProgress>& progress){
+        if(allCancelled())return false;
+        if(item.isText())return deliverRecipients([&](const string& destination,const std::shared_ptr<SendProgress>& progress){
             return deliverOne(destination,progress);
         });
+        require(validPeerKey(identity)&&validSession(session));
+        auto net=status();require(net.protocol==tailnovaProtocol&&net.identity==identity&&net.session==session);
+        return sendFileBatch(item,net,recipients);
     }
 private:
     bool deliverOne(const string& destination,const std::shared_ptr<SendProgress>& progress) const {
         if(progress&&!progress->preparing()){progress->fail({});return false;}
         try{
+            require(validPeerKey(identity),tr(TN_TEXT("发送账号未确认。"),TN_TEXT("Sending account not confirmed.")));
             if(progress)progress->checkCancelled();
             require(!destination.empty(), tr(TN_TEXT("请先选择接收设备。"),
                                              TN_TEXT("Choose a recipient first.")));
-            bool sent = item.isText()
-                      ? sendText(destination, item.text,progress.get()) : sendFiles(item, destination,progress);
+            bool sent = sendText(destination,item.text,progress.get(),identity,session);
             require(sent, tr(TN_TEXT("该接收设备已离线或不可用。请检查连接。"),
                              TN_TEXT("This recipient is offline or unavailable. Check the connection.")));
             if(progress)progress->complete();
@@ -70,7 +73,7 @@ private:
 // Both desktops build the same one-payload batch. Creating a later
 // progress row must not leave earlier rows permanently waiting on failure.
 template<class Create> Job makeRecipientJob(Payload item,const PeerKeys& keys,Create&& create){
-    Job job{std::move(item),{}};
+    Job job{std::move(item),{}, {}, {}};
     job.recipients.reserve(keys.size());
     try{
         for(const auto& key:keys){
@@ -111,7 +114,7 @@ public:
     void push(Job job,size_t lane=0){
         discardCancelled();
         auto size=job.item.bytes(),targets=job.recipientCount();
-        require(targets>0&&targets<=maxSelectedPeers-count&&size<=byteLimit-bytes,
+        require(job.item.validPaths()&&targets>0&&targets<=maxSelectedPeers-count&&size<=byteLimit-bytes,
                 tr(TN_TEXT("发送队列已满，请稍后再试。"),TN_TEXT("Send queue full. Try again later.")));
         lanes[lane].pending.push_back({std::move(job),{size,targets}});
         bytes+=size;count+=targets;

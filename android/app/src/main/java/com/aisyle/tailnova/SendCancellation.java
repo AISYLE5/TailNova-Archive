@@ -21,6 +21,7 @@ final class SendCancellation {
 
 	private final List<Runnable> hooks = new ArrayList<>();
 	private volatile boolean requested;
+	private boolean cleaning;
 
 	boolean requested() { return requested; }
 
@@ -46,12 +47,27 @@ final class SendCancellation {
 			requested = true;
 			pending = new ArrayList<>(hooks);
 			hooks.clear();
+			cleaning = !pending.isEmpty();
 		}
-		if (!pending.isEmpty()) new Thread(() -> {
-			// The inner transfer hook precedes outer provider/copy cleanup.
-			for (int i = pending.size() - 1; i >= 0; i--) run(pending.get(i));
-		}, "tailnova-send-cancel").start();
+		if (!pending.isEmpty()) {
+			Thread worker = new Thread(() -> {
+				try {
+					// Transfer cancellation precedes potentially blocked provider cleanup.
+					for (int i = pending.size() - 1; i >= 0; i--) run(pending.get(i));
+				} finally {
+					synchronized (this) { cleaning = false; notifyAll(); }
+				}
+			}, "tailnova-send-cancel");
+			worker.setDaemon(true);
+			worker.start();
+		}
 		return true;
+	}
+	synchronized void awaitCleanup() {
+		while (cleaning) {
+			try { wait(); }
+			catch (InterruptedException ignored) { }
+		}
 	}
 
 	private static void run(Runnable hook) {

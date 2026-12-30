@@ -52,7 +52,7 @@ final class ClipSubmit {
 	private static int exchange(String id, ClipRequest request, Runnable queued, SendCancellation cancel,
 			AtomicInteger cancelReceipt, Channels channels) throws Exception {
 		Process channel = channels.open(request == null ? Root.Channel.status : Root.Channel.enqueue);
-		java.util.concurrent.ScheduledFuture<?> timeout = Root.after(120_000, channel::destroy);
+		java.util.concurrent.ScheduledFuture<?> timeout = Root.after(120_000, () -> Root.destroyLater(channel));
 		AtomicBoolean cancelling = new AtomicBoolean();
 		CountDownLatch cancelled = new CountDownLatch(1);
 		Runnable stop = () -> {

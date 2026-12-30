@@ -20,7 +20,7 @@ func (c *Config) TailNovaLocalRoutes() []netip.Prefix {
 }
 
 // TailNovaSystemRoutes keeps the original Config.Routes for default-route intent
-// and WFP kill-switch decisions. Linux uses throw routes to escape table 52;
+// and WFP kill-switch decisions. Linux uses throw routes to escape table 53;
 // Windows instead excludes the allowed ranges from the TUN default route.
 // Explicit peer, service and accepted subnet routes are never rewritten.
 func (c *Config) TailNovaSystemRoutes(windows bool) []netip.Prefix {
@@ -30,7 +30,7 @@ func (c *Config) TailNovaSystemRoutes(windows bool) []netip.Prefix {
 	var out []netip.Prefix
 	for _, route := range c.Routes {
 		var exclusions []netip.Prefix
-		if windows && route.Addr().Is4() && route.Bits() == 0 {
+		if windows && route.Bits() == 0 {
 			// Splitting a default route can otherwise steal formerly preferred LAN/VM routes.
 			exclusions = c.TailNovaLocalRoutes()
 		} else if slices.Contains(c.TailNovaForcedLANRoutes, route) {

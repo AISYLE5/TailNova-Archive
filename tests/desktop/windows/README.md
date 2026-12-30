@@ -30,14 +30,9 @@ These require existing artifacts, not installation:
 
 ```powershell
 python tests/desktop/windows/package-arch.py amd64 <installer.exe>
-python tests/desktop/windows/installer-icons.py <installer.exe> <uninstaller.exe>
 ```
 
 Package architecture also supports `arm64` and `--release <release-dir>`.
-Icon verification renders only the given files without executing them.
-Optional icon-cache notification requires both `--notify` and
-`--dedicated-test-machine`; it affects only the files being checked.
-
 ## Dedicated Windows test machine only
 
 Do not use these as part of the normal developer-host suite. Use a Windows test
@@ -50,32 +45,17 @@ status. Keep it away from a real user's desktop/account. The explicit
 
 ```powershell
 python tests/desktop/windows/installer-e2e.py --dedicated-test-machine
-python tests/desktop/windows/installer-e2e.py --dedicated-test-machine --wizard --mode both --finish open --pin-result unconfirmed
-python tests/desktop/windows/installer-e2e.py --dedicated-test-machine --wizard --mode desktop --finish close --retarget
-python tests/desktop/windows/shell-actions.py --dedicated-test-machine <TailNova.exe>
 ```
 
-The wizard options are `--mode none|pin|desktop|both`, `--finish open|close|x`,
-`--pin-result pinned|unconfirmed`; `--retarget` requires the wizard with a desktop
-link. Set `TN_WIZARD_TEST_LANG=1033|2052` and `TN_WIZARD_TEST_SERVICE=Conflict|Owned`
-for the language/backend variants. The wizard requires pywin32 and Pillow.
-`shortcuts-wizard.py` is the E2E runner's internal UI driver; it accepts only a
-generated `windows-setup-*/fixture.exe` in `build/work/tests`, and must not be used
-against a release installer. Screenshots go to `build/diagnostics/screenshots/windows`.
+The E2E script exercises silent NSIS install, failed repair and rollback,
+running-client shutdown, and uninstall; it verifies that the official service
+and unrelated clients remain untouched. On a disposable Windows VM, manually
+check the installer wizard, optional shortcuts and Finish choices.
 
-The Shell-action test requires a regular interactive user token, pywin32, and a private
-desktop. It runs production post-setup entry points, so it is excluded from the safe
-suite. The Start pin fixture has three modes:
-
-```powershell
-build/windows-tests-amd64/start-pin-menu-test.exe --signals
-build/windows-tests-amd64/start-pin-menu-test.exe --dedicated-test-machine --unindexed <empty-temp-dir>
-build/windows-tests-amd64/start-pin-menu-test.exe --dedicated-test-machine <shortcut.lnk> <target.exe>
-```
-
-The default `--signals` mode tests only two uniquely named return events. The
-dedicated modes inspect actual Shell/Start behavior, with the unindexed mode creating
-and then removing its temporary link. No automatic real Start pinning is tested.
+For Shell integration on a dedicated Windows VM, manually verify that Open
+activates the existing window, Pin to Start requires explicit consent, and an
+unindexed shortcut produces no unexpected Explorer window. The normal
+`start-pin-menu-test.exe --signals` fixture remains isolated to named events.
 
 The updater's real installed-service/archive integration is disabled by default.
 Only on a dedicated machine, follow the applicable Go tests' explicit environment

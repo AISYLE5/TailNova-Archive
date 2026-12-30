@@ -49,7 +49,7 @@ final class ReceiveFolderOpener {
 	/** Let the actual file manager enumerate shared storage with its own permissions.
 	 * Never attach a grant which our scoped-storage APK does not hold. */
 	private static Uri nativeDirectory(Context context) {
-		String id = ReceiveFolders.documentId(Store.receivePath(context),
+		String id = ReceiveFolders.documentId(Store.receivePath(),
 				android.os.Environment.getExternalStorageDirectory().getAbsolutePath());
 		return id == null ? null : DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", id);
 	}
@@ -113,6 +113,7 @@ final class ReceiveFolderOpener {
 	}
 
 	static Intent openIntent(Context context) {
+		if (Store.receivePath().isEmpty()) return null;
 		String selected = Store.folderViewer(context);
 		if (!selected.isEmpty()) {
 			ComponentName target = target(selected);
@@ -124,7 +125,7 @@ final class ReceiveFolderOpener {
 				return new Intent(Intent.ACTION_VIEW)
 						.setType(DocumentsContract.Document.MIME_TYPE_DIR)
 						.setComponent(target)
-						.putExtra(ABSOLUTE_PATH, Store.receiveDir(context).getAbsolutePath())
+						.putExtra(ABSOLUTE_PATH, Store.receiveDir().getAbsolutePath())
 						.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
 			}
 			if (MT_MANAGER.equals(target.getPackageName())) {
@@ -184,38 +185,27 @@ final class ReceiveFolderOpener {
 		if (!available(context, main)) return null;
 		android.os.StrictMode.setVmPolicy(new android.os.StrictMode.VmPolicy.Builder().build());
 		Intent view = new Intent(Intent.ACTION_VIEW);
-		view.setDataAndType(Uri.fromFile(Store.receiveDir(context)),
+		view.setDataAndType(Uri.fromFile(Store.receiveDir()),
 				DocumentsContract.Document.MIME_TYPE_DIR);
 		view.setComponent(main);
 		view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
 		return view;
 	}
 
-	/** Choose a real local directory; Material Files is a viewer, not a SAF tree picker. */
+	/** Directory changes must come from the system SAF picker, regardless of viewer. */
 	static Intent pickIntent(Context context) {
 		Intent tree = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-				.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-						| Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-						| Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-						| Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
-		String selected = Store.folderViewer(context);
-		if (selected.isEmpty()) return tree;
-		if (!selected.startsWith(PICKER)) return null;
-		ComponentName target = target(selected);
-		if (target != null && MATERIAL_FILES.equals(target.getPackageName())) {
-			// Material Files does not declare ACTION_OPEN_DOCUMENT_TREE. Android 13+
-			// rejects that external intent; use the normal system directory picker.
-			return tree.putExtra(Intent.EXTRA_LOCAL_ONLY, true);
-		}
-		return available(context, target) ? tree.setComponent(target) : null;
-	}
-
-	/**
-	 * The selected folder from a third-party picker. Such pickers return the
-	 * chosen local directory as a {@code path} extra instead of a SAF tree.
-	 */
-	static String pickedPath(Intent data) {
-		return data == null ? null : data.getStringExtra("path");
+				.putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+				.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+						| Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+		ResolveInfo system = null;
+        for (ResolveInfo candidate : context.getPackageManager().queryIntentActivities(tree,
+                PackageManager.MATCH_SYSTEM_ONLY | PackageManager.MATCH_DEFAULT_ONLY)) {
+            if (!exported(candidate)) continue;
+            if (isDocumentsUi(candidate.activityInfo.packageName)) return explicit(tree, candidate);
+            if (system == null) system = candidate;
+        }
+        return system == null ? null : explicit(tree, system);
 	}
 
 	private static boolean available(Context context, ComponentName component) {

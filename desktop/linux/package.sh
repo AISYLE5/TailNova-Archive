@@ -45,7 +45,6 @@ for hook in postinst postrm; do install -m 0755 "$root/desktop/linux/$hook" "$st
 updater=$(python3 "$root/tools/desktop/updater.py" linux "$arch")
 install -m 0755 "$updater" "$stage/usr/lib/tailnova/tailnova-update"
 install -m 0755 "$binary" "$stage/usr/lib/tailnova/TailNova"
-install -m 0644 "$root/desktop/linux/taildrive.py" "$stage/usr/lib/tailnova/taildrive.py"
 install -m 0755 "$root/desktop/linux/tailnova" "$stage/usr/bin/tailnova"
 install -m 0644 "$root/desktop/linux/org.aisyle.TailNova.desktop" \
     "$stage/usr/share/applications/org.aisyle.TailNova.desktop"
@@ -83,7 +82,7 @@ Architecture: $arch
 Maintainer: AISYLE5 <aisyle5@users.noreply.github.com>
 Homepage: https://github.com/AISYLE5/TailNova
 Installed-Size: $installed_kb
-Depends: python3, zenity, pkexec | policykit-1, libglib2.0-bin, init-system-helpers, systemd (>= 249), ca-certificates, iproute2, iptables, ${runtime_deps}
+Depends: zenity, pkexec | policykit-1, libglib2.0-bin, init-system-helpers, systemd (>= 249), ca-certificates, iproute2, iptables, ${runtime_deps}
 Recommends: gnome-shell-extension-appindicator
 Description: Tailscale clipboard and Taildrop companion for Linux desktops
  Shares clipboard text directly over Tailscale with rooted Android devices,

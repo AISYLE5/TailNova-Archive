@@ -4,8 +4,11 @@ import os
 from pathlib import Path
 import shutil
 import subprocess as sp
+import sys
 
 from support import ROOT, diagnostic_directory
+sys.path.insert(0,str(ROOT))
+from tools.desktop.core import download_module
 
 go = os.environ.get("GO") or shutil.which("go") or str(ROOT / "build/toolchain/go/bin/go.exe")
 lock = json.loads((ROOT / "desktop/core-lock.json").read_text("utf8"))
@@ -14,11 +17,7 @@ arch = "arm64" if "ARM64" in (
 ) else "amd64"
 env = dict(os.environ, GOOS="windows", GOARCH=arch, CGO_ENABLED="1" if arch == "amd64" else "0",
            GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local", GOPROXY="off")
-module = json.loads(sp.check_output(
-    [go, "mod", "download", "-json", "tailscale.com@v" + lock["version"]],
-    cwd=ROOT, env=env,
-))
-assert module["Sum"] == lock["moduleSum"]
+module = download_module(go, env, lock, ROOT)
 with diagnostic_directory("core-drive-") as t:
     files = [
         shutil.copyfile(src, t / src.name)
@@ -30,5 +29,5 @@ with diagnostic_directory("core-drive-") as t:
     race = ["-race"] if arch == "amd64" else []
     sp.run(
         [go, "test", *race, "-mod=readonly", "-count=1", "-timeout=30s", "-v", *files],
-        cwd=module["Dir"], env=env, check=True,
+        cwd=module, env=env, check=True,
     )

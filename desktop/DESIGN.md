@@ -66,18 +66,10 @@ Windows 与 Linux 共用页面顺序、操作含义和状态规则。Windows 使
 
 | 验收层次 | 入口 | 重点 |
 | --- | --- | --- |
-| 两端共用 | [desktop-ui.hpp](../tests/desktop/common/desktop-ui.hpp) | 页面顺序、布局边界、网络反馈、接收目标、恢复命令 |
-| Windows | [workspace.inc](../tests/desktop/windows/workspace.inc)、[tests.cpp](../tests/desktop/windows/tests.cpp) | 原生消息、键盘与鼠标、辅助功能、滚动、DPI 和渲染像素 |
-| Linux | [account-ui.cpp](../tests/desktop/linux/account-ui.cpp)、[send-ui.inc](../tests/desktop/linux/send-ui.inc)、[sharing-ui.inc](../tests/desktop/linux/sharing-ui.inc) | GTK 控件、发送队列、权限分支、文件选择器、窗口释放和重开 |
+| 两端共用 | [desktop-ui.hpp](../tests/desktop/common/desktop-ui.hpp) | 网络反馈、接收目标、账号状态与恢复命令 |
+| Windows | [workspace.inc](../tests/desktop/windows/workspace.inc) | 原生账户、设备选择、网络设置及共享操作 |
+| Linux | [account-ui.cpp](../tests/desktop/linux/account-ui.cpp)、[send-ui.inc](../tests/desktop/linux/send-ui.inc)、[sharing-ui.inc](../tests/desktop/linux/sharing-ui.inc) | GTK 账户、发送选择与取消、文件选择和权限 |
 
-在各自平台从仓库根目录运行 `python tests/run.py desktop`。GTK 测试通过 [gtk-fixture.sh](../tests/desktop/linux/gtk-fixture.sh) 启动，使用独立显示、配置、剪贴板和 D-Bus。截图入口分别在 [Windows](../tests/desktop/windows/workspace-preview.inc) 和 [Linux](../tests/desktop/linux/workspace-preview.inc)。例如生成 Linux 布局截图：
+在各自平台从仓库根目录运行 `python tests/run.py desktop`。GTK 测试通过 [gtk-fixture.sh](../tests/desktop/linux/gtk-fixture.sh) 使用独立显示、配置、剪贴板和 D-Bus。自动化侧重点是保持必要交互与数据安全，不保存截图或重复测试大量布局组合。
 
-```bash
-out=$(mktemp -d)
-TN_TEST_WORKSPACE_PREVIEW="$out" TN_TEST_CHINESE=1 TN_TEST_FOLDERS_PREVIEW=1 \
-  bash tests/desktop/linux/gtk-fixture.sh "$out" 1 build/linux-tests/account-ui-test --layout-preview
-```
-
-去掉 `TN_TEST_CHINESE` 切换到英文，`gtk-fixture.sh` 的第二个参数设为 `2` 验证整数缩放。
-
-视觉变更还需对照检查中英文、浅色与深色、窄窗与宽窗、常规与高缩放。重点观察长设备名、长路径、错误提示、焦点轮廓和末行可达性。自动化断言仅覆盖部分渲染结果。
+视觉变更还需对照检查中英文、浅色与深色、窄窗与宽窗、常规与高缩放。重点观察长设备名、长路径、错误提示、焦点轮廓和末行可达性。视觉细节在专用桌面环境人工验收。

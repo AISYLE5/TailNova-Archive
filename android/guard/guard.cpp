@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // One owner for the daemon. All service transitions still take service.lock.
-#include <dirent.h>
 #include <netinet/in.h>
 #ifdef __ANDROID__
 #include <sys/system_properties.h>
@@ -39,9 +38,16 @@ struct Fd {
 constexpr sockaddr_un endpoint{AF_UNIX,"/data/adb/tailscale/run/guard.sock"};
 constexpr char daemonPath[]="/data/adb/tailscale/bin/tailscaled";
 constexpr char service[]="bin/tn-guard";
-// Existing low-rate backstop for delivery and owned rule reconciliation only.
-constexpr int maintenanceInterval=90;
-enum Op { Ping, Start, Child, Delivery, Stop, Shutdown };
+// Low-rate maintenance for owned rules only.
+// An interrupted module replacement must never start a mixed generation.
+// The installer is allowed to shut down the old supervisor and retries
+// recovery; only a durable committed/restored marker permits normal use.
+bool installPending(){
+    if(access(".install-transaction/prepared",F_OK))return errno!=ENOENT;
+    return access(".install-transaction/committed",F_OK) && access(".install-transaction/restored",F_OK);
+}
+constexpr int maintenanceInterval=300;
+enum Op { Ping, Start, Child, Stop=4, Shutdown };
 struct Request { int version, op, port; };
 bool root(int fd) {
     ucred cred{};
@@ -134,36 +140,68 @@ void moduleStatus(const char* mod,bool running) {
     if(rename(temp,path)) unlink(temp);
 }
 // Fixed protocol only. Keep the APK's stdin open for the duration of a watch.
+int relayDuplex(int fd,const char* op) {
+    signal(SIGPIPE,SIG_IGN);
+    struct PipeBuffer {
+        char data[32768];
+        size_t pos=0, end=0;
+        bool eof=false;
+        bool pending() const { return pos<end; }
+        bool readFrom(int input) {
+            ssize_t n=read(input,data,sizeof data);
+            if(n==0) { eof=true; return true; }
+            if(n<0) return errno==EAGAIN || errno==EINTR;
+            pos=0; end=size_t(n); return true;
+        }
+        bool writeTo(int output) {
+            ssize_t n=write(output,data+pos,end-pos);
+            if(n<0) return errno==EAGAIN || errno==EINTR;
+            pos+=size_t(n); return true;
+        }
+    } up, down;
+    for(int stream : {int(fd),0,1}) {
+        int flags=fcntl(stream,F_GETFL);
+        if(flags<0 || fcntl(stream,F_SETFL,flags|O_NONBLOCK)<0) return 1;
+    }
+    const bool watch=!strcmp(op,"watch");
+    int timeout=!strcmp(op,"file")?-1:
+        (!strcmp(op,"enqueue") || !strcmp(op,"status") || !strcmp(op,"cancel"))?115000:10000;
+    bool writeClosed=false;
+    while(!down.eof || down.pending()) {
+        if(up.eof && !up.pending() && !writeClosed) {
+            if(watch) return 0;
+            shutdown(fd,SHUT_WR); writeClosed=true;
+        }
+        pollfd fds[]={
+            {fd,short((!down.pending()&&!down.eof?POLLIN:0)|(up.pending()&&!writeClosed?POLLOUT:0)),0},
+            {up.eof||up.pending()||writeClosed?-1:0,POLLIN,0},
+            {down.pending()?1:-1,POLLOUT,0}
+        };
+        int n=poll(fds,3,timeout);
+        if(n<0 && errno==EINTR) continue;
+        if(n<=0) return 1;
+        if(fds[2].revents && !down.writeTo(1)) return 1;
+        if(fds[0].revents&(POLLIN|POLLHUP|POLLERR)) {
+            if(!down.pending() && !down.eof && !down.readFrom(fd)) return 1;
+            if(watch && down.pending()) timeout=-1;
+        }
+        if(fds[0].revents&POLLOUT && up.pending() && !up.writeTo(fd)) {
+            // Still drain the terminal response after the peer closes its input.
+            up.eof=true; up.pos=up.end; writeClosed=true;
+        }
+        if(fds[1].revents && !up.readFrom(0)) return 1;
+    }
+    return 0;
+}
+
 int relay(const char* op) {
     constexpr sockaddr_un core{AF_UNIX,"/data/adb/tailscale/run/core.sock"};
     Fd fd(socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0));
     if(connect(fd,reinterpret_cast<const sockaddr*>(&core),sizeof core) || !root(fd)) return 1;
     if(!copyAll(fd,"TN1 ",4) || !copyAll(fd,op,strlen(op)) || !copyAll(fd,"\n",1)) return 1;
-    pollfd fds[]={{fd,POLLIN,0},{0,POLLIN,0}};
-    char data[32768];
-    const bool watch=!strcmp(op,"watch");
-    int timeout=!strcmp(op,"file")?-1:
-        (!strcmp(op,"enqueue") || !strcmp(op,"status") || !strcmp(op,"cancel"))?115000:
-        10000;
-    while(poll(fds,2,timeout)>0) {
-        if(fds[0].revents) {
-            ssize_t n=read(fd,data,sizeof data);
-            if(!n) return 0;
-            if(n<0 || !copyAll(1,data,n)) return 1;
-            if(watch) timeout=-1;
-        }
-        if(fds[1].revents) {
-            ssize_t n=read(0,data,sizeof data);
-            if(n<0) return 1;
-            if(!n) {
-                if(watch) return 0;
-                shutdown(fd,SHUT_WR);
-                fds[1].fd=-1;
-            } else if(!copyAll(fd,data,n)) return 1;
-        }
-    }
-    return 1;
+    return relayDuplex(fd,op);
 }
+
 int query(Request req) {
     Fd s(socket(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0));
     if(connect(s,reinterpret_cast<const sockaddr*>(&endpoint),sizeof endpoint) || !root(s)) return -1;
@@ -262,8 +300,7 @@ bool lifecycle(const char* action){
     if(!start&&!recover){
         pid=query({1,Child,0});
         if(pid<0||(pid>0&&query({1,Stop,pid})!=pid&&query({1,Child,0})!=0)) return false;
-        struct stat st{};
-        if(!stat("bypass.conf",&st)&&st.st_size){
+        if(!access(daemonPath,X_OK)){ // Clear owned kernel rules even if the configuration disappeared.
             pid_t cleaner=fork();
             if(!cleaner){execl(daemonPath,daemonPath,"--tailnova-clear",nullptr);_exit(1);}
             int status;
@@ -288,6 +325,10 @@ bool lifecycle(const char* action){
 }
 int api(int count,const char*const* args,bool session=false){
     if(count<1||count>5) return 1;
+    if(!strcmp(args[0],"set")&&(count!=5||!*args[3]||!*args[4])) {
+        puts("{\"ok\":false,\"error\":\"account or session required\"}");
+        return 0;
+    }
     // The app must pin manual installs to the release shown in its dialog.
     if(session&&!strcmp(args[0],"update")&&(count!=2||!*args[1])){
         puts("{\"ok\":false,\"error\":\"invalid command\"}");
@@ -332,7 +373,19 @@ int api(int count,const char*const* args,bool session=false){
         }
         return 1;
     }
+    // A preference has an authenticated live-session scope; never dispatch
+    // it through the disconnected/offline administrative fallback.
+    if(!strcmp(args[0],"set")) {
+        puts("{\"ok\":false,\"error\":\"account or session changed\"}");
+        return 0;
+    }
     int pid=maintenance?0:ensureGuard();
+    // A temporarily absent core endpoint is not proof of a stopped daemon.
+    // Never use an offline bypass command against a running/starting core.
+    if(!strcmp(args[0],"bypass") && (pid!=0 || count!=1)) {
+        puts("{\"ok\":false,\"error\":\"bypass core unavailable\"}");
+        return 0;
+    }
     char port[8];
     snprintf(port,sizeof port,"%d",configuredPort());
     setenv("TS_PORT",port,1);
@@ -379,6 +432,7 @@ int session(){
     return 0;
 }
 bool wanted() {
+    if(installPending())return false;
     char value[16]{};
     Fd f(open("run/daemon.wanted",O_RDONLY|O_CLOEXEC));
     if(f<0) return errno==ENOENT;
@@ -418,32 +472,6 @@ bool ticket(int fd,int target) {
     ev.events=EPOLLIN;
     ev.data.fd=target;
     return !epoll_ctl(fd,EPOLL_CTL_ADD,target,&ev);
-}
-bool waiting(const char* dir,bool nested=false) {
-    DIR* list=opendir(dir);
-    if(!list) return false;
-    bool found=false;
-    while(auto* entry=readdir(list)) {
-        const char* name=entry->d_name;
-        if(!strcmp(name,".") || !strcmp(name,"..")) continue;
-        auto type=entry->d_type;
-        if(type==DT_UNKNOWN) {
-            struct stat st{};
-            if(fstatat(dirfd(list),name,&st,AT_SYMLINK_NOFOLLOW)) continue;
-            type=S_ISDIR(st.st_mode)?DT_DIR:S_ISREG(st.st_mode)?DT_REG:DT_UNKNOWN;
-        }
-        if(nested && type==DT_DIR) {
-            char path[512];
-            snprintf(path,sizeof path,"%s/%s",dir,name);
-            found=waiting(path);
-        } else if(type==DT_REG) {
-            const char* suffix=strrchr(name,'.');
-            found=!suffix || (strcmp(suffix,".partial") && strcmp(suffix,".deleted"));
-        }
-        if(found) break;
-    }
-    closedir(list);
-    return found;
 }
 #ifdef __ANDROID__
 // Wait on Bionic's property serial, including the initial creation of the key.
@@ -489,8 +517,7 @@ int supervise(int ready) {
     if(!fstat(1,&logfile)&&S_ISREG(logfile.st_mode)&&logfile.st_size>2*1024*1024)
         ftruncate(1,0);
     const char* mod=getenv("TS_MOD_DIR");
-    const char* drop=getenv("TS_DROP_DIR");
-    if(!mod || !drop) return 1;
+    if(!mod) return 1;
     char disable[512];
     snprintf(disable,sizeof disable,"%s/disable",mod);
     sigset_t mask;
@@ -513,7 +540,6 @@ int supervise(int ready) {
     // previous supervisor may have died without updating the status.
     moduleStatus(mod,false);
     if(module<0 || run<0) return 1;
-    int direct=-1;
     sockaddr_un tmp=endpoint;
     // Keep the endpoint private and replace a stale socket atomically.
     snprintf(tmp.sun_path,sizeof tmp.sun_path,"run/guard.%d.sock",getpid());
@@ -526,12 +552,7 @@ int supervise(int ready) {
     Fd stopping(-1);
     long force=0;
     pid_t child=0,control=0,update=0;
-    bool disabled=access(disable,F_OK)==0,pending=false,pull=false,arrival=false;
-    auto scanDeliveries=[&](){
-        if(direct<0) direct=inotify_add_watch(files,drop,changes);
-        if(waiting("files",true)||waiting("receipts",true)) pending=pull=true;
-        else if(waiting(drop)) pending=true;
-    };
+    bool disabled=access(disable,F_OK)==0;
     long maintain=now()+maintenanceInterval,recover=now(),started=0;
     const long updateInterval=3600L*setting("TS_UPDATE_INTERVAL_HOURS",24);
     auto nextUpdate=[&](){
@@ -570,26 +591,12 @@ int supervise(int ready) {
             }
             if(!child && !control) schedule(recover);
             if(child && t>=maintain) {
-                // Backstop for missed file events and external edits to our
-                // own bypass rules. Neither operation probes the network
-                // or counts failures, and neither can restart the core.
-                if(!control){
-                    scanDeliveries();
-                    sendCoreHint("TN1 policy-sync\n");
-                }
+                // The core owns the inbox subscription and recovery. The
+                // supervisor only reconciles owned routing policy here.
+                if(!control) sendCoreHint("TN1 policy-sync\n");
                 maintain=t+maintenanceInterval;
             }
             if(child) schedule(maintain);
-            if(pending && !control && child) {
-                const char* cmd=arrival?"TN1 arrival\n":pull?"TN1 pull\n":"TN1 drain\n";
-                if(sendCoreHint(cmd)) {
-                    if(arrival) {
-                        arrival=false;
-                        pending=pull;
-                    } else pending=pull=false;
-                }
-                else pending=false; // core.sock publication or the next delivery sweep retries.
-            }
             if(automatic && !update) {
                 if(t>=upgrade) {
                     update=spawn(service,"scheduled","api");
@@ -597,8 +604,6 @@ int supervise(int ready) {
                 }
                 schedule(upgrade);
             }
-        } else {
-            pending=pull=arrival=false;
         }
         itimerspec alarm{};
         alarm.it_value.tv_sec=due;
@@ -632,10 +637,7 @@ int supervise(int ready) {
                 child=spawn(daemonPath,port);
                 started=now();
                 maintain=started+maintenanceInterval;
-                if(child) {
-                    scanDeliveries();
-                    moduleStatus(mod,true);
-                }
+                if(child) moduleStatus(mod,true);
             }
             if(req.op==Stop) {
                 if(stopping<0 && child>0 && req.port==child && !kill(child,SIGTERM)) {
@@ -645,7 +647,7 @@ int supervise(int ready) {
                 }
                 continue;
             }
-            if(req.op==Delivery) pending=pull=true;
+            if(req.op!=Ping && req.op!=Start && req.op!=Child) continue;
             int reply=req.op==Ping?getpid():child;
             send(peer,&reply,sizeof reply,MSG_NOSIGNAL);
         } else if(fd==signals) {
@@ -687,23 +689,8 @@ int supervise(int ready) {
             for(ssize_t i=0;i<n;) {
                 auto* ev=reinterpret_cast<inotify_event*>(buf+i);
                 i+=sizeof(*ev)+ev->len;
-                if(ev->mask&IN_Q_OVERFLOW) {
-                    if(child) scanDeliveries();
-                    continue;
-                }
+                if(ev->mask&IN_Q_OVERFLOW) { recover=now()+1; continue; }
                 if(ev->wd==run && ev->len && !strcmp(ev->name,"daemon.wanted")) recover=now()+1;
-                if(child && ev->wd==run && ev->len && !strcmp(ev->name,"core.sock")) scanDeliveries();
-                if(ev->wd==direct) {
-                    if(ev->mask&(IN_IGNORED|IN_MOVE_SELF|IN_DELETE_SELF)) {
-                        if(ev->mask&IN_MOVE_SELF) inotify_rm_watch(files,ev->wd);
-                        direct=-1;
-                    }
-                    const char* ext=ev->len?strrchr(ev->name,'.'):nullptr;
-                    if(ev->len && !(ev->mask&IN_ISDIR) && (!ext || strcmp(ext,".partial"))) {
-                        pending=true;
-                        arrival=true;
-                    }
-                }
             }
         }
     }
@@ -714,6 +701,9 @@ int main(int argc,char** argv) {
     umask(077);
     const char* name=strrchr(argv[0],'/');
     name=name?name+1:argv[0];
+    if(installPending() && !(argc==3 && !strcmp(name,"tn-guard") && !strcmp(argv[1],"service") && !strcmp(argv[2],"shutdown"))){
+        fputs("TailNova installation interrupted; reinstall the module to recover.\n",stderr);return 1;
+    }
     // Bionic uses Android's per-network DNS, unavailable to a CGO-free Go binary.
     if(!strcmp(name,"tn-guard") && !strcmp(argv[1],"resolve") && argc==3){
         addrinfo hints{},*list=nullptr;
@@ -732,7 +722,6 @@ int main(int argc,char** argv) {
     setenv("HOME","/data/adb/tailscale/",1);
     setenv("TMPDIR","/data/adb/tailscale/tmp",1);
     setenv("TS_MOD_DIR","/data/adb/modules/tailnova",0);
-    setenv("TS_DROP_DIR","/data/adb/tailscale/incoming",0);
     if(!strcmp(name,"tailscaled.update")){
         const char* op=!strcmp(argv[1],"run")?"update":!strcmp(argv[1],"rollback")?"rollback":
                        !strcmp(argv[1],"check")?"update-check":!strcmp(argv[1],"status")?"update-status":nullptr;

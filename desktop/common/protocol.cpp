@@ -103,23 +103,28 @@ string Stream::header() {
     }
 }
 
-ClipReceipt Stream::sendClipboard(const Peer& peer, const string& text) {
+ClipReceipt Stream::sendClipboard(const Peer& peer, const string& text,const string& identity,const string& session) {
     auto target = address(peer.ip, clipPort);
     connectTo(reinterpret_cast<const sockaddr*>(&target), sizeof target);
     sendAll(clipHeader(peer.key, peer.ip, text.size()));
     require(header() == readyReply && unlocked());
+    auto current=peerStatus(peer.key,false,until);
+    auto resolved=current.find(peer.key);
+    require(current.protocol==tailnovaProtocol&&current.identity==identity&&current.session==session&&validSession(session)&&
+            resolved&&resolved->ip==peer.ip&&current.byAddress(peer.ip)==resolved);
     sendAll(text,true);
     auto reply=header();
     require(reply==writtenReply||reply==acceptedReply);
     return reply==writtenReply?ClipReceipt::Written:ClipReceipt::Accepted;
 }
 
-bool sendText(const string& key, const string& text,SendProgress* progress) {
+bool sendText(const string& key, const string& text,SendProgress* progress,const string& identity,const string& session) {
     require(validText(text), invalidText());
     if (key.empty()) return false;
     if(progress)progress->checkCancelled();
     auto until = nowMs() + clipTimeoutMs;
-    auto net = status(until);
+    auto net = peerStatus(key,false,until);
+    require(net.protocol==tailnovaProtocol&&validSession(net.session)&&(identity.empty()||net.identity==identity)&&(session.empty()||net.session==session),tr(TN_TEXT("账号已切换，任务未发送。"),TN_TEXT("Account changed. Job was not sent.")));
     if(progress)progress->checkCancelled();
     auto peer = net.find(key);
     if (!peer) {
@@ -129,7 +134,8 @@ bool sendText(const string& key, const string& text,SendProgress* progress) {
     auto local = checkedAdapter(net, *peer);
     if(progress){progress->target(peer->name);progress->file(1,tr(TN_TEXT("剪贴板文字"),TN_TEXT("Clipboard text")),text.size());}
     try {
-        auto receipt=sendConnected(local,*peer,text,until,progress);
+        auto receipt=sendConnected(local,*peer,text,until,progress,net.identity,net.session);
+        auto current=identityStatus(until);require(current.protocol==tailnovaProtocol&&current.identity==net.identity&&current.session==net.session);
         if(progress)progress->clipboardResult(receipt);
         return true;
     } catch (const Error&) {
@@ -141,19 +147,20 @@ bool sendText(const string& key, const string& text,SendProgress* progress) {
 
 bool ownsClipboard(const ClipboardMessage& message){
     try{
-        auto current=status(nowMs()+5000);
-        return current.hasAccount&&current.identity==message.identity;
+        auto current=identityStatus(nowMs()+5000);
+        return current.protocol==tailnovaProtocol&&current.hasAccount&&validSession(message.session)&&current.identity==message.identity&&current.session==message.session;
     }catch(...){return false;}
 }
 
 void receiveText(SocketId fd,const Adapter& binding,const string& remote,
                  const ClipboardCommit& commit,const std::function<bool()>& available) {
     require(validIp(remote) && remote != binding.ip && binding.index && available());
-    Stream io(fd, nowMs() + clipTimeoutMs);
-    auto header = io.header();
+    auto until=nowMs()+clipTimeoutMs;
+    Stream io(fd,nowMs()+clipHandshakeMs);
+    auto header=io.header();io.until=until;
     require(header.starts_with("PUT /clipboard/"));
-    auto net = status(io.until);
-    require(connected(net, binding));
+    auto net = peerStatus(remote,true,io.until);
+    require(net.protocol==tailnovaProtocol&&validSession(net.session)&&connected(net,binding));
     auto sender = net.byAddress(remote);
     require(sender && net.find(sender->key) == sender);
     auto prefix = clipPrefix(net.identity, binding.ip);
@@ -167,12 +174,12 @@ void receiveText(SocketId fd,const Adapter& binding,const string& remote,
     io.pending.reserve(size);
     while (io.pending.size() < size) io.fill();
     require(io.pending.size() == size && validText(io.pending));
-    auto current = status(io.until);
+    auto current = peerStatus(remote,true,io.until);
     auto peer = current.byAddress(remote);
-    require(connected(current,binding) && current.identity==net.identity  &&
+    require(current.protocol==tailnovaProtocol&&current.session==net.session&&connected(current,binding) && current.identity==net.identity  &&
             peer && current.find(sender->key)==peer && tailAdapter()==binding &&
             available() && nowMs()<io.until);
-    auto receipt=commit({std::move(io.pending),current.identity});
+    auto receipt=commit({std::move(io.pending),current.identity,current.session});
     require(receipt!=ClipReceipt::Rejected);
     io.sendAll(receipt==ClipReceipt::Written?writtenReply:acceptedReply);
 }

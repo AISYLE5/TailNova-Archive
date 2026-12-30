@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"tailnova.local/daemon/route"
 	"tailscale.com/client/local"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnlocal"
@@ -25,20 +27,41 @@ const socket = home + "/run/core.sock"
 
 type service struct {
 	accountLock sync.Mutex
+	clipCommit  chan struct{}
 	delivery    struct {
 		sync.Mutex
-		active, again, pull bool
-		warned              bool
+		active, again bool
+		warned        bool
+		retryTimer    *time.Timer
+		retryCount    int
+		scope         inboxScope
+		cancel        context.CancelFunc
 	}
-	lb         *ipnlocal.LocalBackend
-	client     local.Client
-	jobs       queue
-	files      fileTransfers
-	policySync chan struct{}
-	refresh    struct {
+	lb          *ipnlocal.LocalBackend
+	client      local.Client
+	jobs        queue
+	files       fileTransfers
+	policySync  chan struct{}
+	policyWork  sync.Mutex
+	policyState bypassState
+	policyCache policyCache
+	refresh     struct {
 		sync.Mutex
 		cancel context.CancelFunc
+		done   chan struct{}
 	}
+}
+
+// Wake an already-coalesced event lane without blocking its producer.
+func pulse(ch chan<- struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func statusChanged(n *ipn.Notify) bool {
+	return n.State != nil || n.Prefs != nil || n.SelfChange != nil || n.Health != nil || n.TailNovaSessionChanged || n.TailNovaStatusChanged
 }
 
 func Start(lb *ipnlocal.LocalBackend) {
@@ -60,28 +83,47 @@ func Start(lb *ipnlocal.LocalBackend) {
 		return
 	}
 	changed := make(chan struct{}, 1)
-	s := &service{lb: lb, policySync: make(chan struct{}, 1), client: local.Client{Socket: home + "/tailscaled.sock", UseSocketOnly: true}}
+	topologyChanged := make(chan struct{}, 1)
+	deliveryChanged := make(chan struct{}, 1)
+	s := &service{lb: lb, clipCommit: make(chan struct{}, 1), policySync: make(chan struct{}, 1), client: local.Client{Socket: home + "/tailscaled.sock", UseSocketOnly: true}}
 	go s.serve(listener)
-	changed <- struct{}{}
-	lb.NetMon().RegisterChangeCallback(func(*netmon.ChangeDelta) {
-		select {
-		case changed <- struct{}{}:
-		default:
+	go func() {
+		for range deliveryChanged {
+			s.deliver(true)
 		}
+	}()
+	go lb.WatchNotifications(context.Background(), ipn.NotifyInitialState|ipn.NotifyInitialPrefs|ipn.NotifyNoPrivateKeys, nil, func(n *ipn.Notify) bool {
+		if n.State != nil || n.SelfChange != nil || n.TailNovaSessionChanged || n.TailNovaInboxChanged {
+			pulse(deliveryChanged)
+		}
+		if statusChanged(n) {
+			pulse(changed)
+		}
+		return true
 	})
+
+	topologyChanged <- struct{}{}
+	lb.NetMon().RegisterTailNovaRouteCallback(func(prefixes []netip.Prefix) {
+		if !s.bypassRouteRelevant(prefixes) {
+			return
+		}
+		pulse(topologyChanged)
+	})
+	lb.NetMon().RegisterChangeCallback(func(*netmon.ChangeDelta) { pulse(topologyChanged) })
 	go func() {
 		var bound binding
 		var l net.Listener
 		var retry <-chan time.Time
-		var policy policyCache
 		ended := make(chan net.Listener, 1)
 		for {
-			networkChanged := false
+			networkChanged, topology := false, false
 			select {
 			case <-changed:
 				networkChanged = true
+			case <-topologyChanged:
+				networkChanged, topology = true, true
 			case <-s.policySync:
-				syncPolicy(&policy, true)
+				s.syncPolicy(true, true)
 				continue
 			case <-retry:
 			case previous := <-ended:
@@ -97,6 +139,11 @@ func Start(lb *ipnlocal.LocalBackend) {
 			select {
 			case <-changed:
 				networkChanged = true
+			default:
+			}
+			select {
+			case <-topologyChanged:
+				networkChanged, topology = true, true
 			default:
 			}
 			next := current()
@@ -116,23 +163,33 @@ func Start(lb *ipnlocal.LocalBackend) {
 				}
 			}
 			if networkChanged {
-				syncPolicy(&policy, false)
+				s.syncPolicy(false, topology)
 			}
 		}
 	}()
 }
 
-func syncPolicy(cache *policyCache, force bool) {
-	st, err := os.Stat(home + "/bypass.conf")
-	// A configuration that was removed or emptied must still clear a plan
-	// previously installed by this process.
-	if (err != nil || st.Size() == 0) && len(cache.want) == 0 {
+func (s *service) policyEnvironment() policyEnvironment {
+	if s == nil {
+		return policyEnvironment{}
+	}
+	profile, session, running, exit, managed, protected := s.lb.TailNovaBypassEnvironment()
+	return policyEnvironment{Running: running, Exit: exit, Managed: managed, Protected: protected, Profile: profile, Session: session, Live: true}
+}
+func (s *service) syncPolicy(force, topology bool) {
+	s.policyWork.Lock()
+	defer s.policyWork.Unlock()
+	cache := &s.policyCache
+	env := s.policyEnvironment()
+	if !force && cache.sameEnvironment(env) && (!topology || !s.policyState.enabled() && len(cache.want) == 0) {
 		return
 	}
 	if force {
 		cache.valid = false
 	}
-	_, _ = runCached(home, "/data/misc/net/rt_tables", []string{"sync"}, cache)
+	env.Current = s.policyEnvironment
+	res, err := runWithEnvironment(home, "/data/misc/net/rt_tables", []string{"sync"}, cache, env)
+	s.publishBypass(res, err)
 }
 
 func trusted(c *net.UnixConn) bool {
@@ -184,14 +241,11 @@ func (s *service) handle(c net.Conn) {
 		}
 		c.SetDeadline(time.Now().Add(25 * time.Second))
 		s.admin(c, strings.Split(string(raw[:len(raw)-1]), "\x00"))
-	case "TN1 drain\n", "TN1 pull\n", "TN1 arrival\n":
-		s.deliver(op == "TN1 pull\n")
+	case "TN1 pull\n":
+		s.deliver(true)
 	case "TN1 policy-sync\n":
 		// Reconcile managed rules independently of status or network testing.
-		select {
-		case s.policySync <- struct{}{}:
-		default:
-		}
+		pulse(s.policySync)
 	case "TN1 watch\n":
 		line, err := r.ReadSlice('\n')
 		if err != nil {
@@ -208,19 +262,27 @@ func (s *service) handle(c net.Conn) {
 		events := make(chan struct{}, 1)
 		go func() {
 			defer cancel()
-			s.lb.WatchNotifications(ctx, ipn.NotifyInitialState|ipn.NotifyPeerPatches|ipn.NotifyPeerWireGuardState|ipn.NotifyNoPrivateKeys, nil, func(n *ipn.Notify) bool {
+			s.lb.WatchNotifications(ctx, ipn.NotifyInitialState|ipn.NotifyNoPrivateKeys, nil, func(n *ipn.Notify) bool {
 				if n.ErrMessage != nil {
 					return false
 				}
-				if n.State != nil || n.SelfChange != nil || n.Prefs != nil ||
-					len(n.PeersChanged)+len(n.PeersRemoved)+len(n.PeerChangedPatch)+len(n.PeerState) > 0 {
-					select {
-					case events <- struct{}{}:
-					default:
-					}
+				if statusChanged(n) {
+					pulse(events)
 				}
 				return true
 			})
+		}()
+		bypassChanged := s.bypassChanged()
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-bypassChanged:
+					bypassChanged = s.bypassChanged()
+					pulse(events)
+				}
+			}
 		}()
 		output := distinctWriter{dst: c}
 		streamChanges(ctx, events, 300*time.Millisecond, func() bool {
@@ -279,7 +341,7 @@ func Command() {
 	}
 	switch os.Args[1] {
 	case "--tailnova-info":
-		fmt.Println(abi, version.Short())
+		fmt.Println(abi, version.Short(), coreRevision)
 	case "--tailnova-admin":
 		if os.Getuid() != 0 || len(os.Args) < 5 {
 			os.Exit(1)
@@ -289,7 +351,9 @@ func Command() {
 		if os.Getuid() != 0 {
 			os.Exit(1)
 		}
-		if _, e := run(home, "/data/misc/net/rt_tables", []string{"clear"}); e != nil {
+		_, bypassErr := runWithEnvironment(home, "/data/misc/net/rt_tables", []string{"clear"}, nil, policyEnvironment{})
+		baseErr := route.ReconcileCore(false, false, 0, 0, 0, 0)
+		if bypassErr != nil || baseErr != nil {
 			os.Exit(1)
 		}
 	default:

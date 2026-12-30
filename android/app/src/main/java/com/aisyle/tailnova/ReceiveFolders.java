@@ -8,9 +8,8 @@ final class ReceiveFolders {
 
 	private ReceiveFolders() {}
 
-	static File resolve(File downloads, String saved) {
-		return saved != null && saved.startsWith("/storage/")
-				? new File(saved) : new File(downloads, DEFAULT_NAME);
+	static File defaultDir(File downloads) {
+		return new File(downloads, DEFAULT_NAME);
 	}
 
 	/** Native ExternalStorageProvider document ID, without reading the filesystem. */

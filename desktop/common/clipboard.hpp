@@ -5,8 +5,8 @@
 
 namespace tn {
 constexpr size_t pixelLimit = 32 * 1024 * 1024;
-constexpr size_t pathCountLimit = 100000;
-constexpr size_t pathBytesLimit = 8 * 1024 * 1024;
+constexpr size_t pathCountLimit = maxFileItems;
+constexpr size_t pathBytesLimit = maxPathBytes;
 inline bool validPng(string_view data) {
     return data.size() >= 45 && data.size() <= imageLimit && data.starts_with("\x89PNG\r\n\x1a\n");
 }

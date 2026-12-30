@@ -14,6 +14,7 @@ struct ExchangeDeadline {
         return transfer?std::min(limit,now+(connecting?10000:300000)):limit;
     }
 };
+struct LocalStatusError:Error{unsigned status;explicit LocalStatusError(unsigned code):Error{code==403?tr(TN_TEXT("Tailscale 文件访问权限不足。"),TN_TEXT("Tailscale file access denied.")):code==409?tr(TN_TEXT("账号或会话已改变。"),TN_TEXT("Account or session changed.")):tr(TN_TEXT("内核请求失败。"),TN_TEXT("Core request failed."))},status(code){}};
 using LocalSink = std::function<void(string_view)>;
 using LocalProducer = std::function<void(const LocalSink&)>;
 #ifdef _WIN32
@@ -72,8 +73,8 @@ void readLocalResponse(Read read,unsigned expected,const LocalSink& sink,
     auto status=line();
     require(status.size()>=12&&(status.starts_with("HTTP/1.0 ")||status.starts_with("HTTP/1.1 ")));
     auto code=httpNumber(string_view(status).substr(9,3));
-    if(code==403)throw Error{tr(TN_TEXT("Tailscale 文件访问权限不足。"),TN_TEXT("Tailscale file access denied."))};
-    require(code==expected&&status.size()>=12&&(status.size()==12||status[12]==' '));
+    require(status.size()>=12&&(status.size()==12||status[12]==' '));
+    if(code!=expected)throw LocalStatusError(unsigned(code));
     std::optional<uint64_t> contentLength;bool chunked=false;
     size_t headerBytes=status.size()+2;
     for(;;){

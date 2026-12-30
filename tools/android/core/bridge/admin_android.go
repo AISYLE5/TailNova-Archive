@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"tailscale.com/tnstate"
 	"tailscale.com/version"
 )
 
@@ -38,44 +39,32 @@ func (s *service) admin(w io.Writer, args []string) {
 	op := args[0]
 	switch op {
 	case "receive-retry":
-		if s == nil || len(args) != 3 || args[2] == "" {
+		if s == nil || len(args) != 4 || !validInboxID(args[1]) {
 			fail("invalid command")
 			return
 		}
-		dir := localReceipts
-		switch args[1] {
-		case "account":
-			id := s.deliveryAccount()
-			if id == "" {
-				fail("no account")
+		scope := inboxScope{args[2], args[3]}
+		if err := s.retryDelivery(scope, args[1]); err != nil {
+			fail(err.Error())
+			return
+		}
+		enc.Encode(document{"ok": true})
+		return
+	case "receive-dir":
+		if len(args) == 1 {
+			saved, err := readReceiveSetting(home + "/taildrop.dir")
+			if err != nil {
+				fail("cannot read directory")
 				return
 			}
-			dir = accountReceipts(id)
-		case "local":
-		default:
-			fail("invalid command")
+			enc.Encode(document{"ok": true, "receiveDir": receivePath(saved)})
 			return
 		}
-		s.delivery.Lock()
-		if s.delivery.active {
-			s.delivery.Unlock()
-			fail("delivery busy")
-			return
-		}
-		err := clearReceipt(receiptPath(dir, args[2]))
-		s.delivery.Unlock()
-		if err != nil {
-			fail("receipt unavailable")
-			return
-		}
-		go s.deliver(args[1] == "account")
-		enc.Encode(document{"ok": true})
-	case "receive-dir":
 		if len(args) != 2 {
 			fail("invalid storage path")
 			return
 		}
-		dir, err := storageRelative(args[1])
+		_, err := storageRelative(args[1])
 		if err != nil {
 			fail("invalid storage path")
 			return
@@ -86,34 +75,23 @@ func (s *service) admin(w io.Writer, args []string) {
 			return
 		}
 		defer root.Close()
-		if root.MkdirAll(dir, 0755) != nil {
+		if _, err := prepareReceiveDir(root, args[1]); err != nil {
 			fail("cannot create directory")
 			return
 		}
-		dst, e := root.Stat(dir)
-		if e != nil || !dst.IsDir() {
-			fail("cannot create directory")
-			return
-		}
-		if writeSetting(home+"/taildrop.dir", args[1]) != nil {
+		if writeAtomic(home+"/taildrop.dir", args[1], true) != nil {
 			fail("cannot save directory")
 			return
 		}
-		enc.Encode(document{"ok": true})
+		enc.Encode(document{"ok": true, "receiveDir": args[1]})
+		if s != nil {
+			s.requestDelivery(true)
+		}
 		return
 	case "bypass":
-		switch len(args) {
-		case 1:
-			args[0] = "show"
-		case 3:
-			args[0] = "set"
-		default:
-			fail("invalid policy")
-			return
-		}
-		result, err := run(home, "/data/misc/net/rt_tables", args)
-		result.OK = err == nil
+		result, err := s.bypassCommand(args)
 		if err != nil {
+			result.OK = false
 			result.Config = ""
 			result.Error = err.Error()
 		}
@@ -136,16 +114,13 @@ func (s *service) admin(w io.Writer, args []string) {
 			fail("core unavailable")
 			return
 		}
-		if op == "set" {
-			if len(args) != 3 {
-				fail("invalid preference")
-				return
-			}
-			op = args[1] + "=" + args[2]
+		if !(op == "set" && len(args) == 5 || op == "logout" && len(args) == 3 || op == "login" && len(args) == 1) {
+			fail("invalid account command")
+			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if !s.account(ctx, w, op) {
+		if !s.account(ctx, w, args) {
 			return
 		}
 	case "report":
@@ -173,6 +148,11 @@ func (s *service) admin(w io.Writer, args []string) {
 		daemon, backend = "starting", "Starting"
 	}
 	doc := document{"ok": true, "abi": abi, "bridge": false, "daemon": daemon, "backend": backend, "module": meta[3], "udpPort": meta[1], "adbPort": adb, "supervisor": supervisor, "version": version.Short(), "self": document{}, "tailnet": document{}, "peers": []string{}, "prefs": document{}, "exitNode": nil}
+	saved, err := readReceiveSetting(home + "/taildrop.dir")
+	if err == nil {
+		doc["receiveDir"] = receivePath(saved)
+	}
+	doc["protocol"] = tnstate.Protocol
 	cachedRelease(doc)
 	enc.Encode(doc)
 }

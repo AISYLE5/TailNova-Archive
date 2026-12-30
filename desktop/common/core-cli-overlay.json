@@ -22,7 +22,7 @@
     ],
     [
       "func RunWithContext(ctx context.Context, args []string) (err error) {",
-      "func RunWithContext(ctx context.Context, args []string) (err error) {\n\tif len(args)==2 && args[0]==\"--tailnova-gui-account\" { os.Exit(tnAccount(ctx,args[1])) }",
+      "func RunWithContext(ctx context.Context, args []string) (err error) {\n\tif len(args)==2 && args[0]==\"--tailnova-gui-account\" && args[1]==\"login\" { os.Exit(tnAccount(ctx)) }\n if len(args)>0&&args[0]==\"tailnova-pref\"{return tnPref(ctx,args[1:])}\n if len(args)>0&&args[0]==\"tailnova-logout\"{return tnLogout(ctx,args[1:])}",
       1
     ]
   ],

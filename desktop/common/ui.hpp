@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #pragma once
 #include "native.hpp"
+#include <algorithm>
 
 namespace tn::ui {
 using Text = const NativeChar*;
@@ -43,10 +44,10 @@ inline constexpr Label refreshAll{TN_TEXT("刷新全部"),TN_TEXT("Refresh all")
 inline constexpr Label refreshShort{TN_TEXT("刷新"),TN_TEXT("Refresh")};
 inline constexpr Label refreshing{TN_TEXT("正在刷新…"),TN_TEXT("Refreshing…")};
 enum class Control { Account, Folder, Drive, Autostart, AppUpdate, CoreUpdate, Shortcut,
-    ExitNode, ExitLAN, BypassRoutes, AcceptDNS, AdvertiseRoutes, AdvertiseExit, AcceptRoutes, ShieldsUp, AdminConsole, DNSConsole, IPv4, IPv6 };
+    ExitNode, ExitLAN, BypassRoutes, AcceptDNS, AdvertiseRoutes, AdvertiseExit, AcceptRoutes, ShieldsUp, SSH, WebClient, AdminConsole, DNSConsole, IPv4, IPv6 };
 inline constexpr int networkFirst=int(Control::ExitNode), networkCount=int(Control::IPv6)-networkFirst+1;
 constexpr bool networkControl(Control c){return int(c)>=networkFirst;}
-constexpr bool networkToggle(Control c){return c==Control::ExitLAN||c==Control::AcceptDNS||c==Control::AdvertiseExit||c==Control::AcceptRoutes||c==Control::ShieldsUp;}
+constexpr bool networkToggle(Control c){return c==Control::ExitLAN||c==Control::AcceptDNS||c==Control::AdvertiseExit||c==Control::AcceptRoutes||c==Control::ShieldsUp||c==Control::SSH||c==Control::WebClient;}
 constexpr NetworkSetting setting(Control c){
     switch(c){
     case Control::ExitNode:return NetworkSetting::ExitNode;
@@ -56,13 +57,14 @@ constexpr NetworkSetting setting(Control c){
     case Control::AdvertiseRoutes:return NetworkSetting::AdvertiseRoutes;
     case Control::AdvertiseExit:return NetworkSetting::AdvertiseExit;
     case Control::AcceptRoutes:return NetworkSetting::AcceptRoutes;
+    case Control::SSH:return NetworkSetting::SSH;
+    case Control::WebClient:return NetworkSetting::WebClient;
     default:return NetworkSetting::ShieldsUp;
     }
 }
 inline constexpr auto adminUrl=TN_TEXT("https://login.tailscale.com/admin/machines");
 inline constexpr auto dnsUrl=TN_TEXT("https://login.tailscale.com/admin/dns");
 inline constexpr Label routeHelp{TN_TEXT("输入 IPv4/IPv6 CIDR 网段，多个用逗号分隔；留空停止发布子网。"),TN_TEXT("Enter comma-separated IPv4/IPv6 CIDR subnets. Leave blank to stop advertising subnets.")};
-inline constexpr Label bypassHelp{TN_TEXT("最多 16 条 IPv4 地址或 CIDR，逗号分隔。仅绕行出口节点，不支持端口或域名；留空清除。"),TN_TEXT("Up to 16 IPv4 addresses/CIDRs, separated by commas. Exit-node traffic only; no ports or domains. Blank clears rules.")};
 inline constexpr Label routeApproval{TN_TEXT("发布后需通过管理台批准"),TN_TEXT("Requires admin approval after advertising")};
 inline constexpr Label noExit{TN_TEXT("不使用出口节点"),TN_TEXT("No exit node")};
 inline constexpr Label noRoutes{TN_TEXT("未发布子网"),TN_TEXT("No subnets advertised")};
@@ -89,6 +91,8 @@ constexpr Row networkRows[] = {
     {Control::AdvertiseExit, {TN_TEXT("将本机设为出口节点"),TN_TEXT("Run as an exit node")}, 62},
     {Control::AcceptRoutes, {TN_TEXT("接受子网路由"),TN_TEXT("Accept subnet routes")}, 58},
     {Control::ShieldsUp, {TN_TEXT("阻止入站连接"),TN_TEXT("Block incoming connections")}, 58},
+    {Control::SSH, {TN_TEXT("Tailscale SSH"),TN_TEXT("Tailscale SSH")}, 58},
+    {Control::WebClient, {TN_TEXT("Tailscale Web 客户端"),TN_TEXT("Tailscale web client")}, 58},
     {Control::AdminConsole, {TN_TEXT("管理控制台"),TN_TEXT("Admin console")}, 60},
     {Control::DNSConsole, {TN_TEXT("DNS 控制台"),TN_TEXT("DNS console")}, 60},
     {Control::IPv4, {TN_TEXT("本机 IPv4 地址"),TN_TEXT("This device's IPv4")}, 60},
@@ -132,6 +136,12 @@ struct Device {
     NativeString name, address;
     bool mobile = false;
     bool online = true;
+    bool file=false,text=false;
+    int taildropTarget=0;string textReason;
+    bool canSend(bool isText)const{return online&&(isText?text:file);}
+    bool operator==(const Device&)const=default;
+    NativeString capabilityLabel()const;
+    NativeString fullLabel()const{return label+TN_TEXT(" · ")+capabilityLabel();}
 };
 
 // Real sendable peers and display-only offline peers stay separate. The
@@ -141,9 +151,14 @@ struct Devices {
     NativeString subtitle = tr(TN_TEXT("正在检查 Tailscale…"), TN_TEXT("Checking Tailscale…"));
     vector<Device> devices,offlineDevices;
 
-    string identity, ipv4, ipv6;
+    string identity, ipv4, ipv6,session;
+    int protocol=0;
+    bool bypassRunning=false, sshSupported=false, webClientSupported=false;
+    vector<string> bypassStates;
+    string bypassSnapshot;
     vector<ExitPeer> exitNodes;
     std::optional<NetworkPrefs> prefs;
+    bool operator==(const Devices&)const=default;
     bool networkEditable() const { return signedIn&&!identity.empty()&&prefs.has_value(); }
     NativeString onlineSummary() const;
     NativeString emptyMessage() const;
@@ -151,6 +166,7 @@ struct Devices {
     NativeString networkHint(Control) const;
     NativeString exitLabel() const;
     NativeString routeLabel() const;
+    string_view bypassState(size_t i)const{ if(!bypassRunning)return "stopped"; return prefs&&prefs->bypassRoutes&&*prefs->bypassRoutes==bypassSnapshot&&i<bypassStates.size()?string_view(bypassStates[i]):string_view{}; }
     NativeString bypassLabel() const;
     bool bypassEditable() const {return networkEditable()&&prefs->bypassRoutes.has_value();}
     static NativeString exitPeerLabel(const ExitPeer&);
@@ -168,16 +184,17 @@ struct Devices {
     bool signedIn=false;
     bool serviceReady=false;
     bool busy() const { return state == State::Loading; }
-    bool available() const { return state == State::Connected && !devices.empty(); }
+    bool available() const { return state==State::Connected&&std::any_of(devices.begin(),devices.end(),[](auto& d){return d.file||d.text;}); }
+    bool available(bool isText)const{return state==State::Connected&&std::any_of(devices.begin(),devices.end(),[&](auto& d){return d.canSend(isText);});}
     int count() const { return int(devices.size()); }
     int totalCount() const {return count()+int(offlineDevices.size());}
     const Device* device(int index) const {
         if(index<0||index>=totalCount())return nullptr;
         return index<count()?&devices[index]:&offlineDevices[index-count()];
     }
-    PeerKeys onlineSelection(const PeerKeys&) const;
-    const string* onlineChoice(int index) const {
-        return available()&&index>=0&&index<count()?&devices[index].key:nullptr;
+    PeerKeys onlineSelection(const PeerKeys&,std::optional<bool> isText={}) const;
+    const string* onlineChoice(int index,bool isText) const {
+        return state==State::Connected&&index>=0&&index<count()&&devices[index].canSend(isText)?&devices[index].key:nullptr;
     }
 };
 } // namespace tn::ui

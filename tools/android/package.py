@@ -8,7 +8,8 @@ import sys
 import zipfile
 
 from .manifest_components import verify_manifest_classes
-from ..build_support import BUILD, IS_WINDOWS, ROOT, require, run, tool
+from ..build_support import BUILD, IS_WINDOWS, ROOT, require, run, tool, go_tool
+from ..core_sign import public_key
 
 ANDROID = ROOT / "android"
 MODULE = ANDROID / "module"
@@ -52,6 +53,10 @@ def build_apk(work, version, code):
         jar = sdk / "platforms/android-34/android.jar"
     require(jar)
 
+    release = os.getenv("TAILNOVA_RELEASE_BUILD") == "1"
+    expected_cert = os.getenv("TAILNOVA_APK_CERT_SHA256", "").lower()
+    if release and (not os.getenv("TAILNOVA_KS_PASS") or not os.getenv("TAILNOVA_KEYSTORE") or not re.fullmatch(r"[a-f0-9]{64}",expected_cert)):
+        raise ValueError("Release APK requires the pinned keystore, password and signer SHA-256")
     ks_pass = os.getenv("TAILNOVA_KS_PASS") or "tailnova"
     key_env = os.getenv("TAILNOVA_KEYSTORE")
     key = Path(key_env).resolve() if key_env else APP / "keystore/tailnova.jks"
@@ -106,7 +111,10 @@ def build_apk(work, version, code):
     run(*sign, "sign", "--ks", key, "--ks-pass", "env:TAILNOVA_KS_PASS",
         "--key-pass", "env:TAILNOVA_KS_PASS", "--ks-key-alias", "tailnova",
         "--min-sdk-version", "26", "--out", apk, "aligned.apk", cwd=work, env=env)
-    run(*sign, "verify", "--print-certs", apk, cwd=work)
+    certs = run(*sign, "verify", "--print-certs", apk, cwd=work, capture=True)
+    if expected_cert:
+        fingerprints = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})", certs)
+        if [v.lower() for v in fingerprints] != [expected_cert]: raise ValueError("APK signer certificate does not match release pin")
     run(align, "-c", "4", apk, cwd=work)
     meta = run(require(bt / f"aapt{EXE}"), "dump", "badging", apk, capture=True)
     if f"versionCode='{int(code)}' versionName='{version}'" not in meta:
@@ -131,6 +139,8 @@ def read_module_core():
         raise FileNotFoundError(f"找不到 Android ARM64 定制核心：{source}。"
                                 "运行 tools/android/core/build-binaries.sh，或用 TS_ANDROID_CORE 指向已核验的核心。")
     data = arm64(source)
+    key=public_key()
+    if key and key.encode("ascii") not in data: raise ValueError("Bundled Android core was built with a different release public key")
     required = (b"tailscale.com/drive/driveimpl.(*FileSystemForLocal).HandleConn",
                 b"tailscale.com/feature/tailnova.networkDocument", b"/main/feeds/android-core-update.json", b"/releases/download/core/")
     missing = [s for s in required if s not in data]
@@ -161,6 +171,14 @@ def build_modules(work, version, apk, core):
     run(clang, "--target=aarch64-linux-android26", "-std=c++20", "-Oz", "-Wall", "-Werror",
         "-fno-exceptions", "-fno-rtti", "-nostdlib++", "-Wl,-z,max-page-size=16384", "-s",
         ANDROID / "guard/guard.cpp", "-o", guard)
+    # Installer uses the exact daemon verifier, not the shell tar parser.
+    verifier_dir=work / "verify-core"
+    verifier_dir.mkdir()
+    source=ROOT / "tools/android/core/bridge/release.go"
+    (verifier_dir/"release.go").write_text(source.read_text("utf-8").replace("package bridge", "package main", 1),encoding="utf-8")
+    shutil.copyfile(ROOT/"tools/android/core/installverify/main.go.fixture",verifier_dir/"main.go")
+    verifier=work/"tn-verify-arm64"
+    run(go_tool(),"build","-trimpath","-ldflags=-s -w -X main.releasePublicKey="+public_key(),"-o",verifier,"main.go","release.go",cwd=verifier_dir,env=dict(os.environ,GOOS="android",GOARCH="arm64",CGO_ENABLED="0",GOWORK="off",GOFLAGS="",GOTOOLCHAIN="local"))
     files = Path(__file__).with_name("module-files.txt").read_text("utf-8").splitlines()
     sh = git_shell()
     contents = {"LICENSE": require(ROOT / "LICENSE").read_text("utf-8-sig").encode()}
@@ -172,6 +190,7 @@ def build_modules(work, version, apk, core):
     contents["app/TailNova.apk"] = apk.read_bytes()
     contents["tailscale/clipboard/bridge.dex"] = require(work / "module-dex/classes.dex").read_bytes()
     contents["tailscale/bin/tn-guard-arm64"] = arm64(guard)
+    contents["tailscale/bin/tn-verify-arm64"] = arm64(verifier)
     modules = []
     for full in (False, True):
         if full:

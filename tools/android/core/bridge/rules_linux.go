@@ -13,8 +13,7 @@ import (
 // kernel directly and verify the selectors on dump: old kernels may
 // silently ignore unknown attributes.
 const (
-	priority      = 12400 // before the module's CGNAT rule at 12500
-	owner         = 242   // private FRA_PROTOCOL tag
+	owner         = 242 // private FRA_PROTOCOL tag
 	fraDst        = 1
 	fraIIF        = 3
 	fraPriority   = 6
@@ -28,7 +27,8 @@ var native = binary.NativeEndian
 
 type rule struct {
 	selector
-	Table uint32
+	Table    uint32
+	Priority uint32
 }
 
 func attr(buf []byte, kind uint16, data []byte) []byte {
@@ -52,15 +52,23 @@ func (r rule) message(add bool) []byte {
 	native.PutUint16(b[6:], flags)
 	native.PutUint32(b[8:], 1)
 	h := b[syscall.NLMSG_HDRLEN:]
-	h[0], h[1], h[7] = syscall.AF_INET, byte(r.Dst.Bits()), 1 // FR_ACT_TO_TBL
-	b = attr(b, fraPriority, native.AppendUint32(nil, priority))
+	family := byte(syscall.AF_INET)
+	if r.Dst.Addr().Is6() {
+		family = syscall.AF_INET6
+	}
+	h[0], h[1], h[7] = family, byte(r.Dst.Bits()), 1 // FR_ACT_TO_TBL
+	b = attr(b, fraPriority, native.AppendUint32(nil, r.Priority))
 	b = attr(b, fraTable, native.AppendUint32(nil, r.Table))
 	b = attr(b, fraIIF, []byte("lo\x00")) // locally originated packets only
 	b = attr(b, fraDst, r.Dst.Addr().AsSlice())
 	b = attr(b, fraProtocol, []byte{owner})
-	b = attr(b, fraIPProto, []byte{r.Proto})
-	ports := native.AppendUint16(nil, r.Port)
-	b = attr(b, fraDportRange, append(ports, ports...))
+	if r.Proto != 0 {
+		b = attr(b, fraIPProto, []byte{r.Proto})
+	}
+	if r.Port != 0 {
+		ports := native.AppendUint16(nil, r.Port)
+		b = attr(b, fraDportRange, native.AppendUint16(ports, r.EndPort))
+	}
 	native.PutUint32(b, uint32(len(b)))
 	return b
 }
@@ -93,11 +101,22 @@ func (r rule) change(add bool) error {
 
 // Both fib_rule_hdr and rtmsg are 12 bytes with attributes following.
 func dump(op int) ([]syscall.NetlinkMessage, error) {
-	b, err := syscall.NetlinkRIB(op, syscall.AF_INET)
-	if err != nil {
-		return nil, err
+	var out []syscall.NetlinkMessage
+	for _, family := range []int{syscall.AF_INET, syscall.AF_INET6} {
+		b, err := syscall.NetlinkRIB(op, family)
+		if err != nil {
+			if family == syscall.AF_INET6 && errors.Is(err, syscall.EAFNOSUPPORT) {
+				continue
+			}
+			return nil, err
+		}
+		msgs, err := syscall.ParseNetlinkMessage(b)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, msgs...)
 	}
-	return syscall.ParseNetlinkMessage(b)
+	return out, nil
 }
 
 func attrs(m syscall.NetlinkMessage) (map[uint16][]byte, error) {
@@ -127,30 +146,81 @@ func table(h []byte, b []byte) uint32 {
 	return uint32(h[4])
 }
 
-func owned() (map[rule]bool, error) {
+type ruleSlot struct {
+	priority uint32
+	v4       bool
+}
+
+func (r rule) slot() ruleSlot { return ruleSlot{r.Priority, r.Dst.Addr().Is4()} }
+
+func owned() (map[rule]bool, error) { have, _, err := ownedAndForeign(); return have, err }
+func ownedAndForeign() (map[rule]bool, map[ruleSlot]bool, error) {
 	msgs, err := dump(syscall.RTM_GETRULE)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	return decodeOwnedRules(msgs)
+}
+func decodeOwnedRules(msgs []syscall.NetlinkMessage) (map[rule]bool, map[ruleSlot]bool, error) {
 	found := make(map[rule]bool)
+	foreign := make(map[ruleSlot]bool)
 	for _, m := range msgs {
 		if m.Header.Type != syscall.RTM_NEWRULE || len(m.Data) < 12 {
 			continue
 		}
 		a, err := attrs(m)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if num(a[fraPriority]) != priority || string(a[fraProtocol]) != string([]byte{owner}) || string(a[fraIIF]) != "lo\x00" {
+		pref := num(a[fraPriority])
+		if pref < policyPriorityBase || pref >= policyPriorityBase+MaxSelectors {
+			continue
+		}
+		h := m.Data
+		if h[0] != syscall.AF_INET && h[0] != syscall.AF_INET6 {
+			continue
+		}
+		slot := ruleSlot{pref, h[0] == syscall.AF_INET}
+		if string(a[fraProtocol]) != string([]byte{owner}) || string(a[fraIIF]) != "lo\x00" {
+			foreign[slot] = true
+			continue
+		}
+		// Only the exact locally-originated selector fields belong to us.
+		valid := h[2] == 0 && h[3] == 0 && h[7] == 1 && num(h[8:12]) == 0
+		for key, value := range a {
+			switch key {
+			case fraDst, fraIIF, fraPriority, fraTable, fraProtocol, fraIPProto, fraDportRange, 18:
+			case 14, 13: // a kernel may report disabled suppress selectors
+				if num(value) != ^uint32(0) {
+					valid = false
+				}
+			default:
+				valid = false
+			}
+		}
+		if !valid {
+			foreign[slot] = true
 			continue
 		}
 		dst, ok := netip.AddrFromSlice(a[fraDst])
 		p := a[fraDportRange]
-		if !ok || !dst.Is4() || len(a[fraIPProto]) != 1 || len(p) != 4 || native.Uint16(p) != native.Uint16(p[2:]) {
-			return nil, fmt.Errorf("invalid managed rule at %d", priority)
+		protocol := a[fraIPProto]
+		if !ok || len(protocol) > 1 || (len(p) != 0 && len(p) != 4) {
+			return nil, nil, fmt.Errorf("invalid managed rule at %d", pref)
 		}
-		r := rule{selector{netip.PrefixFrom(dst, int(m.Data[1])), a[fraIPProto][0], native.Uint16(p)}, table(m.Data, a[fraTable])}
+		r := rule{selector: selector{Dst: netip.PrefixFrom(dst, int(m.Data[1]))}, Table: table(m.Data, a[fraTable]), Priority: pref}
+		if len(protocol) == 1 {
+			r.Proto = protocol[0]
+		}
+		if len(p) == 4 {
+			r.Port = native.Uint16(p)
+			r.EndPort = native.Uint16(p[2:])
+			if r.Port == 0 || r.EndPort < r.Port {
+				return nil, nil, fmt.Errorf("invalid managed port range")
+			}
+		}
+
 		found[r] = true
 	}
-	return found, nil
+	return found, foreign, nil
 }

@@ -7,15 +7,20 @@ struct SendPicker::Session : std::enable_shared_from_this<Session> {
     SendPicker& owner;
     PathList paths;
     PeerKeys fixedTargets;
+    string identity,session;uint64_t offer=0;std::optional<Payload> captured;
+    bool capturing=false;
     GtkWindow* win = nullptr;
     GtkStack* stack=nullptr;GtkWidget *pane=nullptr,*previous=nullptr;
     GtkWidget *list = nullptr, *message = nullptr, *scroll = nullptr,*back=nullptr;
     GtkEventController* keys=nullptr;
-    guint focusTimer = 0, deadline = 0;
+    guint deadline = 0;
     bool wasActive = false, busy = false, populated = false;
+    vector<ui::Device> shown;
+    struct Row {GtkWidget *row,*name,*address;};
+    std::map<string,Row> rows;
 
-    Session(SendPicker& parent, PathList files, PeerKeys targets)
-        : owner(parent), paths(std::move(files)), fixedTargets(std::move(targets)) {}
+    Session(SendPicker& parent, PathList files, PeerKeys targets,string id,string token,uint64_t generation)
+        : owner(parent), paths(std::move(files)), fixedTargets(std::move(targets)),identity(std::move(id)),session(std::move(token)),offer(generation) {}
 
     // Only this session may queue a payload. Escape/focus loss while reading
     // invalidates its weak reference. Do not close the focused surface until
@@ -28,32 +33,39 @@ struct SendPicker::Session : std::enable_shared_from_this<Session> {
         if (!paths.empty()) {
             Payload payload;
             payload.paths = std::move(paths);
-            owner.core.queuePayload(std::move(payload), keys);
+            owner.core.queuePayload(std::move(payload), keys,identity,session);
             owner.close();
             return;
         }
+        if(captured){owner.core.queuePayload(std::move(*captured),keys,identity,session);owner.close();return;}
         tn::captureClipboard([weak = weak_from_this(), keys = std::move(keys)](Payload payload, string error) {
             auto s = weak.lock();
             if (!s || !s->win || s->owner.core.quitting || locked) return;
             auto& core = s->owner.core;
             if (!error.empty()) core.notify(error, tr("发送失败", "Send failed"), true);
-            else core.queuePayload(std::move(payload), keys);
+            else core.queuePayload(std::move(payload), keys,s->identity,s->session);
             s->owner.close();
-        });
+        },offer,this);
     }
 
+    void captureForPicker(){
+        if(!win||capturing||captured||!paths.empty() )return;
+        capturing=true;
+        tn::captureClipboard([weak=weak_from_this()](Payload payload,string error){
+            auto s=weak.lock();if(!s||!s->win||s->owner.core.quitting)return;
+            s->capturing=false;
+            if(!error.empty()){gtk_label_set_text(GTK_LABEL(s->message),error.c_str());return;}
+            s->captured=std::move(payload);
+            s->owner.devicesUpdated(s->owner.core.model);
+        },offer,this);
+    }
     void focusChanged() {
         if (!win) return;
         if (gtk_window_is_active(win)) {
             wasActive = true;
-            if (!fixedTargets.empty() && !busy && !focusTimer) {
-                // Allow GTK to finish dispatching the new seat selection.
-                focusTimer = g_idle_add([](gpointer data) -> gboolean {
-                    auto* s = static_cast<Session*>(data);
-                    s->focusTimer = 0;
-                    if (gtk_window_is_active(s->win)) s->choose(s->fixedTargets);
-                    return G_SOURCE_REMOVE;
-                }, this);
+            if(fixedTargets.empty()&&paths.empty()&&!captured&&!capturing)captureForPicker();
+            if (!fixedTargets.empty() && !busy && deadline) {
+                g_source_remove(deadline);deadline=0;
             }
         } else if (wasActive) {
             owner.close();
@@ -115,10 +127,11 @@ void SendPicker::close(){
 void SendPicker::closeCurrent(bool fromStackNotify) {
     auto s = std::move(current);
     if (!s) return;
-    if (s->focusTimer) { g_source_remove(s->focusTimer); s->focusTimer = 0; }
+    core.pickerVisibilityChanged();
     if (s->deadline) { g_source_remove(s->deadline); s->deadline = 0; }
     auto* win = s->win;
     s->win = nullptr;
+    cancelClipboardCapture(s.get());
     // A stack transition or an external widget reference can keep old controls
     // alive after close. Disconnect every handler using the retired Session.
     g_signal_handlers_disconnect_by_data(win, s.get());
@@ -143,38 +156,39 @@ void SendPicker::closeCurrent(bool fromStackNotify) {
     }else gtk_window_destroy(win);
 }
 
-bool SendPicker::open(PathList paths, const string& token, PeerKeys fixedTargets) {
+bool SendPicker::open(PathList paths, const string& token, PeerKeys fixedTargets,const string& identity,const string& session,uint64_t offer) {
     if (core.quitting || locked) return false;
     cancelDeferredOpen();
     if(!flushRetired()){
         // An immediate reopen from a nested stack signal must wait for the old
         // page to retire, otherwise we could create duplicate send-target pages.
-        struct Open {SendPicker* picker;std::weak_ptr<int> life;PathList paths;string token;PeerKeys targets;};
+        struct Open {SendPicker* picker;std::weak_ptr<int> life;PathList paths;string token;PeerKeys targets;string identity,session;uint64_t offer;};
         deferredOpen=g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,+[](gpointer data)->gboolean{
             auto& req=*static_cast<Open*>(data);
             if(!req.life.lock()||req.picker->core.quitting)return G_SOURCE_REMOVE;
             if(req.picker->retired&&req.picker->retired->emitting())return G_SOURCE_CONTINUE;
             req.picker->deferredOpen=0;
             bool choose=req.targets.empty();
-            if(req.picker->open(std::move(req.paths),req.token,std::move(req.targets))&&choose)req.picker->core.refresh(true);
+            if(req.picker->open(std::move(req.paths),req.token,std::move(req.targets),req.identity,req.session,req.offer)&&choose)req.picker->core.refresh(true);
             return G_SOURCE_REMOVE;
-        },new Open{this,core.lifetime(),std::move(paths),token,std::move(fixedTargets)},+[](gpointer data){delete static_cast<Open*>(data);});
+        },new Open{this,core.lifetime(),std::move(paths),token,std::move(fixedTargets),identity,session,offer},+[](gpointer data){delete static_cast<Open*>(data);});
         return false;
     }
     if (current && !current->busy &&
-        (current->paths != paths || current->fixedTargets != fixedTargets)) close();
+        (current->paths != paths || current->fixedTargets != fixedTargets||current->identity!=identity||current->session!=session||current->offer!=offer)) close();
     if (current) {
         if (!token.empty()) gtk_window_set_startup_id(current->win, token.c_str());
         gtk_window_present(current->win);
         return false;
     }
-    auto s = current = std::make_shared<Session>(*this, std::move(paths), std::move(fixedTargets));
+    auto s = current = std::make_shared<Session>(*this, std::move(paths), std::move(fixedTargets),identity,session,offer);
     if(core.window && gtk_widget_get_visible(GTK_WIDGET(core.window)))
         s->stack=GTK_STACK(g_object_get_data(G_OBJECT(core.window),"tn-workspace-stack"));
     auto* win = s->win=s->stack?core.window:GTK_WINDOW(gtk_window_new());
+    core.pickerVisibilityChanged();
     if(!s->stack)gtk_window_set_application(win, core.app);
     const bool chooser=s->fixedTargets.empty();
-    if(!s->stack){gtk_window_set_decorated(win,chooser);
+    if(!s->stack){gtk_window_set_decorated(win,TRUE);
     gtk_window_set_resizable(win,chooser);
     gtk_window_set_title(win, tr("发送到", "Send to"));}
     gtk_widget_add_css_class(GTK_WIDGET(win), "tn-window");
@@ -193,7 +207,7 @@ bool SendPicker::open(PathList paths, const string& token, PeerKeys fixedTargets
         g_signal_connect_swapped(back,"clicked",G_CALLBACK(+[](Session* s){s->owner.close();}),s.get());
     }else gtk_window_set_child(win,box);
     auto* heading = gtk_label_new(s->fixedTargets.empty() ? tr("发送到", "Send to") :
-                                                       tr("正在发送剪贴板…", "Sending clipboard…"));
+                                                       tr("发送当前剪贴板", "Send current clipboard"));
     gtk_label_set_xalign(GTK_LABEL(heading), 0);
     gtk_widget_add_css_class(heading, "tn-send-picker-title");
     gtk_box_append(GTK_BOX(box), heading);
@@ -203,6 +217,11 @@ bool SendPicker::open(PathList paths, const string& token, PeerKeys fixedTargets
     gtk_label_set_wrap(GTK_LABEL(s->message), TRUE);
     gtk_box_append(GTK_BOX(box), s->message);
     gtk_widget_set_visible(s->message, s->fixedTargets.empty());
+    if(!chooser){
+        auto* confirm=gtk_button_new_with_label(tr("确认发送当前剪贴板","Confirm sending current clipboard"));
+        gtk_box_append(GTK_BOX(box),confirm);
+        g_signal_connect_swapped(confirm,"clicked",G_CALLBACK(+[](Session* s){s->choose(s->fixedTargets);}),s.get());
+    }
 
     s->list = gtk_list_box_new();
     gtk_list_box_set_selection_mode(GTK_LIST_BOX(s->list), GTK_SELECTION_SINGLE);
@@ -221,7 +240,7 @@ bool SendPicker::open(PathList paths, const string& token, PeerKeys fixedTargets
 
     g_signal_connect(s->list, "row-activated", G_CALLBACK(+[](GtkListBox*, GtkListBoxRow* row, gpointer p) {
         auto* key = static_cast<const char*>(g_object_get_data(G_OBJECT(row), "tn-peer-key"));
-        if (key) static_cast<Session*>(p)->choose(PeerKeys{key});
+        if (key&&gtk_widget_is_sensitive(GTK_WIDGET(row))) static_cast<Session*>(p)->choose(PeerKeys{key});
     }), s.get());
     auto* keys = s->keys=gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(keys), GTK_PHASE_CAPTURE);
@@ -258,37 +277,60 @@ bool SendPicker::open(PathList paths, const string& token, PeerKeys fixedTargets
 
 void SendPicker::devicesUpdated(const ui::Devices& model) {
     auto s = current;
-    if (!s || !s->fixedTargets.empty() || s->populated || s->busy) return;
-    if (!model.available()) {
-        gtk_label_set_text(GTK_LABEL(s->message), model.unavailableReason());
+    if (!s || !s->fixedTargets.empty() || s->busy) return;
+    if(!s->identity.empty()&&(model.identity!=s->identity||(!s->session.empty()&&model.session!=s->session))){
+        // A transient Loading state is not an account change; never leave an old
+        // selectable row active while checking a different epoch.
+        while(auto* row=gtk_widget_get_first_child(s->list))gtk_list_box_remove(GTK_LIST_BOX(s->list),row);
+        s->rows.clear();s->shown.clear();s->populated=false;
+        gtk_widget_set_visible(s->scroll,FALSE);gtk_widget_set_visible(s->message,TRUE);
+        gtk_label_set_text(GTK_LABEL(s->message),tr("账号或会话已切换，发送已取消。","Account or session changed. Send cancelled."));
         return;
     }
-    s->populated = true;
-    for (const auto& peer : model.devices) {
-        auto* row = gtk_list_box_row_new();
-        auto* body=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,10);
-        for(auto margin:{gtk_widget_set_margin_start,gtk_widget_set_margin_end})margin(body,10);
-        for(auto margin:{gtk_widget_set_margin_top,gtk_widget_set_margin_bottom})margin(body,6);
-        auto* icon=makeIcon(ui::deviceIcon(peer.mobile));
-        gtk_widget_add_css_class(icon,"tn-peer-icon");
-        gtk_widget_set_valign(icon,GTK_ALIGN_CENTER);gtk_box_append(GTK_BOX(body),icon);
-        auto* names=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);gtk_widget_set_hexpand(names,TRUE);
-        auto* name=gtk_label_new(peer.name.empty()?peer.label.c_str():peer.name.c_str());
-        gtk_label_set_xalign(GTK_LABEL(name),0);gtk_label_set_ellipsize(GTK_LABEL(name),PANGO_ELLIPSIZE_END);
-        gtk_widget_add_css_class(name,"heading");gtk_box_append(GTK_BOX(names),name);
-        auto* address=gtk_label_new(peer.address.c_str());gtk_label_set_xalign(GTK_LABEL(address),0);
-        gtk_widget_add_css_class(address,"dim-label");gtk_label_set_ellipsize(GTK_LABEL(address),PANGO_ELLIPSIZE_END);
-        gtk_box_append(GTK_BOX(names),address);gtk_box_append(GTK_BOX(body),names);
-        gtk_box_append(GTK_BOX(body),makeIcon(ui::Icon::Next));
-        gtk_widget_set_tooltip_text(body,peer.label.c_str());
-        gtk_accessible_update_property(GTK_ACCESSIBLE(row),GTK_ACCESSIBLE_PROPERTY_LABEL,peer.label.c_str(),-1);
-        gtk_widget_set_size_request(row,-1,58);gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row),body);
-        g_object_set_data_full(G_OBJECT(row), "tn-peer-key", g_strdup(peer.key.c_str()), g_free);
-        gtk_list_box_append(GTK_LIST_BOX(s->list), row);
+    if(s->paths.empty()&&!s->captured&&!s->identity.empty())return;
+    const bool isText=s->captured&&s->captured->isText();
+    vector<ui::Device> eligible;
+    for(const auto& peer:model.devices)if(peer.canSend(isText))eligible.push_back(peer);
+    if(eligible==s->shown&&s->populated)return;
+    // Preserve row positions and keys while the picker is open. An offline
+    // row becomes disabled rather than letting another device move under the
+    // pointer. New devices append; the next picker opens in normal sort order.
+    s->shown=std::move(eligible);
+    for(auto& [key,entry]:s->rows)gtk_widget_set_sensitive(entry.row,FALSE);
+    for(const auto& peer:s->shown){
+        auto it=s->rows.find(peer.key);
+        if(it==s->rows.end()){
+            auto* row=gtk_list_box_row_new();
+            auto* body=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,10);
+            for(auto margin:{gtk_widget_set_margin_start,gtk_widget_set_margin_end})margin(body,10);
+            for(auto margin:{gtk_widget_set_margin_top,gtk_widget_set_margin_bottom})margin(body,6);
+            auto* icon=makeIcon(ui::deviceIcon(peer.mobile));
+            gtk_widget_add_css_class(icon,"tn-peer-icon");
+            gtk_widget_set_valign(icon,GTK_ALIGN_CENTER);gtk_box_append(GTK_BOX(body),icon);
+            auto* names=gtk_box_new(GTK_ORIENTATION_VERTICAL,2);gtk_widget_set_hexpand(names,TRUE);
+            auto* name=gtk_label_new(nullptr);
+            gtk_label_set_xalign(GTK_LABEL(name),0);gtk_label_set_ellipsize(GTK_LABEL(name),PANGO_ELLIPSIZE_END);
+            gtk_widget_add_css_class(name,"heading");gtk_box_append(GTK_BOX(names),name);
+            auto* address=gtk_label_new(nullptr);gtk_label_set_xalign(GTK_LABEL(address),0);
+            gtk_widget_add_css_class(address,"dim-label");gtk_label_set_ellipsize(GTK_LABEL(address),PANGO_ELLIPSIZE_END);
+            gtk_box_append(GTK_BOX(names),address);gtk_box_append(GTK_BOX(body),names);
+            gtk_box_append(GTK_BOX(body),makeIcon(ui::Icon::Next));
+            gtk_widget_set_size_request(row,-1,58);gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row),body);
+            g_object_set_data_full(G_OBJECT(row),"tn-peer-key",g_strdup(peer.key.c_str()),g_free);
+            gtk_list_box_append(GTK_LIST_BOX(s->list),row);
+            it=s->rows.emplace(peer.key,Session::Row{row,name,address}).first;
+        }
+        auto& entry=it->second;
+        gtk_label_set_text(GTK_LABEL(entry.name),peer.name.empty()?peer.label.c_str():peer.name.c_str());
+        gtk_label_set_text(GTK_LABEL(entry.address),peer.address.c_str());
+        gtk_widget_set_tooltip_text(entry.row,peer.label.c_str());
+        gtk_accessible_update_property(GTK_ACCESSIBLE(entry.row),GTK_ACCESSIBLE_PROPERTY_LABEL,peer.label.c_str(),-1);
+        gtk_widget_set_sensitive(entry.row,TRUE);
     }
-    gtk_widget_set_visible(s->message, FALSE);
-    gtk_widget_set_visible(s->scroll, TRUE);
-    if (auto* first = gtk_list_box_get_row_at_index(GTK_LIST_BOX(s->list), 0))
-        gtk_widget_grab_focus(GTK_WIDGET(first));
+    s->populated=!s->shown.empty();
+    gtk_widget_set_visible(s->message,!s->populated);
+    gtk_widget_set_visible(s->scroll,!s->rows.empty());
+    if(!s->populated)gtk_label_set_text(GTK_LABEL(s->message),model.unavailableReason());
+
 }
 } // namespace tn

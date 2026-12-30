@@ -41,8 +41,8 @@ def run(root):
     require("getuid()!=geteuid()" in source and "cred.uid==geteuid()" in source,
             "guard ownership checks were not rewritten")
     # Exercise the existing maintenance backstop without a 90-second wait.
-    require(source.count("constexpr int maintenanceInterval=90;") == 1, "maintenance cadence changed")
-    source = source.replace("constexpr int maintenanceInterval=90;", "constexpr int maintenanceInterval=2;")
+    require(source.count("constexpr int maintenanceInterval=300;") == 1, "maintenance cadence changed")
+    source = source.replace("constexpr int maintenanceInterval=300;", "constexpr int maintenanceInterval=2;")
 
     os.chdir(root)
     Path("guard.cpp").write_text(source)
@@ -56,7 +56,6 @@ def run(root):
     env = os.environ.copy()
     env.update(
         TS_MOD_DIR=str(root / "mod"),
-        TS_DROP_DIR=str(root / "drop"),
         TS_UPDATE_AUTO="false",
     )
 
@@ -81,7 +80,7 @@ def run(root):
             time.sleep(0.05)
         raise AssertionError("timed out waiting for " + label)
 
-    executable("bin/tailscaled", "exec sleep 120\n")
+    executable("bin/tailscaled", 'if [ "${1-}" = --tailnova-clear ]; then touch run/cleared; exit 0; fi\nexec sleep 120\n')
     Path("bin/tn-guard").symlink_to("../guard")
 
     props = Path("mod/module.prop")
@@ -96,9 +95,22 @@ def run(root):
     def wait_description(expected):
         wait(lambda: description() == expected, "description: " + expected)
 
+    pending=Path(".install-transaction")
+    pending.mkdir();(pending/"prepared").touch()
+    require(request("service","start") is None,"interrupted install allowed service start")
+    require(request("api","update-check") is None,"interrupted install allowed maintenance")
+    require(request("serve") is None,"interrupted install allowed supervisor")
+    (pending/"restored").touch()
+    Path("tailscaled.service").symlink_to("guard")
+    help_result=subprocess.run(["./tailscaled.service","help"],capture_output=True,text=True,env=env)
+    require(help_result.returncode==0 and "start" in help_result.stdout,"durably restored installation remained blocked")
+    Path("tailscaled.service").unlink()
+    (pending/"prepared").unlink();(pending/"restored").unlink();pending.rmdir()
+
     # The on-demand supervisor is detached rather than exec'd. Check that
     # its temporary pipe and duplicated stdio handles are not retained.
     require_request("service", "stop")
+    require(Path("run/cleared").exists(), "stop must clear owned rules even with no configuration file")
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as peer:
             peer.connect("run/guard.sock")
@@ -147,8 +159,6 @@ def run(root):
         # While stopped or explicitly requested, start requests are rejected.
         require(request("child") is None and request("start", "0") is None, "stopped daemon accepted start")
         require(request("serve") == "", "second supervisor acquired the lock")
-        require(request("health") is None, "obsolete network health command accepted")
-        require(request("service", "repair") is None, "obsolete network repair command accepted")
 
         # Turning the wanted flag on starts the daemon.
         Path("files/user").mkdir(parents=True, exist_ok=True)
@@ -161,12 +171,6 @@ def run(root):
         require(request("stop", str(int(child) + 1)) is None, "wrong PID stopped the daemon")
         require(request("child") == child, "daemon changed after a rejected stop")
 
-        # A completed private delivery gets a pull hint.
-        connection, reader = accept_command(b"TN1 pull\n")
-        with connection, reader:
-            require(reader.read() == b"", "delivery hint unexpectedly awaited a reply")
-        Path("files/user/incoming").rename("exported")
-
         # The admin session forwards requests to the daemon and relays replies.
         with subprocess.Popen(
             ["./guard", "session"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env
@@ -176,7 +180,7 @@ def run(root):
             session.stdin.flush()
             require(session.stdout.readline() == b'{"ok":false,"error":"invalid command"}\n',
                     "manual install without a confirmed version")
-            for body in (b"status\0", b"update-check\0", b"receive-dir\0/storage/a b\0"):
+            for body in (b"status\0", b"set\0accept-dns\0true\0" + b"1:node\0" + b"a"*32 + b"\0"):
                 session.stdin.write(struct.pack(">I", len(body)) + body)
                 session.stdin.flush()
                 connection, reader = accept_command(b"TN1 admin\n")
@@ -220,24 +224,9 @@ def run(root):
             require(upload.stdout.readline() == b"cancelled\n" and upload.wait(timeout=2) == 0,
                     "file cancellation end not relayed")
 
-        # Exported private files and new public arrivals trigger hints.
-        Path("drop/test.partial").write_text("hello")
-        Path("drop/test.partial").rename("drop/test")
-        connection, reader = accept_command(b"TN1 arrival\n")
-        with connection, reader:
-            require(reader.read() == b"", "arrival hint unexpectedly awaited a reply")
-        Path("drop/test").rename("exported-direct")
-
-        # A missed private-file notification is recovered by the directory
-        # backstop; rule maintenance sends a one-way command independently.
-        Path("files/user/missed").write_text("missed IPC")
         connection, reader = accept_command(b"TN1 policy-sync\n")
         with connection, reader:
             require(reader.read() == b"", "rule reconciliation unexpectedly awaited a reply")
-        connection, reader = accept_command(b"TN1 pull\n")
-        with connection, reader:
-            require(reader.read() == b"", "directory sweep unexpectedly awaited a reply")
-        Path("files/user/missed").rename("exported-missed")
         require(request("child") == child, "functional maintenance restarted the daemon")
 
         # A killed daemon is restarted without touching module.prop.new.
@@ -249,7 +238,7 @@ def run(root):
         # Replacing the daemon binary and stopping it keeps the wanted flag
         # honored only for a matching stop request.
         Path("bin/tailscaled").rename("bin/previous")
-        executable("bin/tailscaled", "exec sleep 121\n")
+        executable("bin/tailscaled", 'if [ "${1-}" = --tailnova-clear ]; then exit 0; fi\nexec sleep 121\n')
         wanted.write_text("stopped\n")
         require(request("stop", child) == child, "matching stop was rejected")
         wait(lambda: request("child") is None, "daemon stop")

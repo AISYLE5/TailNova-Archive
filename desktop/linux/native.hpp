@@ -78,16 +78,20 @@ inline bool validUtf8(string_view s) { return g_utf8_validate(s.data(), gssize(s
 
 using ClipboardCallback = std::function<void(Payload, string)>;
 void putClipboard(const string& text);
-void captureClipboard(ClipboardCallback callback);
+uint64_t clipboardOffer();
+void captureClipboard(ClipboardCallback callback,uint64_t expectedOffer=0,const void* owner=nullptr);
+void cancelClipboardCapture(const void* owner);
 
 // Command-line configuration (platform.cpp).
 struct Settings {
     PeerKeys selectedPeers;
+    string selectionIdentity;
     SendMode sendMode=SendMode::ChooseEachTime;
     string receiveDir;
     string hotkey = defaultAccelerator;
 };
 Settings loadSettings();
+PeerKeys loadAccountSelection(const string& identity);
 void saveSettings(const Settings& settings);
 string defaultReceiveDir();
 string parseAccelerator(const string& accelerator); // NS-style -> XDG trigger "CTRL+SHIFT+space"

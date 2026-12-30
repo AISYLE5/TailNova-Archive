@@ -9,9 +9,10 @@ import tempfile
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.build_support import ROOT, go_tool
+from tools.core_sign import public_key
 def cache_identity():
     src = ROOT/"desktop/updater"
-    h = hashlib.sha256()
+    h = hashlib.sha256(public_key().encode())
     for p in sorted([src/"go.mod",*src.rglob("*.go")]):
         if not p.name.endswith("_test.go"):
             h.update(p.relative_to(src).as_posix().encode()+b"\0"); h.update(p.read_bytes().replace(b"\r\n",b"\n"))
@@ -28,7 +29,7 @@ def prepare(system, arch):
     dest.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as t:
         p=Path(t)/dest.name
-        subprocess.run([go,"build","-mod=readonly","-trimpath","-buildvcs=false","-ldflags=-s -w","-o",p,"."],cwd=src,env=env,check=True)
+        subprocess.run([go,"build","-mod=readonly","-trimpath","-buildvcs=false","-ldflags=-s -w -X main.releasePublicKey="+public_key(),"-o",p,"."],cwd=src,env=env,check=True)
         os.replace(p,dest)
     return dest
 

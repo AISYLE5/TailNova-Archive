@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "core.hpp"
+#include "../common/bypass.hpp"
+#include "../common/drive.hpp"
+#include <sys/stat.h>
+#include <cstdlib>
+#include <thread>
+#include <charconv>
+#include <chrono>
 #include "icons.hpp"
 #include <adwaita.h>
 #include "../common/workspace.hpp"
@@ -29,32 +36,40 @@ gboolean onCloseRequest(GtkWindow* window, gpointer data) {
 #include "home-page.inc"
 #include "layout.inc"
 #include "navigation.inc"
+#include "bypass-page.inc"
 #include "network-page.inc"
 #include "preference-rows.inc"
 } // namespace
 
-void Core::selectSendFiles(){
+void Core::selectSendFiles(bool displayed){
     if(quitting||locked||fileDialogPending)return;
-    if(settings.sendMode==SendMode::Checked&&settings.selectedPeers.empty()){showNoCheckedRecipients();return;}
-    fileDialogPending=true;
+    withSendScope([this](string identity,string session){
+    if(quitting||locked||fileDialogPending)return;
+    auto selected=settings.selectionIdentity==identity?settings.selectedPeers:loadAccountSelection(identity);
+    if(settings.sendMode==SendMode::Checked&&selected.empty()){showNoCheckedRecipients();return;}
+    fileDialogPending=true;fileDialogCancel=g_cancellable_new();
     auto dialog=gtk_file_dialog_new();gtk_file_dialog_set_title(dialog,ui::sendFilesLabel.get());
-    auto weak=new GWeakRef;g_weak_ref_init(weak,G_OBJECT(app));
-    gtk_file_dialog_open_multiple(dialog,window,nullptr,+[](GObject* source,GAsyncResult* result,gpointer data){
-        auto weak=static_cast<GWeakRef*>(data);auto app=g_weak_ref_get(weak);
-        g_weak_ref_clear(weak);delete weak;
+    struct FileRequest{GWeakRef weak;string identity,session;SendMode mode;PeerKeys selected;uint64_t epoch;};
+    auto request=new FileRequest{{},identity,session,settings.sendMode,std::move(selected),sendEpoch};g_weak_ref_init(&request->weak,G_OBJECT(app));
+    gtk_file_dialog_open_multiple(dialog,window,fileDialogCancel,+[](GObject* source,GAsyncResult* result,gpointer data){
+        auto request=static_cast<FileRequest*>(data);auto app=g_weak_ref_get(&request->weak);
+        auto identity=std::move(request->identity),session=std::move(request->session);auto mode=request->mode;auto selected=std::move(request->selected);auto epoch=request->epoch;g_weak_ref_clear(&request->weak);delete request;
         auto core=app?static_cast<Core*>(g_object_get_data(G_OBJECT(app),"tn-background-core")):nullptr;
         GError* error=nullptr;auto files=gtk_file_dialog_open_multiple_finish(GTK_FILE_DIALOG(source),result,&error);
         PathList paths;
         if(files){
-            for(guint i=0;i<g_list_model_get_n_items(files);++i){
+            auto count=g_list_model_get_n_items(files);
+            if(count>maxFileItems){if(core)core->sendFailed(tr("文件过多，请分批发送。","Too many files. Send smaller batches."));count=0;}
+            for(guint i=0;i<count;++i){
                 auto file=G_FILE(g_list_model_get_item(files,i));auto path=g_file_get_path(file);
                 if(path){paths.emplace_back(path);g_free(path);}g_object_unref(file);
             }
             g_object_unref(files);
         }
-        if(core){core->fileDialogPending=false;if(!core->quitting&&!paths.empty())core->requestSend(std::move(paths));}
+        if(core){core->fileDialogPending=false;g_clear_object(&core->fileDialogCancel);if(!core->quitting&&!paths.empty()&&core->sendEpoch==epoch)core->requestScoped(std::move(paths),{},identity,session,mode,std::move(selected));}
         g_clear_error(&error);if(app)g_object_unref(app);g_object_unref(source);
-    },weak);
+    },request);
+    },displayed);
 }
 void Core::openReceiveFolder(){
     if(quitting)return;
@@ -154,6 +169,7 @@ void Core::applyNetworkUi() {
         gtk_widget_set_sensitive(accountButton,model.serviceReady&&!accountPending&&!networkPending&&!coreUpdatePending);
     }
     syncNetworkRows(*this);
+    if(auto page=BypassPage::get(*this))page->sync();
     updatingUi = false;
 }
 
@@ -223,7 +239,7 @@ void Core::destroyWindow(){
     dismissNoCheckedRecipients();
     auto old=window;updatingUi=true;
     if(picker.window()==old)picker.close();
-    stopStatusWatch();
+    statusUiVisible=picker.window()!=nullptr;
     if(refreshTimer){g_source_remove(refreshTimer);refreshTimer=0;}
     refreshAgain=refreshAllQueued=false;
     g_object_set_data(G_OBJECT(old),"tn-account-core",nullptr);
@@ -234,7 +250,7 @@ void Core::destroyWindow(){
     stopSidebarMotion(*this);
     window=nullptr;updatingUi=true;
     compactLayout=networkPage=networkDialog=false;
-    toastOverlay=heroSubtitle=heroDot=refreshButton=refreshLabel=nullptr;
+    toastOverlay=refreshButton=refreshLabel=nullptr;
     accountRow=accountButton=coreVersionRow=coreUpdateButton=nullptr;
     shortcutRow=receiveDirRow=autostartRow=exitButton=nullptr;
     for(auto& row:networkRows)row=nullptr;

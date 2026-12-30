@@ -74,8 +74,10 @@ GtkStack* buildNavigation(Core& core,GtkWidget* window,GtkWidget* shell,GtkWidge
         auto c=static_cast<Core*>(p);if(!c->window||c->updatingUi)return;
         const char* visible=gtk_stack_get_visible_child_name(GTK_STACK(stack));
         updateToolbarLabels(*c,GTK_STACK(stack));
-        for(int i=0;i<ui::pageCount;++i)if(visible&&!strcmp(visible,ui::pageKeys[i])){
-            gtk_label_set_text(GTK_LABEL(c->pageTitle),ui::sections[i].get());
+        bool bypass=visible&&!strcmp(visible,"bypass");
+        const char* section=bypass?"network":visible;
+        for(int i=0;i<ui::pageCount;++i)if(section&&!strcmp(section,ui::pageKeys[i])){
+            gtk_label_set_text(GTK_LABEL(c->pageTitle),bypass?tr("绕行规则","Bypass rules"):ui::sections[i].get());
             for(int j=0;j<ui::pageCount;++j){
                 gtk_accessible_update_state(GTK_ACCESSIBLE(c->navButtons[j]),GTK_ACCESSIBLE_STATE_PRESSED,i==j?GTK_ACCESSIBLE_TRISTATE_TRUE:GTK_ACCESSIBLE_TRISTATE_FALSE,-1);
                 if(i==j)gtk_widget_add_css_class(c->navButtons[j],"tn-nav-selected");
@@ -85,8 +87,8 @@ GtkStack* buildNavigation(Core& core,GtkWidget* window,GtkWidget* shell,GtkWidge
         }
         if(visible&&!strcmp(visible,"send-target"))gtk_label_set_text(GTK_LABEL(c->pageTitle),tr("发送到","Send to"));
         if(visible&&!strcmp(visible,"signout"))gtk_label_set_text(GTK_LABEL(c->pageTitle),tr("退出登录","Sign out"));
-        c->networkPage=visible&&!strcmp(visible,"network");
-        if(c->networkPage)c->refresh(true);
+        c->networkPage=visible&&(!strcmp(visible,"network")||bypass);
+        if(c->networkPage&&!bypass)c->refresh(true);
     }),&core);
     return stack;
 }

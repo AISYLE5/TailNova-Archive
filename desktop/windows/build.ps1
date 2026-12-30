@@ -33,9 +33,23 @@ if (!(Test-ZlibArchive $archive)) {
             }
         }
         if (!(Test-Path -LiteralPath $staged)) {
-            Invoke-WebRequest -Uri 'https://zlib.net/zlib-1.4.tar.gz' -OutFile $staged -TimeoutSec 120
+            # The official release asset publishes the same pinned SHA-256 as
+            # zlib.net. A transport error or an HTML/error response is a failed
+            # attempt, not a replacement for the verified archive.
+            foreach ($uri in @('https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz',
+                               'https://zlib.net/fossils/zlib-1.4.tar.gz',
+                               'https://zlib.net/zlib-1.4.tar.gz')) {
+                try {
+                    Invoke-WebRequest -Uri $uri -OutFile $staged -TimeoutSec 120
+                    if (Test-ZlibArchive $staged) { break }
+                    Write-Warning "zlib SHA-256 mismatch: $uri"
+                } catch {
+                    Write-Warning "zlib download failed: $uri ($($_.Exception.Message))"
+                }
+                if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force }
+            }
         }
-        if (!(Test-ZlibArchive $staged)) { throw "Invalid zlib archive" }
+        if (!(Test-ZlibArchive $staged)) { throw "Invalid zlib archive: no source matched the pinned SHA-256" }
         Move-Item -LiteralPath $staged -Destination $archive -Force
         $repaired = $true
     } finally {

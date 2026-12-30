@@ -6,8 +6,6 @@
 namespace tn {
 wstring cli() { return known(FOLDERID_ProgramFiles)+L"\\TailNova\\core\\tailscale.exe"; }
 Adapter tailAdapter() {
-    auto source=activeBackend();
-    if (source==Backend::Unavailable) return {};
     const wchar_t* adapter=L"TailNova";
     ULONG size=16384;
     vector<BYTE> storage(size);
@@ -76,14 +74,14 @@ void stopReceiver() {
 }
 
 namespace {
-void writeSelection(HKEY root,const wchar_t* path,const PeerKeys& keys){
+void writeSelection(HKEY root,const wchar_t* path,const PeerKeys& keys,const wchar_t* name=selectedPeerName){
     auto value=wide(serializePeerKeys(keys));
-    require(RegSetKeyValueW(root,path,selectedPeerName,REG_SZ,value.c_str(),(value.size()+1)*sizeof(wchar_t))==ERROR_SUCCESS);
+    require(RegSetKeyValueW(root,path,name,REG_SZ,value.c_str(),(value.size()+1)*sizeof(wchar_t))==ERROR_SUCCESS);
 }
-PeerKeys readSelection(HKEY root,const wchar_t* path){
+PeerKeys readSelection(HKEY root,const wchar_t* path,const wchar_t* name=selectedPeerName){
     wchar_t buf[32768]{};
     DWORD size=sizeof buf;
-    if(RegGetValueW(root,path,selectedPeerName,RRF_RT_REG_SZ,nullptr,buf,&size)!=ERROR_SUCCESS)return {};
+    if(RegGetValueW(root,path,name,RRF_RT_REG_SZ,nullptr,buf,&size)!=ERROR_SUCCESS)return {};
     try{return parsePeerKeys(utf8(buf));}catch(...){return {};}
 }
 SendMode readSendMode(HKEY root,const wchar_t* path){
@@ -97,8 +95,13 @@ void writeSendMode(HKEY root,const wchar_t* path,SendMode mode){
     require(RegSetKeyValueW(root,path,sendModeName,REG_SZ,value,DWORD((wcslen(value)+1)*sizeof(wchar_t)))==ERROR_SUCCESS);
 }
 }
-PeerKeys selectedPeers(){return readSelection(HKEY_CURRENT_USER,settings);}
-void setSelectedPeers(const PeerKeys& keys) {writeSelection(HKEY_CURRENT_USER,settings,keys);}
+PeerKeys selectedPeers(const string& identity){
+    if(!validPeerKey(identity))return {};
+    auto name=L"selectedPeers."+wide(identity);return readSelection(HKEY_CURRENT_USER,settings,name.c_str());
+}
+void setSelectedPeers(const string& identity,const PeerKeys& keys) {
+    require(validPeerKey(identity));auto name=L"selectedPeers."+wide(identity);writeSelection(HKEY_CURRENT_USER,settings,keys,name.c_str());
+}
 SendMode sendMode(){return readSendMode(HKEY_CURRENT_USER,settings);}
 void setSendMode(SendMode mode){writeSendMode(HKEY_CURRENT_USER,settings,mode);}
 #ifdef TN_RESIZE_TEST
@@ -122,6 +125,14 @@ void verifyPeerSelectionStorage(){
     require(readSelection(HKEY_CURRENT_USER,path.c_str())==remembered);
     put(sendModeName,L"invalid");
     require(readSendMode(HKEY_CURRENT_USER,path.c_str())==SendMode::ChooseEachTime);
+    const auto accountA=L"selectedPeers.42:self",accountB=L"selectedPeers.43:self";
+    writeSelection(HKEY_CURRENT_USER,path.c_str(),remembered,accountA);
+    require(readSelection(HKEY_CURRENT_USER,path.c_str(),accountB).empty());
+    writeSelection(HKEY_CURRENT_USER,path.c_str(),{"43:other"},accountB);
+    require(readSelection(HKEY_CURRENT_USER,path.c_str(),accountA)==remembered);
+    writeSelection(HKEY_CURRENT_USER,path.c_str(),{},accountA);
+    require(readSelection(HKEY_CURRENT_USER,path.c_str(),accountA).empty());
+    require(readSelection(HKEY_CURRENT_USER,path.c_str(),accountB)==PeerKeys{"43:other"});
     writeSelection(HKEY_CURRENT_USER,path.c_str(),{});
     require(readSelection(HKEY_CURRENT_USER,path.c_str()).empty());
 }
@@ -176,20 +187,40 @@ static void startReceiver() {
 void ensureReceiver() {
     if (!receiverRunning()) startReceiver();
 }
-string pendingReceipts(const string& id){
-    auto key=L"receive-"+wide(id);
-    DWORD size=0;
-    auto rc=RegGetValueW(HKEY_CURRENT_USER,settings,key.c_str(),RRF_RT_REG_BINARY,nullptr,nullptr,&size);
-    if(rc==ERROR_FILE_NOT_FOUND)return {};
-    require(rc==ERROR_SUCCESS&&size<=16*1024*1024);
-    string data(size,0);
-    require(RegGetValueW(HKEY_CURRENT_USER,settings,key.c_str(),RRF_RT_REG_BINARY,nullptr,data.data(),&size)==ERROR_SUCCESS);
-    return data;
+namespace {
+wstring receiptDirectory(const string& identity){
+    require(validPeerKey(identity));auto leaf=wide(identity);std::replace(leaf.begin(),leaf.end(),L':',L'_');
+    return known(FOLDERID_LocalAppData)+L"\\TailNova\\inbox-"+leaf;
 }
-void saveReceipts(const string& id,const string& data){
-    auto key=L"receive-"+wide(id);
-    require(data.size()<=16*1024*1024&&RegSetKeyValueW(HKEY_CURRENT_USER,settings,key.c_str(),
-        REG_BINARY,data.data(),DWORD(data.size()))==ERROR_SUCCESS);
+}
+vector<std::pair<string,string>> pendingReceipts(const string& identity){
+    auto dir=receiptDirectory(identity);WIN32_FIND_DATAW info{};
+    auto search=FindFirstFileW((dir+L"\\*").c_str(),&info);
+    if(search==INVALID_HANDLE_VALUE){auto e=GetLastError();require(e==ERROR_FILE_NOT_FOUND||e==ERROR_PATH_NOT_FOUND);return {};}
+    Finally close{[&]{FindClose(search);}};vector<std::pair<string,string>> out;
+    do{
+        auto id=utf8(info.cFileName);if(!validInboxID(id))continue;
+        Handle file(CreateFileW((dir+L"\\"+info.cFileName).c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
+        try{auto stamp=fileStamp(file);require(!stamp.directory&&stamp.size<=1024*1024);
+        string data(size_t(stamp.size),0);DWORD n=0;
+        require(ReadFile(file,data.data(),DWORD(data.size()),&n,nullptr)&&n==data.size()&&data.starts_with(id+"\n"));
+        out.emplace_back(id,std::move(data));}catch(const Error&){out.emplace_back(id,string{});}
+    }while(FindNextFileW(search,&info));
+    require(GetLastError()==ERROR_NO_MORE_FILES);return out;
+}
+void saveReceipt(const string& identity,const string& id,const string& data){
+    require(validInboxID(id)&&data.size()<=1024*1024);
+    auto dir=receiptDirectory(identity),path=dir+L"\\"+wide(id);
+    if(data.empty()){
+        if(!DeleteFileW(path.c_str())){auto e=GetLastError();require(e==ERROR_FILE_NOT_FOUND||e==ERROR_PATH_NOT_FOUND);}return;
+    }
+    require(data.starts_with(id+"\n"));auto rc=SHCreateDirectoryExW(nullptr,dir.c_str(),nullptr);
+    require(rc==ERROR_SUCCESS||rc==ERROR_ALREADY_EXISTS||rc==ERROR_FILE_EXISTS);
+    auto temp=path+L"."+wide(randomReceiveName());
+    Handle file(CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));require(file);
+    Finally cleanup{[&]{file.close();DeleteFileW(temp.c_str());}};
+    writeAll(file,data.data(),data.size());require(FlushFileBuffers(file));file.close();
+    require(MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH));
 }
 void setReceiveDir(const string& dir) {
     require(!dir.empty() && dir.size()<30000,tr(L"收件文件夹无效。",L"Invalid receive folder."));
@@ -197,7 +228,7 @@ void setReceiveDir(const string& dir) {
         auto path=wide(dir);
         auto attrs=GetFileAttributesW(path.c_str());
         require(attrs!=INVALID_FILE_ATTRIBUTES&&(attrs&FILE_ATTRIBUTE_DIRECTORY));
-        receiveFileAtomically(path,L"probe",{},{});
+        receiveFileTransaction(path,L"probe",{},{},{});
     }
     catch(...){
         throw Error{tr(L"请更换为可写且支持 Zone.Identifier 安全标记的收件目录。",

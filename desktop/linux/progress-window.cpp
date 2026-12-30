@@ -22,7 +22,8 @@ struct ProgressWindow::View {
     GtkApplication* app;
     std::shared_ptr<Dispatch> dispatch=std::make_shared<Dispatch>(this);
     GtkWindow* win=nullptr;
-    GtkWidget *empty=nullptr,*summary=nullptr,*list=nullptr;
+    GtkWidget *empty=nullptr,*summary=nullptr,*list=nullptr,*previousPage=nullptr,*nextPage=nullptr;
+    size_t offset=0,pageSize=4;
     std::map<uint64_t,Row> rows;
     guint hide=0,speedTimer=0,updateTimer=0;
     int64_t lastRender=0;
@@ -105,7 +106,7 @@ struct ProgressWindow::View {
         if(updateTimer){g_source_remove(updateTimer);updateTimer=0;}
         dispatch->deferred=false;
     }
-    void dismiss(){stopTimers();dispatch->visible=false;gtk_widget_set_visible(GTK_WIDGET(win),FALSE);}
+    void dismiss(){manual=false;offset=0;stopTimers();dispatch->visible=false;gtk_widget_set_visible(GTK_WIDGET(win),FALSE);}
     void drain(){
         if(!dispatch->dirty.load()&&!dispatch->urgent.load()&&!dispatch->show.load())return;
         auto elapsed=g_get_monotonic_time()/1000-lastRender;
@@ -156,6 +157,13 @@ struct ProgressWindow::View {
         gtk_window_set_child(win,box);
         auto header=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);gtk_box_append(GTK_BOX(box),header);
         summary=label(header,"","tn-meta");
+        previousPage=gtk_button_new_from_icon_name("go-previous-symbolic");
+        nextPage=gtk_button_new_from_icon_name("go-next-symbolic");
+        gtk_widget_set_tooltip_text(previousPage,tr("上一页","Previous page"));
+        gtk_widget_set_tooltip_text(nextPage,tr("下一页","Next page"));
+        gtk_box_append(GTK_BOX(header),previousPage);gtk_box_append(GTK_BOX(header),nextPage);
+        g_signal_connect_swapped(previousPage,"clicked",G_CALLBACK(+[](View* self){self->offset=self->offset>=self->pageSize?self->offset-self->pageSize:0;self->manual=true;self->update(false);}),this);
+        g_signal_connect_swapped(nextPage,"clicked",G_CALLBACK(+[](View* self){self->offset+=self->pageSize;self->manual=true;self->update(false);}),this);
         auto close=gtk_button_new_from_icon_name("window-minimize-symbolic");
         gtk_widget_set_tooltip_text(close,tr("隐藏","Hide"));
         gtk_box_append(GTK_BOX(header),close);
@@ -227,8 +235,8 @@ struct ProgressWindow::View {
     }
     void update(bool reveal,bool requested=false){
         lastRender=g_get_monotonic_time()/1000;
-        if(requested)manual=true;
-        else if(reveal)manual=false;
+        if(requested){manual=true;offset=0;}
+        else if(reveal&&!manual)offset=0;
         if((reveal||requested)&&!locked)create();
         if(!win||(!gtk_widget_get_visible(GTK_WIDGET(win))&&!(reveal||requested))){dispatch->visible=false;return;}
         size_t limit=4;
@@ -238,7 +246,10 @@ struct ProgressWindow::View {
                 limit=size_t(std::clamp((bounds.height-68)/112,1,4));
             }
         }
-        auto listing=book.listing(limit,manual);
+        pageSize=limit;
+        auto listing=book.listing(limit,manual,offset);offset=listing.offset;
+        gtk_widget_set_visible(previousPage,listing.total>limit);gtk_widget_set_visible(nextPage,listing.total>limit);
+        gtk_widget_set_sensitive(previousPage,offset>0);gtk_widget_set_sensitive(nextPage,offset+limit<listing.total);
         status(summary,listing.caption(),listing.single()?listing.rows.front().phase:SendPhase::Queued);
         gtk_widget_set_visible(empty,listing.rows.empty());
         for(auto it=rows.begin();it!=rows.end();){

@@ -37,8 +37,8 @@ void SendQueue::run(size_t lane) {
     while(running&&jobs.pop(job,lane)){
         guard.unlock();
         try {deliver(job);}
-        catch(const std::exception& exc){if(onError)onError(exc.what());}
-        catch(...){if(onError)onError({});}
+        catch(const std::exception& exc){job.failAll(*exc.what()?exc.what():tr("未完成发送。","Send not completed."));if(onError)onError(exc.what());}
+        catch(...){job.failAll(tr("未完成发送。","Send not completed."));if(onError)onError({});}
         job={};guard.lock();jobs.finish(lane);
     }
     lanes[lane].active=false;

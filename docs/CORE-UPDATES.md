@@ -6,7 +6,7 @@
 
 ## 版本和更新通道
 
-TailNova 应用/模块版本、Tailscale 上游核心版本、桌面核心打包修订独立管理。核心更新不更新 APK、Android 模块、桌面程序、更新器本身或节点认证状态。
+TailNova 应用/模块版本、Tailscale 上游核心版本、三端核心打包修订独立管理。核心更新不更新 APK、Android 模块、桌面程序、更新器本身或节点认证状态。
 
 | 更新对象 | 公开清单 | 消费方 |
 | --- | --- | --- |
@@ -15,15 +15,15 @@ TailNova 应用/模块版本、Tailscale 上游核心版本、桌面核心打包
 | Windows / Linux 应用 | [desktop-app-update.json](../feeds/desktop-app-update.json) | 桌面应用版本检查器 |
 | Windows / Linux 核心 | [desktop-core-update.json](../feeds/desktop-core-update.json) | 本机核心更新器（windows-amd64、windows-arm64、linux-amd64、linux-arm64） |
 
-`feeds/` 存放公开更新清单，`status: unpublished` 表示占位、尚无该通道可下载的公开版本。本次源码中的四份清单均处于该状态；实际发布状态以清单内容为准。[desktop/core-lock.json](../desktop/core-lock.json) 仅锁定桌面构建种子，不代表公开更新通道中的版本。Android 构建以显式上游标签或解析出的稳定标签为输入，不使用桌面锁。
+`feeds/` 存放公开更新清单，`status: unpublished` 表示占位、尚无该通道可下载的公开版本。目前 refactor 的核心清单均未发布；测试设备应离线构建并手动安装配套版本。实际发布状态以清单内容为准；协议 1 不接受其他协议或未签名的高权限核心更新清单。[desktop/core-lock.json](../desktop/core-lock.json) 仅锁定桌面构建种子，不代表公开更新通道中的版本。Android 构建以显式上游标签或解析出的稳定标签为输入，不使用桌面锁。
 
-两种核心使用同一个 GitHub Release：固定标签 `core`、Prerelease、非 Latest；资产按版本命名，桌面另含修订。通过 HTTPS 和项目仓库建立信任，哈希校验不等同于独立的离线代码签名。
+两种核心使用同一个 GitHub Release：固定标签 `core`、Prerelease、非 Latest；Android 资产名包含 ABI、上游版本和打包修订；桌面资产名包含上游版本和修订，清单声明协议。HTTPS、固定仓库、严格归档完整性和 SHA-256 之外，核心更新清单使用独立 Ed25519 签名；客户端内置受信任公钥，不接受未签名或不兼容协议的高权限核心。
 
 ## Android 核心
 
 ### 设备端行为
 
-完整模块内置 ARM64 核心，可离线安装；精简模块从公开核心清单解析版本并在安装时下载、校验核心，通道未发布时应使用完整模块。后续更换核心由[设备更新器](../tools/android/core/bridge/update_android.go)处理，不替换 APK 或模块文件。
+完整模块内置 ARM64 核心，可离线安装；精简模块从公开核心清单解析版本并在安装时下载、校验核心，通道未发布时应使用完整模块。安装器预先验证全部组件，锁定新旧更新器 inode，持久化安装事务后才切换目录；未完成的事务在下次安装恢复，在恢复完成前 guard 与 boot 拒绝启动混合代次。后续更换核心由[设备更新器](../tools/android/core/bridge/update_android.go)处理，不替换 APK 或模块文件。
 
 系统页「软件」显示模块和核心版本，「检查更新」直接进入检查及满足条件时的安装流程，而非仅查询。Root 终端命令如下：
 
@@ -34,15 +34,15 @@ TailNova 应用/模块版本、Tailscale 上游核心版本、桌面核心打包
 | 检查并安装符合条件的新核心 | `tailscaled.update run` |
 | 恢复本机保留的上一版 | `tailscaled.update rollback` |
 
-Android 系统页先调用 `update-check` 获取清单。后端返回 `available`、`installable` 和最早安装时间 `installAfter`（Unix 秒），状态页从本地清单按同一规则计算。等待期内显示目标版本和本地时间。可安装时，确认框列出当前版本、目标版本及重启影响。用户确认后才发送 `update <版本>`，清单版本变化时重新确认。后台调度独立运行。
+Android 系统页先调用 `update-check` 获取清单。后端返回 `available`、`installable` 和最早安装时间 `installAfter`（Unix 秒），状态页从本地清单按同一规则计算。等待期内显示目标版本和本地时间。可安装时，确认框列出当前版本、目标版本及重启影响。用户确认后才发送 `update <版本>-r<修订>`，清单版本变化时重新确认。后台调度独立运行。
 
-更新器比较上游版本，只安装严格更新且距公开清单 `publishedAtEpoch` 已满 6 小时的版本。查询可在等待期内报告可用新版；并不意味着立即安装。自动更新默认开启，每 24 小时检查一次（配置见[模块配置](DEVELOPMENT.md#模块配置)），仅在模块启用且服务期望运行时调度；网络错误后约 1 小时重试，未发布清单按正常周期检查。手动查询也会读取在线清单，不能当作无网络的本地状态检查。
+更新器先比较上游版本，再比较独立打包修订，只安装严格更新且距公开清单 `publishedAtEpoch` 已满 6 小时的版本。查询可在等待期内报告可用新版；并不意味着立即安装。自动更新默认开启，每 24 小时检查一次（配置见[模块配置](DEVELOPMENT.md#模块配置)），仅在模块启用且服务期望运行时调度；网络错误后约 1 小时重试，未发布清单按正常周期检查。手动查询也会读取在线清单，不能当作无网络的本地状态检查。
 
 更新步骤：
 
-1. 读取固定仓库和标签的 HTTPS 清单，校验版本、发布时间及 ARM64 资产名。
-2. 下载 `tailscale_<版本>_arm64.tgz` 和同名 `.sha256`，核对 SHA-256。归档仅允许一个普通 `tailscaled` 文件；更新器限制压缩包大小为 64 MiB、解包核心为 128 MiB。
-3. 写入 `tailscaled.new`，检查 `--tailnova-info` 返回的 `TailNova-ABI-1` 及准确版本，设置权限和 SELinux 标签。
+1. 读取固定仓库和标签的 HTTPS 清单，验证 Ed25519 签名、协议、版本、修订、发布时间及 ARM64 资产名。
+2. 下载 `tailscale_<版本>_abi1_r<修订>_arm64.tgz` 和同名 `.sha256`，核对 SHA-256。归档仅允许一个普通 `tailscaled` 文件；更新器限制压缩包大小为 64 MiB、解包核心为 128 MiB。
+3. 写入 `tailscaled.new`，检查 `--tailnova-info` 返回的 `TailNova-ABI-1` 及准确版本与修订，设置权限和 SELinux 标签。
 4. 通过硬链接保存当前核心为 `tailscaled.prev`，再原子重命名替换核心。更新由独立进程执行，运行中的核心交由 [tn-guard](../android/guard/guard.cpp) 刷新并等待新控制套接字；启动失败时尝试恢复备份。手动停机状态不因更新被启动。
 
 互斥锁防止重复安装、回滚及模块替换冲突。回滚只恢复本地上一版文件；网络连通性、DNS 或远端设备是否可达不是更新成功条件，也不会单独触发核心回滚。
@@ -51,21 +51,21 @@ Android 系统页先调用 `update-check` 获取清单。后端返回 `available
 
 [Android 构建脚本](../tools/android/core/build-binaries.sh) 使用目标稳定标签的上游源码、移植补丁及 TN1 桥接，交叉编译 Android ARM64 核心，执行二进制检查，生成：
 
-- `dist/tailscale_<版本>_arm64.tgz`；
+- `dist/tailscale_<版本>_abi1_r<修订>_arm64.tgz`；
 - `dist/SHA256SUMS`、`dist/latest.json`（本地候选元数据）；
 - `build/seed-bin/tailscaled-arm64`（通过校验后刷新完整模块的种子）。
 
 本地示例（版本仅作示例，非公开通道版本）：
 
 ```sh
-bash tools/android/core/build-binaries.sh v1.106.7
+bash tools/android/core/build-binaries.sh v1.106.7 2
 go -C tools/android/core test -mod=readonly -count=1 ./bridge
 python3 tests/android/check_core.py dist --seed build/seed-bin/tailscaled-arm64
 ```
 
-[core-update.yml](../.github/workflows/core-update.yml) 每日 16:00 UTC（北京时间次日 00:00）解析上游稳定 Release；定时任务只有版本高于已发布清单或清单明确尚未发布时才构建。手动触发时选择 `platform=android` 或 `both`，可指定 `version`（可带 v 前缀），留空解析最新稳定 Release。
+[core-update.yml](../.github/workflows/core-update.yml) 每日 16:00 UTC（北京时间次日 00:00）解析上游稳定 Release；定时任务仅在上游版本和打包修订比已发布清单更新或清单明确尚未发布时才构建。手动触发时选择 `platform=android` 或 `both`，可指定 `version`（可带 v 前缀），留空解析最新稳定 Release。
 
-构建作业仅需内容读取权限，运行 Go 主机回归、归档夹具、移植构建和核心成品检查，生成 `android-core-candidate`。手动触发的 `publish` 默认 true；仅构建验证时选择 false。发布作业从最新 main 复核候选，更新成功后追加 `tailscale_<版本>_arm64.tgz` 及 `.sha256`、`.LICENSE`、`.json` 三个同名附属资产；最后用 [feed.py](../tools/android/core/feed.py) 在候选元数据上补充 `repo`、`publishedAtEpoch` 并推进公开清单。手动构建可上传旧版本资产，但不会回退清单；同一版本和 ABI 重复发布不修改发布时间。ABI 升级时允许同一上游提交使用独立资产名重新发布，发布工具仅在比较现有清单时识别此前的资产名。APK、模块、核心和更新清单必须配套，先发布核心并核验在线清单，再分发精简模块。故障报告作业独立拥有 Issue 写权限。
+构建作业仅需内容读取权限，运行 Go 主机回归、归档夹具、移植构建和核心成品检查，生成 `android-core-candidate`。手动触发的 `publish` 默认 false；仅在明确准备发布并通过原生回归门禁时选择 true。发布作业从最新 main 复核候选，更新成功后追加 `tailscale_<版本>_abi1_r<修订>_arm64.tgz` 及 `.sha256`、`.LICENSE`、`.json` 三个同名附属资产；最后用 [feed.py](../tools/android/core/feed.py) 在候选元数据上补充 `repo`、`publishedAtEpoch` 并推进公开清单。手动构建旧版可以进行本地验证，但不会上传旧候选或回退清单；同一版本、协议和修订重复发布不修改发布时间；更改包装或补丁必须增加修订。发布端只认可当前协议和带修订号的资产名；测试设备应手动更换配套版本。APK、模块、核心和更新清单必须配套，先发布核心并核验在线清单，再分发精简模块。故障报告作业独立拥有 Issue 写权限。
 
 ## 桌面更新
 
@@ -88,7 +88,7 @@ python3 tests/android/check_core.py dist --seed build/seed-bin/tailscaled-arm64
 
 GUI 在确认版本后才请求系统授权，并在授权进程中核对确认的版本与修订，避免自动安装已经改变的候选。CLI 直接安装时需管理员权限。
 
-[桌面核心更新器](../desktop/updater/main.go) 按上游版本、再按数值修订（r1、r2 …）比较防降级；本地构建种子修订为 r0。清单采用 schema 1，包含 repo、status、version、revision 以及按平台键索引的大小和 SHA-256。仅从固定 `core` Release 下载与本机匹配的资产；HTTPS 重定向受允许域名限制。
+[桌面核心更新器](../desktop/updater/main.go) 按上游版本、再按数值修订（r1、r2 …）比较防降级；当前 ABI 1 构建种子为 r2，清单及种子必须声明 protocol=1；旧或无有效签名的在线候选不可覆盖当前核心。清单采用 schema 1，包含 repo、status、protocol、version、revision、签名以及按平台键索引的大小和 SHA-256。仅从固定 `core` Release 下载与本机匹配的资产；HTTPS 重定向受允许域名限制。
 
 更新器在受保护安装目录的私有暂存区校验 ZIP 大小、SHA-256、固定成员列表、成员大小和哈希、版本、修订、PE/ELF 架构，然后执行目录切换：
 
@@ -106,26 +106,26 @@ Windows 的 [安装事务](../desktop/windows/install-transaction.ps1) 与核心
 [core-update.yml](../.github/workflows/core-update.yml) 支持三类触发：
 
 - 定时（每日 16:00 UTC）：检查上游稳定 Release，候选必须不低于构建锁、且比公开清单更新；
-- 正式应用 Release 发布（排除 prerelease 和 `core`）：按构建锁版本、修订 r1 判断是否需要核心候选；
-- 手动：选择 `platform=desktop` 或 `both`，指定 version（留空时仅桌面端使用构建锁，双端使用上游最新稳定版）、revision（默认 1）及 publish（默认 true；只验证时设 false）。
+- 正式应用 Release 发布（排除 prerelease 和 `core`）：按构建锁版本和当前包装修订判断是否需要核心候选，标签触发仅验证，不直接发布（发布限制 main）；
+- 手动：选择 `platform=desktop` 或 `both`，指定 version（留空时仅桌面端使用构建锁，双端使用上游最新稳定版）、revision（默认 2）及 publish（默认 false；明确发布时才设 true）。
 
 准备作业只解析一次版本和锁，执行共享打包及更新器测试。四平台矩阵使用同一锁编译核心和生成 ZIP；原生 Windows ARM64 对真实候选包执行更新事务测试及 CLI/daemon 冒烟；汇总作业校验四平台资产、构建清单，并在 Linux AMD64 执行更新事务测试。所有步骤成功才上传 `desktop-core-release-candidate` 供发布作业消费。工作流不修改仓库中已提交的构建锁。
 
 本地等效资产构建（使用 [构建锁](../desktop/core-lock.json) 的版本；下列 1.106.6 为当前锁的示例，修改锁后同步替换命令中的版本）：
 
 ```sh
-python tools/desktop/release.py build windows amd64 1 dist/core-v1.106.6-r1
-python tools/desktop/release.py build windows arm64 1 dist/core-v1.106.6-r1
-python tools/desktop/release.py build linux amd64 1 dist/core-v1.106.6-r1
-python tools/desktop/release.py build linux arm64 1 dist/core-v1.106.6-r1
-python tools/desktop/release.py feed 1.106.6 1 dist/core-v1.106.6-r1
+python tools/desktop/release.py build windows amd64 2 dist/core-v1.106.6-r2
+python tools/desktop/release.py build windows arm64 2 dist/core-v1.106.6-r2
+python tools/desktop/release.py build linux amd64 2 dist/core-v1.106.6-r2
+python tools/desktop/release.py build linux arm64 2 dist/core-v1.106.6-r2
+python tools/desktop/release.py feed 1.106.6 2 dist/core-v1.106.6-r2
 ```
 
 [release.py](../tools/desktop/release.py) 输出四个 `tailnova-core-<系统>-<架构>-v<版本>-r<修订>.zip` 和候选 `desktop-core-update.json`。发布作业将后者复制为 `desktop-core-v<版本>-r<修订>.json`，随 ZIP 一同上传；同一上游版本改变补丁或资产内容时须增加修订。
 
 ## 公开发布的一致性
 
-定时任务只解析一次上游版本，Android 和桌面端分别判断是否需要构建。手动触发默认选择 `both`。两端共用一个发布作业，使用并发组 `tailnova-core-publication`，且只有发布作业拥有内容写权限。[core_release.py](../tools/core_release.py) 初次创建非 Latest 的预发行草稿，读取并核对远端资产，上传缺失的版本化资产，确认 GitHub 返回的大小、SHA-256 和 uploaded 状态后公开草稿。已存在同名资产必须完全匹配，绝不覆盖；固定 Release 必须允许追加，不可变 Release 将导致发布失败。
+定时任务只解析一次上游版本，Android 和桌面端分别判断是否需要构建。手动触发默认选择 `both`。两端共用一个发布作业，使用并发组 `tailnova-core-publication`，且只有发布作业拥有内容写权限。[core_release.py](../tools/core_release.py) 初次创建非 Latest 的预发行草稿，读取并核对远端资产，上传缺失的版本化资产，确认 GitHub 返回的大小、SHA-256 和 uploaded 状态后公开草稿。Android 归档固定 tar/gzip 元数据，不随文件时间、构建机 uid/gid 变化。已存在同名已上传资产必须完全匹配，绝不覆盖；仅对重新查询确认仍为 0 字节且无摘要的 `starter` 上传占位执行清理，并重试缺失资产。固定 Release 必须允许追加，不可变 Release 将导致发布失败。
 
 发布作业从最新 main 复核各端已验证的资产，将有更新的清单合并为一次提交。单端构建或资产发布失败时，另一端仍可独立更新。没有清单变化时不提交。分支在此期间被推进时，最多尝试三次，均从新 main 重查，不强制推送、不降低版本（桌面含修订）。桌面旧版或相同版本/修订不进入发布。工作流保留历史资产和应用安装包。
 
@@ -134,3 +134,26 @@ python tools/desktop/release.py feed 1.106.6 1 dist/core-v1.106.6-r1
 - Android：Go 主机测试、[候选包检查](../tests/android/check_core.py)，专用设备上核对 `tailscaled.update check`、`tailscaled.update status`、实际更新和回滚。双栈 DNS、SSH 身份与真实网络恢复须另行验收。
 - 桌面：`go -C desktop/updater test -mod=readonly -count=1 ./...` 验证 feed、版本顺序、归档、服务状态、更新及恢复；测试环境变量 `TAILNOVA_TEST_ARCHIVE` 指向本机架构的真实候选 ZIP 可运行额外更新事务检查。Linux 需将候选四平台清单放在 ZIP 同目录，测试在临时状态目录及私有 userspace socket 启动 daemon，不使用实际登录状态。
 - 安全源码回归与专用设备验收的区别、其余测试入口见[运行测试](DEVELOPMENT.md#运行测试)。
+
+## 签名密钥与发布门禁
+
+- 构建环境或 Actions 仓库变量 `TAILNOVA_RELEASE_PUBLIC_KEY`：64 小写十六进制字符，Ed25519 公钥。发布构建 `TAILNOVA_RELEASE_BUILD=1` 必须配置。开发环境没有公钥时可以离线构建和使用完整安装包，但不能接受在线未签名或不匹配的更新。
+- 发布环境 secret `TAILNOVA_RELEASE_PRIVATE_KEY`：用户独立保管的 Ed25519 PKCS#8 PEM 私钥，严禁入库或嵌入客户端。CI 仅在发布作业中写临时文件并在签名后清理。
+- 本地签名工具 `python tools/core_sign.py desktop|android PATH` 读取 `TAILNOVA_RELEASE_PRIVATE_KEY_FILE` 和受信公钥。先完成候选验证再签名，不能替换同名发布内容。
+- 发布 APK 还需固定的 `TAILNOVA_KEYSTORE`、`TAILNOVA_KS_PASS` 和 `TAILNOVA_APK_CERT_SHA256`。
+- [native-ci.yml](../.github/workflows/native-ci.yml) 处理 push/PR 原生及核心回归；高权限核心发布只能在 main 并通过实际回归门禁后进行。
+
+### 首次安装制品的独立签名
+
+核心在线更新签名不能保护被整体替换的初始安装包。完成 Windows、Linux 两架构及 Android APK/精简/完整模块共七个制品的构建和校验后，发布者应在独立保管私钥的受信环境汇集它们并签署：
+
+```sh
+# 公钥与私钥文件路径通过上述环境变量配置；不得将私钥或密码写入仓库。
+python tools/install_manifest.py sign dist <应用版本>
+# 验证下载的一个或多个安装包；公钥必须从独立受信渠道获得。
+python tools/install_manifest.py verify dist/TailNova-<应用版本>-installers.json --public-key <独立确认的64位十六进制公钥> dist/<安装包文件名>
+```
+
+该命令只签本地文件，不自动上传 Release 或更新 feed。公开发布签名清单与七个安装文件，公钥指纹应从独立渠道确认；不要将下载服务器同时提供的公钥作为唯一信任来源。CI 的 `core-release` 环境需要在仓库设置中配置主分支限制、受信审查人及签名 secret；密钥轮换须以此前可信渠道发行新的完整安装包。Windows Authenticode、Linux 已签名软件仓库等平台原生签名可作为额外验证。
+
+桌面原生 CI 先运行 `python tools/desktop/warm_core.py`，使用 Go checksum DB 和固定模块 SHA 校验并预取依赖，再运行原有断网 fixtures。Android CI 优先使用 runner 已安装的 API 34 `android.jar`，仅缺失时通过 SDK 中的 sdkmanager 安装。

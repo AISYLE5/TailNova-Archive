@@ -68,7 +68,7 @@ string cli() {
     return "/usr/lib/tailnova/core/tailscale";
 }
 
-Adapter tailAdapter() { return adapterFor(activeBackend()); }
+Adapter tailAdapter() { return adapterFor(Backend::Private); }
 
 Adapter adapterFor(Backend mode) {
     if (mode == Backend::Unavailable) return {};
@@ -112,9 +112,6 @@ Settings loadSettings() {
     GKeyFile* file = g_key_file_new();
     Finally free{[&] { g_key_file_free(file); }};
     if (!g_key_file_load_from_file(file, configFile().c_str(), G_KEY_FILE_NONE, nullptr)) return settings;
-    if(char* value=g_key_file_get_string(file,"general","selected_peers",nullptr)){
-        settings.selectedPeers=parsePeerKeys(value);g_free(value);
-    }
     if(char* value=g_key_file_get_string(file,"general","send_mode",nullptr)){
         settings.sendMode=!strcmp(value,"checked")?SendMode::Checked:SendMode::ChooseEachTime;
         g_free(value);
@@ -130,27 +127,46 @@ Settings loadSettings() {
     return settings;
 }
 
-string pendingReceipts(const string& id){
-    auto path=configFile()+".receive-"+id;
-    char* raw=nullptr;
-    GError* error=nullptr;
-    if(!g_file_get_contents(path.c_str(),&raw,nullptr,&error)){
-        bool missing=g_error_matches(error,G_FILE_ERROR,G_FILE_ERROR_NOENT);
-        g_clear_error(&error);
-        require(missing);
-        return {};
-    }
-    string data(raw);
-    g_free(raw);
-    return data;
+PeerKeys loadAccountSelection(const string& identity){
+    if(!validPeerKey(identity))return {};
+    GKeyFile* file=g_key_file_new();Finally free{[&]{g_key_file_free(file);}};
+    if(!g_key_file_load_from_file(file,configFile().c_str(),G_KEY_FILE_NONE,nullptr))return {};
+    char* value=g_key_file_get_string(file,"recipients",identity.c_str(),nullptr);
+    if(!value)return {};
+    Finally destroy{[&]{g_free(value);}};return parsePeerKeys(value);
 }
-void saveReceipts(const string& id,const string& data){
-    auto path=configFile()+".receive-"+id;
-    auto parent=g_path_get_dirname(path.c_str());
-    int rc=g_mkdir_with_parents(parent,0700);
-    g_free(parent);
-    require(rc==0&&g_file_set_contents_full(path.c_str(),data.data(),data.size(),
-        G_FILE_SET_CONTENTS_CONSISTENT,0600,nullptr));
+namespace {
+string receiptDirectory(const string& identity){
+    require(validPeerKey(identity));return configFile()+".inbox-"+identity;
+}
+}
+vector<std::pair<string,string>> pendingReceipts(const string& identity){
+    auto path=receiptDirectory(identity);GError* error=nullptr;
+    GDir* dir=g_dir_open(path.c_str(),0,&error);
+    if(!dir){bool missing=g_error_matches(error,G_FILE_ERROR,G_FILE_ERROR_NOENT);g_clear_error(&error);require(missing);return {};}
+    Finally close{[&]{g_dir_close(dir);}};vector<std::pair<string,string>> out;
+    while(const char* name=g_dir_read_name(dir)){
+        if(!validInboxID(name))continue;
+        auto file=path+"/"+name;char* raw=nullptr;gsize length=0;
+        if(!g_file_get_contents(file.c_str(),&raw,&length,nullptr)){out.emplace_back(name,string{});continue;}
+        Finally free{[&]{g_free(raw);}};
+        out.emplace_back(name,length<=1024*1024?string(raw,length):string{});
+    }
+    return out;
+}
+void saveReceipt(const string& identity,const string& id,const string& data){
+    require(validInboxID(id)&&data.size()<=1024*1024);
+    auto dir=receiptDirectory(identity),path=dir+"/"+id;
+    if(data.empty()){
+        if(g_unlink(path.c_str())!=0){require(errno==ENOENT);return;}
+        Fd fd(::open(dir.c_str(),O_DIRECTORY|O_RDONLY|O_CLOEXEC|O_NOFOLLOW));require(fd&&::fsync(fd.get())==0);return;
+    }
+    require(data.starts_with(id+"\n")&&g_mkdir_with_parents(dir.c_str(),0700)==0);
+    require(g_file_set_contents_full(path.c_str(),data.data(),data.size(),
+        GFileSetContentsFlags(G_FILE_SET_CONTENTS_CONSISTENT|G_FILE_SET_CONTENTS_DURABLE),0600,nullptr));
+    // A newly created account journal directory must also be durable.
+    char* parent=g_path_get_dirname(dir.c_str());Finally free{[&]{g_free(parent);}};
+    Fd fd(::open(parent,O_DIRECTORY|O_RDONLY|O_CLOEXEC));require(fd&&::fsync(fd.get())==0);
 }
 void saveSettings(const Settings& settings) {
     char* directory = g_path_get_dirname(configFile().c_str());
@@ -158,7 +174,10 @@ void saveSettings(const Settings& settings) {
     g_free(directory);
     GKeyFile* file = g_key_file_new();
     Finally free{[&] { g_key_file_free(file); }};
-    g_key_file_set_string(file, "general", "selected_peers", serializePeerKeys(settings.selectedPeers).c_str());
+    // Preserve selections for other accounts instead of rewriting the store.
+    g_key_file_load_from_file(file,configFile().c_str(),G_KEY_FILE_NONE,nullptr);
+    if(validPeerKey(settings.selectionIdentity))
+        g_key_file_set_string(file,"recipients",settings.selectionIdentity.c_str(),serializePeerKeys(settings.selectedPeers).c_str());
     g_key_file_set_string(file,"general","send_mode",settings.sendMode==SendMode::Checked?"checked":"choose_each_time");
     g_key_file_set_string(file, "general", "receive_dir", settings.receiveDir.c_str());
     g_key_file_set_string(file, "general", "hotkey", settings.hotkey.c_str());

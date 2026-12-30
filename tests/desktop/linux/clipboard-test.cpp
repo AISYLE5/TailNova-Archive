@@ -23,13 +23,13 @@ struct Captured {
     bool done = false;
 };
 
-Captured capture() {
+Captured capture(uint64_t offer=0) {
     auto result=std::make_shared<Captured>();
     captureClipboard([result](Payload payload, string error) {
         result->payload = std::move(payload);
         result->error = std::move(error);
         result->done = true;
-    });
+    },offer);
     require(gtkFixture::wait([&]{return result->done;},6000), "clipboard capture timed out");
     return std::move(*result);
 }
@@ -41,6 +41,27 @@ void testText() {
     auto result = capture();
     require(result.error.empty(), result.error.c_str());
     require(result.payload.text == text && result.payload.paths.empty() && result.payload.png.empty());
+    auto stale=clipboardOffer();
+    putClipboard("replacement");pump(30);
+    result=capture(stale);require(!result.error.empty()&&result.payload.text.empty());
+    int cancelledOwner=0,replacementOwner=0;
+    bool cancelled=false,replacement=false,cancelledOK=false,replacementOK=false;
+    putClipboard("cancelled offer");pump(30);
+    captureClipboard([&](Payload payload,string error){
+        cancelledOK=payload.text.empty()&&!error.empty();cancelled=true;
+    },clipboardOffer(),&cancelledOwner);
+    cancelClipboardCapture(&cancelledOwner);
+    putClipboard("replacement offer");
+    captureClipboard([&](Payload payload,string error){
+        replacementOK=error.empty()&&payload.text=="replacement offer";replacement=true;
+    },clipboardOffer(),&replacementOwner);
+    // Cancelling the retired owner must not cancel the replacement reader.
+    cancelClipboardCapture(&cancelledOwner);
+    require(gtkFixture::wait([&]{return cancelled&&replacement;})&&cancelledOK&&replacementOK);
+    const string limit(textLimit,'a');putClipboard(limit);pump(30);
+    result=capture();require(result.error.empty()&&result.payload.text==limit);
+    putClipboard(limit+"x");pump(30);
+    result=capture();require(!result.error.empty()&&result.payload.text.empty());
 }
 
 void testImage(const string& pngPath) {

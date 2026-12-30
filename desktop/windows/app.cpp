@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "modern-prompt.hpp"
 #include "core.hpp"
+#include "queue.hpp"
 
 namespace tn {
 int runApplication(int argc,wchar_t** argv) {
@@ -15,6 +16,7 @@ int runApplication(int argc,wchar_t** argv) {
         if(lang!=L"zh"&&lang!=L"en")return 2;
         return runUpdaterPrompt(NativeView(argv[1])==L"--updater-prompt-confirm",lang==L"zh");
     }
+    if(argc==2&&NativeView(argv[1])==L"--capture-clipboard")return clipboardCaptureChild();
     auto mode=command(argc,argv);
     if(argc==2||argc==3){
         NativeView flag(argv[1]);

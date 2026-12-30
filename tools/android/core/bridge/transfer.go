@@ -13,17 +13,7 @@ import (
 	"time"
 )
 
-func transferID(id string) bool {
-	if len(id) != 32 {
-		return false
-	}
-	for _, c := range id {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-			return false
-		}
-	}
-	return true
-}
+func transferID(id string) bool { return validHexID(id, 32) }
 
 // Native Taildrop multipart requests accept a manifest with a caller-provided
 // transfer ID. Stream one file without buffering it or guessing which of the

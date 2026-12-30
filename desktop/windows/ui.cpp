@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "modern-prompt.hpp"
+#include "../common/bypass.hpp"
 #include "../common/workspace.hpp"
 #include "taildrive_ids.h"
 #include "focus-cues.hpp"
@@ -9,6 +10,7 @@
 #include "motion.hpp"
 #include "flyout.hpp"
 #include <dwmapi.h>
+#include <uxtheme.h>
 #include <shobjidl.h>
 #include <cmath>
 #include <oleacc.h>
@@ -49,7 +51,7 @@ struct StatusFeed{
 };
 struct Result { ui::Devices model; bool withPrefs=false; std::optional<bool> conflict; uint64_t conflictEpoch=0;
     int copiedCommand=0;
-    wstring fixtureCommand; std::atomic_bool ready=false; };
+    std::atomic_bool ready=false; };
 struct EditResult { ui::Devices model; wstring error; std::atomic_bool ready=false; };
 struct Area {
     int id;Rect r;
@@ -64,12 +66,15 @@ struct Window:Canvas {
     bool editing=false,invalid=false;
     DWORD code=defaultKey;
     wstring shortcutHint,logoutAccount;
+    string logoutIdentity,logoutSession;bool accountThread=false;
     bool confirmLogout=false,serviceConflict=false,conflictKnown=false;
     uint64_t conflictEpoch=0;
     int copiedCommand=0;
-    wstring fixtureCommand;
     Color c=palette(dark);
-    vector<Area> hits;
+    vector<Area> hits,peerHitCache;
+    unsigned peerHitRevision=~0u;
+    float peerHitPad=0,peerHitRight=0,peerHitTop=0;
+    PeerKeys peerHitSelection;
     unsigned peerRevision=0;
     ui::Devices model;
     PeerKeys selection;
@@ -80,7 +85,8 @@ struct Window:Canvas {
     std::shared_ptr<EditResult> netEdit;
     bool networkMenu=false;
     Rect exitBounds{};
-    Handle accountProcess,updateProcess,appCheckProcess;
+    Handle accountProcess,updateProcess,appCheckProcess,receiveDirProcess;
+    wstring pendingReceiveDir;
     int hover=0,pressed=0,focus=0;
     bool trackingMouse=false;
     bool focused(int id)const{
@@ -94,12 +100,11 @@ struct Window:Canvas {
     HWND tabs[ui::pageCount]{},sidebarToggle{},refreshButton{},progressButton{},refreshTip{},clip{},drive{};std::shared_ptr<void> driveState;
     bool refreshWasBusy=false,refreshWasEnabled=true;
 #ifdef TN_RESIZE_TEST
-    int fixtureRefreshes=0;
     int fixtureClipboardVerified=0;
 #endif
     HINSTANCE fixtureResources{};bool fixture=false;
     HICON brandIcon=nullptr;int brandPixels=0;
-    ~Window(){stopStatusFeed();if(brandIcon)DestroyIcon(brandIcon);}
+    ~Window(){destroyRuleForm();stopStatusFeed();if(brandIcon)DestroyIcon(brandIcon);}
     int bar=ui::toolbarHeight,side=ui::navWide,driveHeight=660,driveViewHeight=-1;bool guideOnly=false;
 #include "scroll-rail.inc"
     static constexpr int refreshId=90,sidebarId=91;
@@ -118,7 +123,7 @@ struct Window:Canvas {
         if(!canRefresh())return;
         confirmLogout=false;
 #ifdef TN_RESIZE_TEST
-        if(fixture){++fixtureRefreshes;repaint();return;}
+        if(fixture)return;
 #endif
         try{
             reload(false,true);
@@ -135,7 +140,7 @@ struct Window:Canvas {
         startOn=autostartEnabled();
         recvPath=wide(receiveDir());
         code=hotkey();
-        selection=selectedPeers();
+        selection=selectedPeers(model.identity);
         mode=sendMode();
     }
     bool visibleStatus()const{return !fixture&&hwnd&&IsWindowVisible(hwnd)&&!IsIconic(hwnd);}
@@ -168,7 +173,7 @@ struct Window:Canvas {
         if(!visibleStatus())return;
         invalidateStatus(statusFeed->sharesDirty.exchange(false));
     }
-    void repaint() { syncRefreshControl();scheduleStatus();InvalidateRect(hwnd,nullptr,FALSE); }
+    void repaint() { syncRuleControls();syncRefreshControl();scheduleStatus();InvalidateRect(hwnd,nullptr,FALSE); }
     void theme() {
         dark=isDark();
         BOOL d=dark;
@@ -183,6 +188,7 @@ struct Window:Canvas {
             DwmSetWindowAttribute(hwnd,role,&rgb,sizeof rgb);
         };
         caption(35,c.bg);caption(36,c.ink);
+        updateRuleTheme();
         if(rail)InvalidateRect(rail,nullptr,TRUE);
         for(auto t:tabs)if(t)InvalidateRect(t,nullptr,FALSE);
         if(refreshButton)InvalidateRect(refreshButton,nullptr,FALSE);
@@ -205,6 +211,7 @@ struct Window:Canvas {
         repaint();
     }
     void acceptModel(ui::Devices next){
+        if(next==model)return;
         // Reconcile positional controls by trusted peer key before publishing
         // a new hit list. Never let a release activate a replacement peer.
         auto remap=[&](int id){
@@ -226,22 +233,26 @@ struct Window:Canvas {
             if(motion.empty())finishMotion();
         }
         if(networkFeedback.scope!=next.identity)networkFeedback={};
+        if(!fixture&&model.identity!=next.identity)selection=selectedPeers(next.identity);
         model=std::move(next);hits.clear();
+        bypassSummary=model.bypassLabel();
+        if(bypassOpen)syncBypass();
     }
     void loaded() {
         if (!query || !query->ready) return;
         if(networkMenu){query.reset();return;} // keep open choices tied to their snapshot
         bool withPrefs=query->withPrefs;
-        if(!withPrefs&&query->model.signedIn&&query->model.identity==model.identity)
-            query->model.prefs=std::move(model.prefs);
+        if(!withPrefs&&query->model.signedIn&&query->model.identity==model.identity&&query->model.session==model.session)
+            query->model.prefs=model.prefs;
         acceptModel(std::move(query->model));
         if(query->conflict.has_value()&&query->conflictEpoch==conflictEpoch){serviceConflict=*query->conflict;conflictKnown=true;}
-        if(!model.signedIn||model.accountEmail!=logoutAccount)confirmLogout=false;
+        if(!model.signedIn||model.accountEmail!=logoutAccount||model.identity!=logoutIdentity||model.session!=logoutSession)confirmLogout=false;
         query.reset();
         if(page==ui::Page::Network&&!withPrefs&&!fixture)reload(true);
         syncHomeLayout();
         repaint();
     }
+#include "bypass-page.inc"
 #include "network-page.inc"
 #include "interaction.inc"
 #include "components.inc"
@@ -330,6 +341,7 @@ struct Window:Canvas {
             dpi=HIWORD(wp);
             auto r=(RECT*)lp;
             SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);
+            if(ruleForm)layoutPage(false);
             repaint();
             return 0;
         }
@@ -361,6 +373,12 @@ struct Window:Canvas {
                 }
                 return 0;
             }
+            if(wp==45&&receiveDirProcess&&WaitForSingleObject(receiveDirProcess,0)==WAIT_OBJECT_0){
+                DWORD code=1;GetExitCodeThread(receiveDirProcess,&code);receiveDirProcess.close();KillTimer(hwnd,45);
+                if(!code)recvPath=std::move(pendingReceiveDir);
+                else modernPrompt(hwnd,tr(L"无法设置接收目录。",L"Cannot set the receive folder."),title,MB_ICONWARNING);
+                pendingReceiveDir.clear();repaint();
+            }
             if (wp==44 && appCheckProcess && WaitForSingleObject(appCheckProcess,0)==WAIT_OBJECT_0) {
                 DWORD code=1;GetExitCodeProcess(appCheckProcess,&code);
                 appCheckProcess.close();KillTimer(hwnd,44);repaint();
@@ -372,7 +390,7 @@ struct Window:Canvas {
                 if(code==3)modernPrompt(hwnd,tr(L"无法显示更新提示。请检查当前状态或稍后重试。",L"Could not display the update prompt. Check the current status or try again later."),title,MB_ICONERROR);
             }
             if (wp==42 && accountProcess && WaitForSingleObject(accountProcess,0)==WAIT_OBJECT_0) {
-                DWORD code=1; GetExitCodeProcess(accountProcess,&code); accountProcess.close(); KillTimer(hwnd,42);
+                DWORD code=1;if(accountThread)GetExitCodeThread(accountProcess,&code);else GetExitCodeProcess(accountProcess,&code);accountThread=false; accountProcess.close(); KillTimer(hwnd,42);
                 if (code) modernPrompt(hwnd,tr(L"账号操作未完成。请检查内置服务、网络、默认浏览器和当前用户权限后重试。",
                     L"Account action did not finish. Check the core, connection, default browser and permissions, then try again."),title,MB_OK|MB_ICONWARNING);
                 reload(); repaint();
@@ -519,6 +537,7 @@ void dialog() {
                 continue;
             }
         }
+        if(state.ruleKey(msg))continue;
         if(state.page==ui::Page::Shares&&state.drive&&IsDialogMessageW(state.drive,&msg))continue;
         TranslateMessage(&msg); DispatchMessageW(&msg);
     }
@@ -527,20 +546,4 @@ void dialog() {
 #ifdef TN_RESIZE_TEST
 #include "../../tests/desktop/windows/workspace.inc"
 #endif
-void preview(HDC h,RECT r,UINT dpi,bool dark) {
-    Window w;
-    w.dpi=dpi; w.dark=dark; w.c=palette(dark);
-    w.compact=MulDiv(r.right-r.left,96,dpi)<ui::compactBelow;
-    w.total=ui::homeHeight(3); w.viewport=MulDiv(r.bottom-r.top,96,dpi);
-    w.startOn=true;
-    w.recvPath=L"C:\\Users\\Public\\Downloads\\TailNova";
-    Network net;
-    net.pc="100.64.0.1";
-    net.online=true;net.hasAccount=true;net.accountEmail="demo@example.test";net.identity="42:fixture";
-    net.peers={{"42:1","100.64.0.15",L"Pixel 9 Pro",true},{"42:2","100.64.0.24",L"Ubuntu"}};
-    net.offlinePeers={{"42:3","100.64.0.32",L"Windows"}};
-    w.model=ui::Devices::from(std::move(net));
-    w.selection={"42:1","42:3"};
-    w.draw(h,r);
-}
 }

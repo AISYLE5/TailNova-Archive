@@ -8,7 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"path/filepath"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +16,7 @@ import (
 
 	"tailscale.com/ipn"
 	"tailscale.com/tailcfg"
+	"tailscale.com/tnstate"
 )
 
 func (s *service) file(c net.Conn, r *bufio.Reader) {
@@ -24,30 +25,24 @@ func (s *service) file(c net.Conn, r *bufio.Reader) {
 		return
 	}
 	fields := strings.SplitN(string(header[:len(header)-1]), " ", 4)
-	if len(fields) != 4 || !transferID(fields[0]) || !nodeID(fields[1]) {
+	if len(fields) != 4 || !transferID(fields[0]) {
 		io.WriteString(c, "rejected\n")
 		return
 	}
-	id, target, name := fields[0], fields[1], fields[3]
+	id, name := fields[0], fields[3]
+	session, account, peerKey, target, bound := boundTarget(fields[1])
+	if !bound {
+		io.WriteString(c, "rejected\n")
+		return
+	}
 	size, err := strconv.ParseInt(fields[2], 10, 64)
 	if err != nil || size < 0 || size > 1<<50 || len(name) > 255 || !utf8.ValidString(name) ||
-		name == "" || name == "." || name == ".." || filepath.Base(name) != name || strings.ContainsAny(name, "\x00\r\n\\") {
+		!validWaitingName(name) {
 		io.WriteString(c, "rejected\n")
 		return
 	}
-	st := s.lb.Status()
-	if st.BackendState != "Running" {
-		io.WriteString(c, "rejected\n")
-		return
-	}
-	online := false
-	for _, p := range st.Peer {
-		if string(p.ID) == target && p.Online {
-			online = true
-			break
-		}
-	}
-	if !online {
+	st, p, current := s.lb.TailNovaTransferPeer(target, netip.Addr{})
+	if current != session || tnstate.Identity(st) != account || p == nil || tnstate.PeerKey(p.UserID, p.ID) != peerKey || !tnstate.Capabilities(st, p).File {
 		io.WriteString(c, "rejected\n")
 		return
 	}
@@ -76,6 +71,9 @@ func (s *service) file(c net.Conn, r *bufio.Reader) {
 	}
 	req.ContentLength = length
 	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("X-TailNova-Account", account)
+	req.Header.Set("X-TailNova-Session", session)
+	req.Header.Set("X-TailNova-Target", peerKey)
 
 	if _, err = io.WriteString(c, "ready\n"); err != nil {
 		return
@@ -127,7 +125,7 @@ func (s *service) file(c net.Conn, r *bufio.Reader) {
 		defer res.Body.Close()
 		if err == nil && res.StatusCode == http.StatusOK {
 			_, err = io.Copy(io.Discard, res.Body)
-			ok = err == nil
+			ok = err == nil && s.lb.TailNovaSessionMatches(account, session, true)
 		}
 	}
 	stopWatch()

@@ -44,7 +44,7 @@ def unique_object(pairs):
 def metadata(directory):
     data = json.loads(read_bounded(directory / "latest.json", MAX_METADATA),
                       object_pairs_hook=unique_object)
-    if not isinstance(data, dict) or set(data) != {"version", "tag", "longVersion", "gitCommit", "assets"}:
+    if not isinstance(data, dict) or set(data) != {"version", "tag", "longVersion", "gitCommit", "assets", "revision", "size", "sha256"}:
         raise ValueError("Unexpected core metadata fields")
     version, commit = data["version"], data["gitCommit"]
     if not isinstance(version, str) or not re.fullmatch(VERSION, version):
@@ -52,7 +52,9 @@ def metadata(directory):
     if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("Invalid core gitCommit")
     long_version = f"{version}-t{commit[:9]}"
-    asset = f"tailscale_{version}_arm64.tgz"
+    rev=data["revision"]
+    if type(rev) is not int or not 1<=rev<=999999 or type(data["size"]) is not int or not 0<data["size"]<=64<<20 or not re.fullmatch(r"[a-f0-9]{64}",data["sha256"]): raise ValueError("Invalid revision or digest metadata")
+    asset = f"tailscale_{version}_abi1_r{rev}_arm64.tgz"
     if data["tag"] != "core" or data["longVersion"] != long_version:
         raise ValueError("Core tag/longVersion does not match version and gitCommit")
     if data["assets"] != {"arm64": asset}:
@@ -137,7 +139,8 @@ def check(directory, module=None, seed=None):
     if match is None:
         raise ValueError("Expected a single SHA256SUMS entry for the arm64 asset")
     compressed = read_bounded(directory / asset, MAX_ARCHIVE)
-    if hashlib.sha256(compressed).hexdigest() != match[1]:
+    meta=json.loads((directory/"latest.json").read_text())
+    if hashlib.sha256(compressed).hexdigest() != match[1] or meta["sha256"]!=match[1] or meta["size"]!=len(compressed):
         raise ValueError("Core archive SHA256 mismatch")
     binary = read_core_archive(compressed)
     check_android_elf(binary, "tailscaled")

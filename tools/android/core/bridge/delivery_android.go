@@ -4,262 +4,295 @@ package bridge
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
-	"syscall"
+	"strconv"
 	"time"
 
-	"golang.org/x/sys/unix"
+	"tailscale.com/tnstate"
 )
 
-const receiptRoot = home + "/receipts"
-const localReceipts = receiptRoot + "/local"
+const receiptRoot = home + "/receipts-v4"
 
-func (s *service) deliveryAccount() string {
-	st := s.lb.Status()
-	if st.Self == nil || st.Self.ID == "" || !wanted() {
-		return ""
+type inboxScope struct{ account, session string }
+
+func (s *service) deliveryScope() inboxScope {
+	if !wanted() {
+		return inboxScope{}
 	}
-	return fmt.Sprintf("%d:%s", st.Self.UserID, st.Self.ID)
+	st, _, session := s.lb.TailNovaStatusSnapshot(false, false)
+	account := tnstate.Identity(st)
+	if st == nil || st.BackendState != "Running" || !validExpectedAccount(account) || !validPolicySession(session) {
+		return inboxScope{}
+	}
+	return inboxScope{account, session}
 }
+func (s *service) scopeValid(scope inboxScope) bool {
+	return wanted() && scope.account != "" && s.lb.TailNovaSessionMatches(scope.account, scope.session, true)
+}
+
 func accountReceipts(id string) string {
 	return fmt.Sprintf("%s/%x", receiptRoot, sha256.Sum256([]byte(id)))
 }
 
-func copyDelivery(dst *os.Root, dir, name string, src io.Reader, size int64, record string, validate func() error) error {
-	df, err := dst.Open(dir)
-	if err != nil {
-		return err
+func prepareAccountReceipts(id string) (string, error) {
+	dir := accountReceipts(id)
+	if st, e := os.Stat(dir); e == nil && st.IsDir() {
+		return dir, nil
+	} else if e != nil && !os.IsNotExist(e) {
+		return "", e
 	}
-	defer df.Close()
-	recorded := false
-	hooks := deliveryHooks{
-		staged: func(path string, file *os.File) error {
-			st, err := file.Stat()
-			if err != nil {
-				return err
-			}
-			stat := st.Sys().(*syscall.Stat_t)
-			data, err := json.Marshal(stagedFile{path, stat.Dev, stat.Ino})
-			if err != nil {
-				return err
-			}
-			parent := filepath.Dir(record)
-			if _, err = os.Stat(parent); os.IsNotExist(err) {
-				if err = os.MkdirAll(parent, 0700); err != nil {
-					return err
-				}
-				if err = syncDirectory(home); err != nil {
-					return err
-				}
-				if err = syncDirectory(receiptRoot); err != nil {
-					return err
-				}
-			} else if err != nil {
-				return err
-			}
-			err = writeAtomic(record, string(data), true)
-			recorded = err == nil
-			return err
-		},
-		before: validate,
-		publish: func(root *os.Root, tmp, target string) error {
-			fd := int(df.Fd())
-			err := unix.Renameat2(fd, filepath.Base(tmp), fd, filepath.Base(target), unix.RENAME_NOREPLACE)
-			if err == unix.EOPNOTSUPP || err == unix.EINVAL || err == unix.ENOSYS {
-				return root.Link(tmp, target)
-			}
-			return err
-		},
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
 	}
-	err = exportWith(dst, dir, name, src, size, hooks)
-	if err != nil && recorded {
-		if cleanup := clearReceipt(record); cleanup != nil {
-			return fmt.Errorf("%w: receipt cleanup: %v", err, cleanup)
-		}
+	if err := syncDirectory(home); err != nil {
+		return "", err
 	}
-	return err
+	if err := syncDirectory(receiptRoot); err != nil {
+		return "", err
+	}
+	return dir, nil
 }
 
-func moveDelivery(dst *os.Root, dir, path string) error {
-	f, e := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if e != nil {
-		return e
-	}
-	defer f.Close()
-	st, e := f.Stat()
-	if e != nil || !st.Mode().IsRegular() {
-		return os.ErrInvalid
-	}
-	name := filepath.Base(path)
-	record := receiptPath(localReceipts, name)
-	if e = recoverStage(dst, record); e != nil {
-		return e
-	}
-	validate := func() error {
-		current, err := os.Lstat(path)
-		if err != nil || !os.SameFile(st, current) || !wanted() {
-			return os.ErrInvalid
-		}
-		return nil
-	}
-	// Use a single no-clobber rename when the storage provider supports it.
-	df, e := dst.Open(dir)
-	if e != nil {
-		return e
-	}
-	defer df.Close()
-	if err := validate(); err != nil {
-		return err
-	}
-	for i := 0; i <= 1000; i++ {
-		e = unix.Renameat2(unix.AT_FDCWD, path, int(df.Fd()), numbered(name, i), unix.RENAME_NOREPLACE)
-		if e == nil {
-			return nil
-		}
-		if os.IsExist(e) {
-			continue
-		}
-		break
-	}
-	if os.IsExist(e) {
-		return e
-	}
-	if e = copyDelivery(dst, dir, name, f, st.Size(), record, validate); e != nil {
-		return e
-	}
-	if e = validate(); e != nil {
-		return e
-	}
-	if e = os.Remove(path); e != nil {
-		return e
-	}
-	return clearReceipt(record)
-}
+const maxDeliveryRetries = 6
 
-// Only enumerate the private inbox. Recover public temps by exact private record.
-const dropDir = "/data/adb/tailscale/incoming"
+// The single core event subscriber calls deliver. An active drain coalesces
+// any new event. Only failed work schedules a bounded exponential retry;
+// healthy idle state has no timer and no directory polling.
+func (s *service) deliver(_ bool) { s.requestDelivery(false) }
 
-func (s *service) deliver(pull bool) {
+func (s *service) requestDelivery(restart bool) {
+	current := s.deliveryScope()
 	s.delivery.Lock()
-	s.delivery.pull = s.delivery.pull || pull
+	if s.delivery.retryTimer != nil {
+		s.delivery.retryTimer.Stop()
+		s.delivery.retryTimer = nil
+	}
+	s.delivery.retryCount = 0
 	if s.delivery.active {
 		s.delivery.again = true
+		if s.delivery.cancel != nil && (restart || current != s.delivery.scope) {
+			s.delivery.cancel()
+		}
 		s.delivery.Unlock()
 		return
 	}
 	s.delivery.active = true
-	for {
-		pull = s.delivery.pull
-		s.delivery.pull = false
-		s.delivery.again = false
-		s.delivery.Unlock()
-		s.drain(pull)
-		s.delivery.Lock()
-		if !s.delivery.again {
-			break
-		}
-	}
-	s.delivery.active = false
 	s.delivery.Unlock()
+	go s.deliveryLoop(inboxScope{}, "")
 }
 
-func (s *service) drain(pull bool) {
-	if !wanted() {
-		return
-	}
-	count := 0
-	failed := true
-	defer func() { s.notifyDelivery(count, failed, pull) }()
-	dst, e := os.OpenRoot("/storage")
-	if e != nil {
-		return
-	}
-	defer dst.Close()
-	saved, err := readReceiveSetting(home + "/taildrop.dir")
-	if err != nil {
-		return
-	}
-	dir, e := prepareReceiveDir(dst, saved)
-	if e != nil {
-		return
-	}
-	failed = false
-	entries, listErr := os.ReadDir(dropDir)
-	if listErr == nil {
-		names := make([]string, 0, len(entries))
-		for _, entry := range entries {
-			names = append(names, entry.Name())
+func (s *service) deliveryLoop(pinned inboxScope, only string) {
+	for {
+		scope := pinned
+		if scope.account == "" {
+			scope = s.deliveryScope()
 		}
-		if err := reconcileReceipts(localReceipts, names); err != nil {
-			failed = true
-			fmt.Fprintln(os.Stderr, err)
+		ctx, cancel := context.WithCancel(context.Background())
+		s.delivery.Lock()
+		s.delivery.scope, s.delivery.cancel = scope, cancel
+		// A change coalesced before we installed this cancellation handle
+		// cannot leave a stale account running: revalidate immediately.
+		if !s.scopeValid(scope) {
+			cancel()
 		}
-	} else if !os.IsNotExist(listErr) {
-		failed = true
-		fmt.Fprintln(os.Stderr, listErr)
-	}
-	for _, entry := range entries {
-		if !entry.Type().IsRegular() || strings.HasSuffix(entry.Name(), ".partial") {
+		s.delivery.Unlock()
+		count, failed := s.drain(ctx, scope, only)
+		cancel()
+		s.notifyDelivery(count, failed)
+		s.delivery.Lock()
+		s.delivery.cancel = nil
+		if s.delivery.again {
+			s.delivery.again = false
+			s.delivery.retryCount = 0
+			pinned, only = inboxScope{}, ""
+			s.delivery.Unlock()
 			continue
 		}
-		if err := moveDelivery(dst, dir, filepath.Join(dropDir, entry.Name())); err == nil {
-			count++
-		} else {
-			failed = true
-			fmt.Fprintln(os.Stderr, "Taildrop delivery:", err)
+		s.delivery.active = false
+		if failed && s.scopeValid(scope) && s.delivery.retryCount < maxDeliveryRetries {
+			delay := 5 * time.Second << s.delivery.retryCount
+			if delay > 2*time.Minute {
+				delay = 2 * time.Minute
+			}
+			s.delivery.retryCount++
+			var timer *time.Timer
+			timer = time.AfterFunc(delay, func() {
+				s.delivery.Lock()
+				if s.delivery.retryTimer != timer {
+					s.delivery.Unlock()
+					return
+				}
+				s.delivery.retryTimer = nil
+				if s.delivery.active || !s.scopeValid(scope) {
+					s.delivery.Unlock()
+					return
+				}
+				s.delivery.active = true
+				s.delivery.Unlock()
+				s.deliveryLoop(scope, only)
+			})
+			s.delivery.retryTimer = timer
 		}
+		s.delivery.Unlock()
+		return
 	}
-	if pull {
-		account := s.deliveryAccount
-		id := account()
-		if id == "" {
-			return
+}
+
+// User retry never clears an ambiguous receipt; it requests an exact live
+// generation to be recovered by the same transaction state machine.
+func (s *service) retryDelivery(scope inboxScope, id string) error {
+	if !validInboxID(id) || !s.scopeValid(scope) {
+		return os.ErrPermission
+	}
+	s.delivery.Lock()
+	if s.delivery.active {
+		s.delivery.Unlock()
+		return fmt.Errorf("delivery busy")
+	}
+	if s.delivery.retryTimer != nil {
+		s.delivery.retryTimer.Stop()
+		s.delivery.retryTimer = nil
+	}
+	s.delivery.retryCount = 0
+	s.delivery.active = true
+	s.delivery.Unlock()
+	go s.deliveryLoop(scope, id)
+	return nil
+}
+
+func (s *service) drain(parent context.Context, scope inboxScope, only string) (int, bool) {
+	if !s.scopeValid(scope) {
+		return 0, false
+	}
+	validate := func() error {
+		if parent.Err() != nil || !s.scopeValid(scope) {
+			return os.ErrPermission
 		}
-		validate := func() error {
-			if id == "" || account() != id {
-				return os.ErrPermission
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(parent, 24*time.Hour)
+	defer cancel()
+	receipts := accountReceipts(scope.account)
+	failed := false
+	if err := retireCommittedReceipts(receipts, only, func(id string) error {
+		if err := validate(); err != nil {
+			return err
+		}
+		ackCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+		defer stop()
+		return s.deleteBoundWaitingFile(ackCtx, scope, id)
+	}); err != nil {
+		fmt.Fprintln(os.Stderr, "Taildrop receipt retirement:", err)
+		failed = true
+	}
+	count := 0
+	cursor := ""
+	for {
+		if validate() != nil {
+			return count, false
+		}
+		listCtx, stop := context.WithTimeout(ctx, 30*time.Second)
+		page, err := s.boundWaitingPage(listCtx, scope, cursor)
+		stop()
+		if err != nil {
+			if validate() != nil {
+				return count, false
 			}
-			return nil
+			fmt.Fprintln(os.Stderr, "Taildrop list:", err)
+			return count, true
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
-		defer cancel()
-		pending, listErr := s.client.WaitingFiles(ctx)
-		if listErr != nil {
+		received, hadFailure := s.drainPage(ctx, scope, only, page.Items, validate)
+		count += received
+		failed = failed || hadFailure || page.Incomplete
+		if page.Next == "" {
+			return count, failed
+		}
+		cursor = page.Next
+	}
+}
+
+func (s *service) drainPage(ctx context.Context, scope inboxScope, only string, items []waitingDelivery, validate func() error) (int, bool) {
+	if len(items) == 0 {
+		return 0, false
+	}
+	receipts, err := prepareAccountReceipts(scope.account)
+	if err != nil {
+		return 0, true
+	}
+	dst, err := os.OpenRoot("/storage")
+	if err != nil {
+		return 0, true
+	}
+	defer dst.Close()
+	var dir string
+	var dirErr error
+	count := 0
+	failed := false
+	for _, item := range items {
+		if only != "" && item.ID != only {
+			continue
+		}
+		if validate() != nil {
+			return count, false
+		}
+		if !validWaitingName(item.Name) {
 			failed = true
-			fmt.Fprintln(os.Stderr, "Taildrop list:", listErr)
+			fmt.Fprintln(os.Stderr, "Taildrop invalid filename:", item.Name)
+			continue
 		}
-		receipts := accountReceipts(id)
-		if listErr == nil && validate() == nil {
-			names := make([]string, 0, len(pending))
-			for _, item := range pending {
-				names = append(names, item.Name)
+		record := receiptPath(receipts, item.ID)
+		// A previously committed item can be acknowledged without downloading
+		// another copy; a prepared record can complete a verified rename.
+		prior, _ := loadInboxReceipt(record)
+		done, err := recoverInbox(dst, record, item, validate, inboxHooks{})
+		if err != nil && prior.Phase == prepared && validate() == nil {
+			saved, e := readReceiveSetting(home + "/taildrop.dir")
+			desired, e2 := storageRelative(receivePath(saved))
+			// A user-selected new destination or explicit exact-ID retry is
+			// authorization to copy again. Never remove an uncertain prior copy.
+			if e == nil && e2 == nil && (desired != filepath.Dir(prior.Temp) || only == item.ID) {
+				err = clearReceipt(record)
+				done = false
 			}
-			if err := reconcileReceipts(receipts, names); err != nil {
+		}
+		if err != nil {
+			if validate() != nil {
+				return count, false
+			}
+			fmt.Fprintln(os.Stderr, "Taildrop recovery:", err)
+			failed = true
+			continue
+		}
+		if done && prior.Phase == prepared {
+			count++
+		}
+		if !done {
+			if dir == "" && dirErr == nil {
+				var saved string
+				saved, dirErr = readReceiveSetting(home + "/taildrop.dir")
+				if dirErr == nil {
+					dir, dirErr = prepareReceiveDir(dst, saved)
+				}
+			}
+			if dirErr != nil {
 				failed = true
-				fmt.Fprintln(os.Stderr, err)
-			}
-		}
-		for _, item := range pending {
-			if validate() != nil || listErr != nil {
-				break
-			}
-			if filepath.Base(item.Name) != item.Name {
 				continue
 			}
-			record := receiptPath(receipts, item.Name)
-			if err := recoverStage(dst, record); err != nil {
-				failed = true
-				fmt.Fprintln(os.Stderr, "Taildrop recovery:", err)
+
+			body, size, err := s.boundWaitingFile(ctx, scope, item.ID)
+			if errors.Is(err, errInboxGone) {
 				continue
 			}
-			body, size, err := s.client.GetWaitingFile(ctx, item.Name)
 			if err != nil {
+				if validate() != nil {
+					return count, false
+				}
 				failed = true
 				continue
 			}
@@ -268,39 +301,45 @@ func (s *service) drain(pull bool) {
 				failed = true
 				continue
 			}
-			err = copyDelivery(dst, dir, item.Name, body, size, record, validate)
+			err = stageInbox(dst, dir, item, body, record, validate, inboxHooks{})
 			body.Close()
 			if err != nil {
+				if validate() != nil {
+					return count, false
+				}
+				fmt.Fprintln(os.Stderr, "Taildrop publication:", err)
 				failed = true
-				fmt.Fprintln(os.Stderr, "Taildrop delivery:", err)
 				continue
 			}
 			count++
-			// A concurrent preference edit is bounded by the admin deadline.
-			// Wait for it, then revalidate before issuing a name-only DELETE.
-			err = acknowledge(&s.accountLock, validate, func() error {
-				ack, stop := context.WithTimeout(ctx, 10*time.Second)
-				defer stop()
-				return s.client.DeleteWaitingFile(ack, item.Name)
-			})
-			if err != nil {
-				failed = true
-				fmt.Fprintln(os.Stderr, "Taildrop acknowledgement:", err)
-				continue
+		}
+		// DELETE is generation-bound, not name-bound; 404 is a definitive
+		// disappearance of this exact source and never deletes its replacement.
+		if validate() != nil {
+			return count, false
+		}
+		ackCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+		err = s.deleteBoundWaitingFile(ackCtx, scope, item.ID)
+		stop()
+		if err != nil {
+			if validate() != nil {
+				return count, false
 			}
-			if err := clearReceipt(record); err != nil {
-				failed = true
-				fmt.Fprintln(os.Stderr, err)
-			}
+			fmt.Fprintln(os.Stderr, "Taildrop acknowledgement:", err)
+			failed = true
+			continue
+		}
+		if err := clearReceipt(record); err != nil {
+			fmt.Fprintln(os.Stderr, "Taildrop receipt retirement:", err)
+			failed = true
 		}
 	}
+	return count, failed
 }
 
-func (s *service) notifyDelivery(count int, failed, pull bool) {
+func (s *service) notifyDelivery(count int, failed bool) {
 	warn := failed && !s.delivery.warned
-	if pull || failed {
-		s.delivery.warned = failed
-	}
+	s.delivery.warned = failed
 	if count > 0 || warn {
 		action := "com.aisyle.tailnova.RECEIVED"
 		if failed {
@@ -310,4 +349,62 @@ func (s *service) notifyDelivery(count int, failed, pull bool) {
 		defer cancel()
 		exec.CommandContext(ctx, "/system/bin/am", "start", "-f", "0x10000000", "-n", "com.aisyle.tailnova/.ReceiveNotifier", "-a", action).Run()
 	}
+}
+
+var errInboxGone = errors.New("inbox item no longer present")
+
+func (s *service) boundWaitingPage(ctx context.Context, scope inboxScope, after string) (inboxPage, error) {
+	req, err := boundInboxRequest(ctx, scope.account, scope.session, http.MethodGet, "")
+	if err != nil {
+		return inboxPage{}, err
+	}
+	query := req.URL.Query()
+	query.Set("limit", strconv.Itoa(inboxPageLimit))
+	if after != "" {
+		query.Set("after", after)
+	}
+	req.URL.RawQuery = query.Encode()
+	res, err := s.client.DoLocalRequest(req)
+	if err != nil {
+		return inboxPage{}, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return inboxPage{}, fmt.Errorf("inbox list: HTTP %d", res.StatusCode)
+	}
+	return decodeWaitingPage(res.Body, after)
+}
+
+func (s *service) boundWaitingFile(ctx context.Context, scope inboxScope, id string) (io.ReadCloser, int64, error) {
+	req, err := boundInboxRequest(ctx, scope.account, scope.session, http.MethodGet, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	res, err := s.client.DoLocalRequest(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	if res.StatusCode != http.StatusOK || res.ContentLength < 0 {
+		res.Body.Close()
+		if res.StatusCode == http.StatusNotFound {
+			return nil, 0, errInboxGone
+		}
+		return nil, 0, fmt.Errorf("inbox item: HTTP %d, content length %d", res.StatusCode, res.ContentLength)
+	}
+	return res.Body, res.ContentLength, nil
+}
+func (s *service) deleteBoundWaitingFile(ctx context.Context, scope inboxScope, id string) error {
+	req, err := boundInboxRequest(ctx, scope.account, scope.session, http.MethodDelete, id)
+	if err != nil {
+		return err
+	}
+	res, err := s.client.DoLocalRequest(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusNoContent && res.StatusCode != http.StatusNotFound {
+		return fmt.Errorf("inbox acknowledgement: HTTP %d", res.StatusCode)
+	}
+	return nil
 }

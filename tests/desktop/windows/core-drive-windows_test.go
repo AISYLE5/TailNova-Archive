@@ -35,7 +35,6 @@ func TestTailNovaDriveServer(t *testing.T) {
 	initial := ipn.Notify{State: &state, SessionID: "fixture", DriveShares: views.SliceOfViews([]*drive.Share{{Name: "a", Path: root}})}
 	events := make(chan ipn.Notify, 8)
 	registered := make(chan string, 2)
-	checked := make(chan struct{}, 8)
 	done := make(chan error, 1)
 	next := func() (ipn.Notify, error) {
 		select {
@@ -48,10 +47,7 @@ func TestTailNovaDriveServer(t *testing.T) {
 			return ipn.Notify{}, ctx.Err()
 		}
 	}
-	verify := func(context.Context, map[string]string) (string, bool) {
-		checked <- struct{}{}
-		return "fixture-account", true
-	}
+	verify := func(context.Context, map[string]string) (string, bool) { return "fixture-account", true }
 	register := func(_ context.Context, addr, session, identity string) error {
 		if session != "fixture" || identity != "fixture-account" {
 			return io.ErrUnexpectedEOF

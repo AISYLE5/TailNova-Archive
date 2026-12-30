@@ -31,7 +31,9 @@ constexpr bool officialServiceActive(DWORD state){
     }
 }
 bool officialServiceConflict();
-void maintainCoreSession(HANDLE rebind,std::atomic_bool& attached,HANDLE fileChanged,
+std::pair<string,string> receiverScope();
+Backend cachedBackend();
+void maintainCoreSession(HANDLE rebind,std::atomic_bool& attached,HANDLE fileChanged,HANDLE listenerChanged,
                          const std::function<void(bool)>& publishing);
 void watchStatusEvents(HANDLE cancel,const std::function<void(StatusEvent,bool)>& notify);
 using std::wstring;
@@ -113,14 +115,14 @@ inline bool stopped() { return stopping && WaitForSingleObject(stopping,0)==WAIT
 inline Deadline nowMs() { return GetTickCount64(); }
 inline wstring nativeString(const string& s) { return wide(s); }
 inline bool validUtf8(string_view s) {
-    return MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),int(s.size()),nullptr,0)>0;
+    return s.empty()||MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),int(s.size()),nullptr,0)>0;
 }
 void notify(const wchar_t*);
 using ClipboardObject=HRESULT (WINAPI*)(IDataObject**);
 void encodeImage(Payload&);
 void putClipboard(HWND,const wstring&);
-PeerKeys selectedPeers();
-void setSelectedPeers(const PeerKeys&);
+PeerKeys selectedPeers(const string& identity);
+void setSelectedPeers(const string& identity,const PeerKeys&);
 SendMode sendMode();
 void setSendMode(SendMode);
 DWORD hotkey();

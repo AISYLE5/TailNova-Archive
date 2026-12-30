@@ -20,12 +20,12 @@ Android 端需要已 Root 的 ARM64 设备，系统版本为 Android 8.0 或更�
 
 ## 文件传输（Taildrop）
 
-收发设备需登录同一 Tailscale 账号并保持在线。支持文本、图片、文件及文件夹传输，锁屏也可接收。文件通过 Taildrop 发送，文本通过加密隧道直传。
+文件、图片及文件夹通过 Taildrop 发送，目标设备须在线并获得 Taildrop 授权（可以是 Tailscale 策略明确授权的其他账号）。文本通过加密隧道直传，仅限同账号、未标记、具有 Tailnet IPv4 且声明当前 TailNova 文本协议的 Android / Windows / Linux 设备（不额外探测对方服务）。界面分别显示文件与文本能力，锁屏也可接收。
 
 - Android：在 TailNova 中发送内容，或从其他应用分享到 TailNova。
 - Windows / Linux：复制内容后，通过快捷键或托盘菜单发送。
 
-桌面发送文件夹时，含根目录最多 10 万项，路径合计最多 32 MiB。Windows 收件目录须支持写入和 Zone.Identifier 安全标记。若提示收件未完成，请先核对已保存文件，检查可用空间和目录权限。确认结果不明时，客户端会暂停处理同名项，避免反复生成副本。源项从完整收件列表消失后会自动解除暂停。Android 也支持[人工核对后重试](docs/DEVELOPMENT.md#android-收件核对)。
+三端单次任务最多 2048 项文件/URI，文件夹含根目录最多 10 万项、路径合计最多 32 MiB。文件与文本独立排队，共用 32 个目标与 128 MiB 负载预算；任务绑定账号、核心会话和目标。多目标仅准备一份必要的归档或暂存结果，单目标优先流式传输。Windows 收件目录须支持写入和 Zone.Identifier 安全标记。接收任务按账号档案及稳定文件 ID 记录，已持久化发布但确认失败的文件会只重试确认，不重复生成副本或删除新同名文件。无法确认本地发布结果时保留源文件并提示核对。
 
 Android 在系统页检查核心更新。新版发布满 6 小时后可确认安装，更新期间服务可能重启。
 
@@ -34,16 +34,17 @@ Android 在系统页检查核心更新。新版发布满 6 小时后可确认安
 连接 Tailscale 并获得访问权限后，通过 WebDAV 地址 `http://100.100.100.100:8080/` 访问共享。
 
 - Android：使用支持 WebDAV 的客户端访问共享。推荐使用 [Material Files](https://github.com/zhanghai/MaterialFiles) 访问共享文件，[Next Player](https://github.com/anilbeesetti/NextPlayer)播放视频。
-- Windows / Linux：支持发布共享文件夹，通过 WebDAV 映射为网络驱动器。
+- Windows / Linux：支持发布本机共享文件夹、复制 WebDAV 地址，并在兼容 WebDAV 的客户端中访问共享；TailNova 不提供网络驱动器映射或挂载。
 
 ## 绕行规则
 
-- Android：支持按目的 IPv4/CIDR、协议、端口、出口接口及本机 IPv4 网段绕行，支持单独启停或暂停全部规则。
-- Windows / Linux：支持最多 16 条目的 IPv4/CIDR 规则，仅在使用出口节点时生效，不绕过 Tailnet、受保护路由或管理员强制的出口节点。
+在「网络 → 绕行规则」逐条创建、编辑、启停或删除当前本机账号档案的规则。支持 IPv4/IPv6 地址及规范 CIDR、名称、出口接口（指定接口名或显式选择 system）、可选本机网络条件以及核心运行时/仅使用出口节点时的生效条件。Android、Linux 还支持全部协议、TCP、UDP、TCP+UDP、ICMP/ICMPv6 及单个端口、端口列表和端口范围；Windows 仅匹配目的地址，不假装支持端口分流。
+
+最长目标前缀优先，其次为具体协议和更窄的端口范围；无法确定优先级的重叠规则会被拒绝。受管理员策略或受保护路由限制的规则保留配置并显示原因。Android/Linux 的特定 CGNAT 地址冲突例外要求显式接口、本机网络及有限 TCP/UDP 端口，不影响 MagicDNS 53。Windows 不允许绕过 Tailnet 地址。system 使用当前系统默认出口，未能确定时等待，不擅自选择其他网卡。本机网段条件约束实际选中的出口。规则已生效表示核心确认应用，不代表远端服务器已探测可达。详细规则格式见[开发指南](docs/DEVELOPMENT.md#模块配置)。
 
 ## 平台功能差异
 
-- Android：由 Root 模块管理核心及后台服务，额外支持 Tailscale SSH、无线 ADB 和 Web 客户端设置。
+- Android：由 Root 模块管理核心及后台服务，额外支持无线 ADB 设置。SSH 与 Web 客户端入口按所在核心的真实功能能力显示。
 - Windows / Linux：核心独立运行，支持托盘后台收发及应用与核心独立更新。
 
 三端均支持出口节点、出口节点局域网访问、子网路由、Tailscale DNS、阻止入站连接及核心更新。

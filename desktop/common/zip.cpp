@@ -3,6 +3,7 @@
 #include "progress.hpp"
 #include <algorithm>
 #include <bit>
+#include "files.hpp"
 #include <zlib.h>
 
 namespace tn {
@@ -105,7 +106,7 @@ bool precompressed(string_view name) {
 } // namespace
 
 void appendEntry(vector<Entry>& entries, size_t& pathBytes, const string& prefix, const string& child, bool directory) {
-    require(!child.empty() && child != "." && child != ".." && child.find_first_of("/\\") == string::npos,
+    require(validTaildropName(child),
             tr(TN_TEXT("文件名包含不支持的路径分隔符。"), TN_TEXT("Unsupported separator in filename.")));
     const size_t length=prefix.size()+child.size()+size_t(directory);
     require(length<=UINT16_MAX,tr(TN_TEXT("文件路径过长，无法打包。"),TN_TEXT("A path is too long to pack.")));
@@ -116,7 +117,7 @@ void appendEntry(vector<Entry>& entries, size_t& pathBytes, const string& prefix
     pathBytes+=length;
     string name = prefix + child;
     if (directory) name += '/';
-    entries.push_back({std::move(name), directory});
+    Entry e{};e.name=std::move(name);e.directory=directory;entries.push_back(std::move(e));
 }
 
 NativeString Folder::pathFor(const Entry& entry) const {
@@ -132,21 +133,23 @@ void Folder::writeTo(OutputPipe fd,SendProgress* progress) const {
     writeTo([&](string_view bytes){writeAll(fd,bytes.data(),bytes.size());},progress);
 }
 
-void Folder::writeTo(const std::function<void(string_view)>& sink,SendProgress* progress) const {
+void Folder::writeTo(const std::function<void(string_view)>& sink,SendProgress* progress,const std::function<void()>& check) const {
     auto checkCancel=[&]{
         require(!stopped(),tr(TN_TEXT("操作已取消。"),TN_TEXT("Cancelled.")));
         if(progress)progress->checkCancelled();
+        if(check)check();
     };
     checkCancel();
     vector<Entry> entries;
     size_t pathBytes=0;
     appendEntry(entries,pathBytes, "", utf8(name.substr(0, name.size() - 4)), true);
+    entries.front().stamp=rootStamp;
     for (size_t i = 0; i < entries.size(); ++i) {
         if (!entries[i].directory) continue;
         checkCancel();
         // Appending children can reallocate the vector.
-        auto prefix = entries[i].name;
-        enumerateChildren(pathFor(entries[i]), prefix, entries,pathBytes,progress);
+        auto dir=entries[i];
+        enumerateChildren(*this,dir,entries,pathBytes,checkCancel);
     }
     Sink out{sink};
     z_stream z{};

@@ -1,10 +1,31 @@
 // SPDX-License-Identifier: BSD-3-Clause
 struct AccountWait { GWeakRef application; };
 void startAccount(Core& c,bool logout) {
-    if(c.accountPending || c.networkPending || c.coreUpdatePending || c.quitting || activeBackend()!=Backend::Private)return;
+    if(c.accountPending || c.networkPending || c.coreUpdatePending || c.quitting || !c.model.serviceReady)return;
+    if(logout){
+        if(!validPeerKey(c.model.identity)||!validSession(c.model.session))return;
+        c.accountPending=true;c.applyNetworkUi();
+        struct Work{GWeakRef app;string identity,session;};
+        auto* work=new Work{{},c.model.identity,c.model.session};g_weak_ref_init(&work->app,G_OBJECT(c.app));
+        auto task=g_task_new(nullptr,nullptr,+[](GObject*,GAsyncResult* result,gpointer data){
+            std::unique_ptr<Work> request(static_cast<Work*>(data));
+            auto object=g_weak_ref_get(&request->app);g_weak_ref_clear(&request->app);
+            auto ok=g_task_propagate_boolean(G_TASK(result),nullptr);
+            if(object){auto* core=static_cast<Core*>(g_object_get_data(G_OBJECT(object),"tn-background-core"));
+                if(core&&!core->quitting){core->accountPending=false;core->applyNetworkUi();core->refresh();
+                    core->toast(ok?tr("账号状态已更新。","Account status updated."):tr("账号操作未完成。","Account action did not finish."),!ok);}
+                g_object_unref(object);}
+        },work);
+        g_task_set_task_data(task,work,nullptr);
+        g_task_run_in_thread(task,+[](GTask* t,gpointer,gpointer data,GCancellable*){
+            auto* request=static_cast<Work*>(data);
+            try{runBoundLogout(request->identity,request->session);g_task_return_boolean(t,true);}
+            catch(...){g_task_return_boolean(t,false);}
+        });g_object_unref(task);return;
+    }
     GError* e=nullptr;
     auto p=g_subprocess_new(GSubprocessFlags(G_SUBPROCESS_FLAGS_STDOUT_SILENCE|G_SUBPROCESS_FLAGS_STDERR_SILENCE),&e,
-        "/usr/lib/tailnova/core/tailscale","--tailnova-gui-account",logout?"logout":"login",nullptr);
+        "/usr/lib/tailnova/core/tailscale","--tailnova-gui-account","login",nullptr);
     if(!p){c.toast(tr("无法启动内置账号服务。","Could not start the built-in account helper."),true);g_clear_error(&e);return;}
     c.accountPending=true;c.applyNetworkUi();
     auto w=new AccountWait;g_weak_ref_init(&w->application,G_OBJECT(c.app));
@@ -42,8 +63,9 @@ void onAccount(GtkButton*,gpointer data) {
             g_signal_connect(button,"clicked",G_CALLBACK(+[](GtkButton* b,gpointer user){
                 auto& c=*static_cast<Core*>(user);auto stack=GTK_STACK(g_object_get_data(G_OBJECT(c.window),"tn-workspace-stack"));
                 auto pane=gtk_stack_get_visible_child(stack);
-                const char* observed=(const char*)g_object_get_data(G_OBJECT(pane),"tn-account-email");
-                bool proceed=g_object_get_data(G_OBJECT(b),"tn-confirm")&&observed&&c.model.accountEmail==observed;
+                const char* observed=(const char*)g_object_get_data(G_OBJECT(pane),"tn-account-id");
+                const char* observedSession=(const char*)g_object_get_data(G_OBJECT(pane),"tn-account-session");
+                bool proceed=g_object_get_data(G_OBJECT(b),"tn-confirm")&&observed&&observedSession&&c.model.identity==observed&&c.model.session==observedSession;
                 gtk_stack_set_visible_child_name(stack,"settings");
                 if(!proceed)gtk_widget_grab_focus(c.accountButton);
                 if(proceed&&c.model.signedIn&&!c.accountPending)startAccount(c,true);
@@ -57,7 +79,8 @@ void onAccount(GtkButton*,gpointer data) {
         gtk_widget_add_controller(pane,keys);
         gtk_stack_add_named(stack,pane,"signout");
     }
-    g_object_set_data_full(G_OBJECT(pane),"tn-account-email",g_strdup(c.model.accountEmail.c_str()),g_free);
+    g_object_set_data_full(G_OBJECT(pane),"tn-account-id",g_strdup(c.model.identity.c_str()),g_free);
+    g_object_set_data_full(G_OBJECT(pane),"tn-account-session",g_strdup(c.model.session.c_str()),g_free);
     gtk_stack_set_visible_child(stack,pane);
     gtk_widget_grab_focus(GTK_WIDGET(g_object_get_data(G_OBJECT(pane),"tn-cancel")));
 }

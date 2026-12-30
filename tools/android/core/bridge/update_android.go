@@ -4,6 +4,7 @@ package bridge
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -64,11 +66,19 @@ var releaseClient = http.Client{
 		IdleConnTimeout:   15 * time.Second,
 	},
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if req.URL.Scheme != "https" || len(via) > 8 {
+		if req.URL.Scheme != "https" || req.URL.User != nil || req.URL.Port() != "" || !trustedReleaseHost(req.URL.Hostname()) || len(via) > 8 {
 			return errors.New("invalid redirect")
 		}
 		return nil
 	},
+}
+
+func trustedReleaseHost(host string) bool {
+	switch strings.ToLower(host) {
+	case "github.com", "raw.githubusercontent.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com":
+		return true
+	}
+	return false
 }
 
 func fetch(ctx context.Context, url string, w io.Writer, limit int64) error {
@@ -93,10 +103,7 @@ func fetch(ctx context.Context, url string, w io.Writer, limit int64) error {
 
 func download(ctx context.Context, f release) error {
 	base := "https://github.com/" + repository + "/releases/download/core/"
-	var sums strings.Builder
-	if fetch(ctx, base+f.Assets.Arm64+".sha256", &sums, 1<<20) != nil {
-		return errors.New("checksum-failed")
-	}
+
 	archive, e := os.CreateTemp(home+"/tmp", "core-*.tgz")
 	if e != nil {
 		return e
@@ -106,11 +113,11 @@ func download(ctx context.Context, f release) error {
 		return e
 	}
 	h := sha256.New()
-	if fetch(ctx, base+f.Assets.Arm64, io.MultiWriter(archive, h), archiveLimit) != nil {
+	if fetch(ctx, base+f.Assets.Arm64, io.MultiWriter(archive, h), f.Size) != nil {
 		return errors.New("download-failed")
 	}
-	if e = verifyArchive(h.Sum(nil), sums.String(), f.Assets.Arm64); e != nil {
-		return e
+	if sz, err := archive.Stat(); err != nil || sz.Size() != f.Size || hex.EncodeToString(h.Sum(nil)) != f.SHA256 {
+		return errors.New("checksum-failed")
 	}
 	if _, e = archive.Seek(0, 0); e != nil {
 		return e
@@ -131,10 +138,14 @@ func inspect(ctx context.Context, path string) (string, error) {
 	defer cancel()
 	raw, e := exec.CommandContext(ctx, path, "--tailnova-info").Output()
 	fields := strings.Fields(string(raw))
-	if e != nil || len(fields) != 2 || fields[0] != abi {
+	if e != nil || len(fields) != 3 || fields[0] != abi || !releaseVersion.MatchString(fields[1]) {
 		return "", errors.New("incompatible core")
 	}
-	return fields[1], nil
+	rev, err := strconv.Atoi(fields[2])
+	if err != nil || rev < 1 || rev > 999999 {
+		return "", errors.New("incompatible revision")
+	}
+	return fields[1] + "-r" + fields[2], nil
 }
 
 func refresh() bool {
@@ -151,28 +162,63 @@ func refresh() bool {
 const releaseCache = home + "/latest.release"
 
 func releaseStatus(result document, f release, now int64) bool {
-	newer := cmpver.Compare(f.Version, version.Short()) > 0
+	curRev, _ := strconv.Atoi(coreRevision)
+	compared := cmpver.Compare(f.Version, version.Short())
+	newer := compared > 0 || compared == 0 && f.Revision > curRev
 	earliest, ready := releaseWindow(f.PublishedAtEpoch, now, newer)
 	result["available"] = newer
-	result["latest"] = f.Version
+	result["latest"] = f.key()
 	result["installAfter"] = earliest
 	result["installable"] = ready
 	return ready
 }
 
+// Status snapshots can be emitted frequently while the UI is open. Reuse
+// the validated release record until the updater atomically replaces it.
+var lastRelease struct {
+	sync.Mutex
+	info  os.FileInfo
+	drop  release
+	valid bool
+}
+
 func cachedRelease(result document) {
-	raw, err := os.ReadFile(releaseCache)
+	lastRelease.Lock()
+	defer lastRelease.Unlock()
+	info, err := os.Stat(releaseCache)
 	if err != nil {
+		lastRelease.info = nil
+		lastRelease.valid = false
 		return
 	}
-	if f, err := parseRelease(raw); err == nil {
-		releaseStatus(result, f, time.Now().Unix())
+	if lastRelease.info == nil || !os.SameFile(lastRelease.info, info) || lastRelease.info.Size() != info.Size() || !lastRelease.info.ModTime().Equal(info.ModTime()) {
+		lastRelease.valid = false
+		lastRelease.info = info
+		f, e := os.Open(releaseCache)
+		if e != nil {
+			lastRelease.info = nil
+			return
+		}
+		raw, e := io.ReadAll(io.LimitReader(f, 16385))
+		f.Close()
+		if e != nil || len(raw) > 16384 {
+			return
+		}
+		parsed, e := parseRelease(raw)
+		if e != nil {
+			return
+		}
+		lastRelease.drop = parsed
+		lastRelease.valid = true
+	}
+	if lastRelease.valid {
+		releaseStatus(result, lastRelease.drop, time.Now().Unix())
 	}
 }
 
 // Use a separate process for replacement: the old daemon must be free to exit.
 func maintenance(op string, expected []string) (document, error) {
-	cur := version.Short()
+	cur := version.Short() + "-r" + coreRevision
 	result := document{"ok": true, "current": cur, "before": cur, "after": cur, "updated": false, "state": "ok-" + cur}
 	ctx, cancel := context.WithTimeout(context.Background(), 350*time.Second)
 	defer cancel()
@@ -227,7 +273,7 @@ func maintenance(op string, expected []string) (document, error) {
 	if len(expected) > 0 && (op != "update" || len(expected) != 1) {
 		return nil, errors.New("invalid command")
 	}
-	if len(expected) == 1 && expected[0] != f.Version {
+	if len(expected) == 1 && expected[0] != f.key() {
 		result["changed"] = true
 		return result, nil
 	}
@@ -245,7 +291,7 @@ func maintenance(op string, expected []string) (document, error) {
 			return nil, e
 		}
 		next, e := inspect(ctx, corePath+".new")
-		if e != nil || next != f.Version {
+		if e != nil || next != f.key() {
 			return nil, errors.New("failed-update")
 		}
 		if op == "scheduled" && !wanted() {

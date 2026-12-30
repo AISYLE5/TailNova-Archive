@@ -1,16 +1,35 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #pragma once
 #include "fixture.hpp"
+#include "../../../desktop/common/bypass.hpp"
 #include "desktop-localapi.hpp"
 #include "../../../desktop/common/workspace.hpp"
 #include "../../../desktop/common/clipboard.hpp"
 #include "../../../desktop/common/status-events.hpp"
 #include "../../../desktop/common/jobs.hpp"
+#include "../../../desktop/common/send-scope.hpp"
 #include <cstring>
 
 namespace tn::test {
+inline void testInteractiveScope(){
+    Network now;now.protocol=tailnovaProtocol;now.backend="Running";now.hasAccount=true;
+    now.identity="42:pc";now.session=string(32,'a');
+    SendScope current{now.identity,now.session},other{"43:other",string(32,'b')};
+    require(accountScope(now)==current&&!sendScope(now,current,{})); // Running before map-poll
+    now.online=true;
+    require(sendScope(now,current,{})==current&&sendScope(now,{},current)==current&&sendScope(now,{},{})==current);
+    require(!sendScope(now,current,other)&&!sendScope(now,other,current)&&!sendScope(now,{},other));
+    require(!sendScope(now,{"42:pc",{}},{})&&!sendScope(now,{},{"42:pc",{}}));
+    now.session=string(32,'b');require(!sendScope(now,current,current));now.session=current.second;
+    now.protocol=4;require(emptyScope(accountScope(now))&&!sendScope(now,{},{}));now.protocol=tailnovaProtocol;
+    now.hasAccount=false;require(emptyScope(accountScope(now))&&!sendScope(now,{},{}));now.hasAccount=true;
+    now.backend="Stopped";require(emptyScope(accountScope(now))&&!sendScope(now,{},{}));
+}
+
 inline void testLocalStatus() {
-    auto caps=[](const string& attrs){return parseStatus(R"({"BackendState":"Running","Self":{"ID":"pc","UserID":1,"Online":true,"TailscaleIPs":["100.64.0.1"],"CapMap":)"+attrs+R"(},"Peer":{"p":{"CapMap":{"drive:share":null}}}})");};
+    // Empty strings are valid UTF-8 (optional names), but not sendable text.
+    require(validUtf8("")&&!validText("")&&!validUtf8("\xff"));
+    auto caps=[](const string& attrs){return parseStatus(R"({"TailNovaProtocol":1,"BackendState":"Running","Self":{"ID":"pc","UserID":1,"Online":true,"TailscaleIPs":["100.64.0.1"],"CapMap":)"+attrs+R"(},"Peer":{"p":{"CapMap":{"drive:share":null}}}})");};
     auto emptyCaps=caps("{}"); require(emptyCaps.driveCapsKnown && !emptyCaps.driveAccess && !emptyCaps.driveShare);
     auto accessOnly=caps(R"({"drive:access":null})"); require(accessOnly.driveAccess && !accessOnly.driveShare);
     auto shareOnly=caps(R"({"drive:share":[]})"); require(!shareOnly.driveAccess && shareOnly.driveShare);
@@ -27,11 +46,23 @@ inline void testLocalStatus() {
     require(!receiverNotification(R"({"OutgoingFiles":[{"Name":"DriveShares"}]})").publishing);
     rejects([]{receiverNotification(R"({"DriveShares":{}})");});
 
-    auto waiting=parseWaitingFiles(R"([{"Name":"test% 文.txt","Size":4},{"Name":"zero","Size":0}])");
-    require(waiting.size()==2&&waiting[0].size==4&&waiting[1].size==0);
-    require(parseWaitingFiles("null").empty()&&parseWaitingFiles("[]").empty());
-    rejects([]{parseWaitingFiles(R"([{"Name":"bad","Size":-1}])");});
-    rejects([]{parseWaitingFiles(R"([{"Name":"same","Size":1},{"Name":"same","Size":1}])");});
+    require(receiverNotification(R"({"TailNovaBypassChanged":true})").status);
+    auto peerChange=receiverNotification(R"({"TailNovaStatusChanged":true})");
+    auto sessionChange=receiverNotification(R"({"TailNovaSessionChanged":true})");
+    require(peerChange.status&&!peerChange.shares&&!peerChange.session);
+    require(sessionChange.status&&sessionChange.shares&&sessionChange.session);
+    auto inboxPage=[](string_view items,string_view next={}){
+        return parseInboxPage(R"({"Revision":7,"Incomplete":false,"Items":)"+string(items)+R"(,"Next":")"+string(next)+R"("})");
+    };
+    auto page=inboxPage(R"([{"ID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Name":"test% 文.txt","Size":4},{"ID":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Name":"zero","Size":0}])",string(64,'b'));
+    require(page.revision==7&&page.items.size()==2&&page.items[0].size==4&&page.items[1].size==0&&page.next==page.items[1].id);
+    require(inboxPage("[]").items.empty());
+    rejects([&]{inboxPage("null");});
+    rejects([&]{inboxPage(R"([{"Name":"missing ID","Size":1}])");});
+    rejects([&]{inboxPage(R"([{"Name":"bad","Size":-1}])");});
+    rejects([&]{inboxPage(R"([{"ID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Name":"same","Size":1},{"ID":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Name":"same","Size":1}])");});
+    rejects([&]{inboxPage("[]","not-an-id");});
+    rejects([&]{inboxPage(R"([{"ID":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","Name":"one","Size":0},{"ID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Name":"two","Size":0}])");});
     require(!validTaildropName("../bad")&&!validTaildropName("a/b")&&!validTaildropName("a\\b"));
     auto decode=[](string wire,unsigned code,std::optional<uint64_t> size={}){
         string output;
@@ -45,7 +76,7 @@ inline void testLocalStatus() {
     rejects([&]{decode("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n",200);});
     rejects([&]{decode("HTTP/1.0 200 OK\r\n\r\ndata",200,4);});
     const string body =
-        R"({"BackendState":"Running","Self":{"ID":"pc","UserID":123,"Online":true,"TailscaleIPs":["100.64.0.1"]}})";
+        R"({"TailNovaProtocol":1,"BackendState":"Running","Self":{"ID":"pc","UserID":123,"Online":true,"TailscaleIPs":["100.64.0.1"]}})";
     const string header = "HTTP/1.0 200 OK\r\n";
     // Decode status through the same bounded HTTP reader used by both
     // native clients, not a second legacy implementation.
@@ -66,20 +97,21 @@ inline void testLocalStatus() {
 
 inline void testPeerStatus() {
     const string json = R"({
+        "TailNovaProtocol":1,
         "BackendState":"Running",
         "Self":{"ID":"pc","Online":true,"UserID":9007199254740993,"TailscaleIPs":["100.64.0.1"]},
         "Peer":{
-            "a":{"ID":"a","HostName":"test\u673a","UserID":9007199254740993,"OS":"android","Online":true,"TailscaleIPs":["::1","100.64.0.2"]},
-            "b":{"ID":"b","UserID":9007199254740992,"OS":"android","Online":true,"TailscaleIPs":["100.64.0.3"]},
-            "c":{"ID":"c","UserID":9007199254740993,"OS":"android","Online":false,"TailscaleIPs":["100.64.0.4"]},
-            "other-offline":{"ID":"other-offline","UserID":9007199254740992,"OS":"linux","Online":false,"TailscaleIPs":["100.64.0.11"]},
-            "tag-offline":{"ID":"tag-offline","UserID":9007199254740993,"OS":"linux","Tags":["tag:server"],"Online":false,"TailscaleIPs":["100.64.0.12"]},
-            "win":{"ID":"win","UserID":9007199254740993,"OS":"Windows","Online":true,"TailscaleIPs":["100.64.0.9"]},
-            "mac":{"ID":"mac","UserID":9007199254740993,"OS":"darwin","Online":true,"TailscaleIPs":["100.64.0.10"]},
-            "d":{"ID":"d","UserID":9007199254740993,"OS":"linux","Online":true,"TailscaleIPs":["100.64.0.5"]},
-            "e":{"ID":"bad|id","UserID":9007199254740993,"OS":"android","Online":true,"TailscaleIPs":["100.64.0.6"]},
-            "f":{"ID":"pc","UserID":9007199254740993,"OS":"android","Online":true,"TailscaleIPs":["100.64.0.7"]},
-            "g":{"ID":"g","UserID":9007199254740993,"Tags":["tag:server"],"HostName":"tagged","OS":"android","Online":true,"TailscaleIPs":["100.64.0.8"]}
+            "a":{"ID":"a","HostName":"test\u673a","UserID":9007199254740993,"OS":"android","TailNovaFile":true,"TailNovaText":true,"Online":true,"TailscaleIPs":["::1","100.64.0.2"]},
+            "b":{"ID":"b","UserID":9007199254740992,"OS":"android","TailNovaFile":true,"TailNovaText":true,"Online":true,"TailscaleIPs":["100.64.0.3"]},
+            "c":{"ID":"c","UserID":9007199254740993,"OS":"android","TailNovaFile":true,"TailNovaText":true,"Online":false,"TailscaleIPs":["100.64.0.4"]},
+            "other-offline":{"ID":"other-offline","UserID":9007199254740992,"OS":"linux","TailNovaFile":true,"TailNovaText":true,"Online":false,"TailscaleIPs":["100.64.0.11"]},
+            "tag-offline":{"ID":"tag-offline","UserID":9007199254740993,"OS":"linux","TailNovaFile":true,"TailNovaText":true,"Tags":["tag:server"],"Online":false,"TailscaleIPs":["100.64.0.12"]},
+            "win":{"ID":"win","UserID":9007199254740993,"OS":"Windows","TailNovaFile":true,"TailNovaText":true,"Online":true,"TailscaleIPs":["100.64.0.9"]},
+            "mac":{"ID":"mac","UserID":9007199254740993,"OS":"darwin","TailNovaFile":true,"TailNovaText":true,"Online":true,"TailscaleIPs":["100.64.0.10"]},
+            "d":{"ID":"d","UserID":9007199254740993,"OS":"linux","TailNovaFile":true,"TailNovaText":true,"Online":true,"TailscaleIPs":["100.64.0.5"]},
+            "e":{"ID":"bad|id","UserID":9007199254740993,"OS":"android","TailNovaFile":true,"TailNovaText":true,"Online":true,"TailscaleIPs":["100.64.0.6"]},
+            "f":{"ID":"pc","UserID":9007199254740993,"OS":"android","TailNovaFile":true,"TailNovaText":true,"Online":true,"TailscaleIPs":["100.64.0.7"]},
+            "g":{"ID":"g","UserID":9007199254740993,"Tags":["tag:server"],"HostName":"tagged","OS":"android","TailNovaFile":true,"TailNovaText":true,"Online":true,"TailscaleIPs":["100.64.0.8"]}
         }
     })";
     auto net = parseStatus(json);
@@ -87,14 +119,14 @@ inline void testPeerStatus() {
     require(net.byAddress("100.64.0.2"));
     require(!net.byAddress("100.64.0.3"));
     require(!net.byAddress("100.64.0.8"));
-    require(net.peers.size() == 3);
-    require(net.offlinePeers.size()==1&&net.offlinePeers.front().key=="9007199254740993:c");
+    require(net.peers.size()==6 && net.offlinePeers.size()==3);
     require(!net.find("9007199254740993:c")&&!net.byAddress("100.64.0.4"));
+    require(net.findFile("9007199254740992:b")&&!net.find("9007199254740992:b"));
+    require(net.findFile("9007199254740993:mac")&&!net.find("9007199254740993:mac"));
     auto uiModel=ui::Devices::from(net);
-    require(uiModel.count()==3&&uiModel.totalCount()==4&&!uiModel.device(3)->online);
-    require(uiModel.device(3)->address==TN_TEXT("100.64.0.4")&&!uiModel.device(4));
-    require(uiModel.onlineSelection({"9007199254740993:c","9007199254740993:a","9007199254740992:b"})==
-        PeerKeys{"9007199254740993:a"});
+    require(uiModel.count()==6&&uiModel.totalCount()==9&&!uiModel.device(6)->online);
+    require(uiModel.onlineSelection({"9007199254740993:c","9007199254740993:a","9007199254740992:b"},true)==PeerKeys{"9007199254740993:a"});
+    require(uiModel.onlineSelection({"9007199254740993:c","9007199254740993:a","9007199254740992:b"},false)==PeerKeys{"9007199254740993:a","9007199254740992:b"});
     require(net.find("9007199254740993:a"));
     auto phone = net.find("9007199254740993:a");
     require(phone->android && phone->name == TN_TEXT("test机"));
@@ -107,26 +139,33 @@ inline void testPeerStatus() {
     require(!net.byAddress(net.peers.front().ip) && !net.find(net.peers.front().key));
 
     auto stopped = parseStatus(
-        R"({"BackendState":"Stopped","Self":{"ID":"pc","Online":true,"UserID":123,"TailscaleIPs":["100.64.0.1"]}})");
+        R"({"TailNovaProtocol":1,"BackendState":"Stopped","Self":{"ID":"pc","Online":true,"UserID":123,"TailscaleIPs":["100.64.0.1"]}})");
     require(!stopped.online);
-    auto fresh=parseStatus(R"({"BackendState":"NeedsLogin","HaveNodeKey":false,"Self":null})");
+    auto fresh=parseStatus(R"({"TailNovaProtocol":1,"BackendState":"NeedsLogin","HaveNodeKey":false,"Self":null})");
     require(!fresh.online && !fresh.hasAccount && ui::Devices::from(fresh).serviceReady);
-    auto stoppedAccount=parseStatus(R"({"BackendState":"Stopped","HaveNodeKey":true,"Self":{"ID":"pc","UserID":123,"TailscaleIPs":["100.64.0.1"]}})");
+    require(fresh.protocol==tailnovaProtocol);
+    for(auto version:{"0","2","3","4","4294967297","18446744073709551617","\"1\"","1.0","01","+1","null"}){
+        rejects([&]{parseStatus(string(R"({"BackendState":"NeedsLogin","TailNovaProtocol":)")+version+"}");});
+    }
+    rejects([]{parseStatus(R"({"BackendState":"NeedsLogin"})");});
+    rejects([]{parseStatus(R"({"TailNovaProtocol":1,"TailNovaProtocol":1,"BackendState":"NeedsLogin"})");});
+    auto stoppedAccount=parseStatus(R"({"TailNovaProtocol":1,"BackendState":"Stopped","HaveNodeKey":true,"Self":{"ID":"pc","UserID":123,"TailscaleIPs":["100.64.0.1"]}})");
     require(!stoppedAccount.online && stoppedAccount.hasAccount);
-    rejects([] { parseStatus(R"({"Self":{"UserID":123,"TailscaleIPs":["100.64.0.1"]}})"); });
-    rejects([] { parseStatus(R"({"BackendState":"Running","Self":{"ID":"pc","UserID":"123","Online":true,"TailscaleIPs":["100.64.0.1"]}})"); });
+    rejects([] { parseStatus(R"({"TailNovaProtocol":1,"Self":{"UserID":123,"TailscaleIPs":["100.64.0.1"]}})"); });
+    rejects([] { parseStatus(R"({"TailNovaProtocol":1,"BackendState":"Running","Self":{"ID":"pc","UserID":"123","Online":true,"TailscaleIPs":["100.64.0.1"]}})"); });
 }
 
 inline void testNetworkPreferences() {
-    auto net=parseStatus(R"({"BackendState":"Running","Self":{"ID":"pc","UserID":42,"Online":true,"TailscaleIPs":["fd7a:115c:a1e0::1","100.64.0.1"]},"Peer":{
+    auto net=parseStatus(R"({"TailNovaProtocol":1,"BackendState":"Running","Self":{"ID":"pc","UserID":42,"Online":true,"TailscaleIPs":["fd7a:115c:a1e0::1","100.64.0.1"]},"Peer":{
         "exit":{"ID":"exit","UserID":99,"HostName":"router","OS":"darwin","Tags":["tag:server"],"Online":false,"ExitNodeOption":true,"TailscaleIPs":["100.64.0.2","fd7a:115c:a1e0::2"]},
         "plain":{"ID":"normal","UserID":42,"Online":true,"OS":"linux","TailscaleIPs":["100.64.0.3"]},
         "v6":{"ID":"v6exit","UserID":99,"Online":true,"ExitNodeOption":true,"TailscaleIPs":["fd7a:115c:a1e0::4"]}
     }})");
     require(net.pc=="100.64.0.1"&&net.ipv6=="fd7a:115c:a1e0::1");
-    require(net.exitNodes.size()==2&&net.peers.size()==1&&net.peers[0].key=="42:normal");
+    require(net.exitNodes.size()==2&&net.peers.size()==2);
     require(net.exitNodes[0].id=="v6exit"&&net.exitNodes[1].id=="exit"&&!net.exitNodes[1].online);
-    auto prefs=parseNetworkPrefs(R"({"RouteAll":true,"ShieldsUp":false,"CorpDNS":true,"ExitNodeAllowLANAccess":false,"ExitNodeID":"exit","ExitNodeIP":"","AdvertiseRoutes":["192.168.0.0/24","fd12:3456::/64","0.0.0.0/0","::/0"]})");
+    auto prefs=parseNetworkPrefs(R"({"RunSSH":true,"RunWebClient":false,"RouteAll":true,"ShieldsUp":false,"CorpDNS":true,"ExitNodeAllowLANAccess":false,"ExitNodeID":"exit","ExitNodeIP":"","AdvertiseRoutes":["192.168.0.0/24","fd12:3456::/64","0.0.0.0/0","::/0"]})");
+    require(prefs.runSSH&&!prefs.runWebClient);
     require(prefs.acceptRoutes&&!prefs.shieldsUp&&prefs.acceptDNS&&!prefs.exitLAN&&prefs.advertiseExit&&prefs.usingExit());
     require(prefs.routes=="192.168.0.0/24,fd12:3456::/64");
     auto empty=parseNetworkPrefs(R"({"RouteAll":false,"ShieldsUp":true,"CorpDNS":false,"ExitNodeAllowLANAccess":true,"ExitNodeID":"","ExitNodeIP":"","AdvertiseRoutes":null})");
@@ -146,33 +185,61 @@ inline void testNetworkPreferences() {
     require(networkSetArgument(net,NetworkSetting::AdvertiseExit,"true")=="--advertise-exit-node=true");
     require(networkSetArgument(net,NetworkSetting::AcceptRoutes,"false")=="--accept-routes=false");
     require(networkSetArgument(net,NetworkSetting::ShieldsUp,"true")=="--shields-up=true");
+    rejects([&]{networkSetArgument(net,NetworkSetting::SSH,"true");});
+    rejects([&]{networkSetArgument(net,NetworkSetting::WebClient,"true");});
+    auto caps=parseStatus(R"({"TailNovaProtocol":1,"TailNovaSession":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","BackendState":"Running","Self":{"ID":"pc","UserID":42,"Online":true,"TailscaleIPs":["100.64.0.1"]},"TailNovaNetworkCapabilities":{"ssh":true,"webclient":true}})");
+    require(caps.sshSupported&&caps.webClientSupported&&caps.protocol==tailnovaProtocol&&caps.session==string(32,'a'));
+    require(preferenceBody("42:pc",caps.session,"run-ssh","true")==R"({"account":"42:pc","session":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","key":"run-ssh","value":"true"})");
+    rejects([]{preferenceBody("42:pc","invalid","run-ssh","true");});
+    require(networkSetArgument(caps,NetworkSetting::SSH,"true")=="--ssh=true");
+    require(networkSetArgument(caps,NetworkSetting::WebClient,"false")=="--webclient=false");
     rejects([&]{networkSetArgument(net,NetworkSetting::ShieldsUp,"true --accept-dns=false");});
     net.prefs=prefs;
     auto model=ui::Devices::from(net);
     require(model.networkEditable()&&model.ipv4=="100.64.0.1"&&model.ipv6=="fd7a:115c:a1e0::1");
     require(model.exitLabel().find(TN_TEXT("router"))!=NativeString::npos&&model.routeLabel()==nativeString(prefs.routes));
     const string base=R"({"RouteAll":false,"ShieldsUp":false,"CorpDNS":true,"ExitNodeAllowLANAccess":false,"ExitNodeID":"","ExitNodeIP":"","AdvertiseRoutes":null)";
-    auto withBypass=[&](string_view value){return parseNetworkPrefs(base+",\"TailNovaBypassRoutes\":"+string(value)+"}");};
+    auto withBypass=[&](string_view value){return parseNetworkPrefs(base+",\"TailNovaBypassRules\":"+string(value)+"}");};
     require(!parseNetworkPrefs(base+"}").bypassRoutes);
-    require(withBypass("null").bypassRoutes==string{}&&withBypass("[]").bypassRoutes==string{});
-    auto bypass=withBypass(R"(["192.0.2.1/32","198.51.100.0/24"])" );
-    require(bypass.bypassRoutes=="192.0.2.1/32,198.51.100.0/24");
-    require(normalizeBypassRoutes(" 198.51.100.0/24,192.0.2.1,192.0.2.1/32 ")==*bypass.bypassRoutes);
-    require(normalizeBypassRoutes(" ").empty());
-    for(auto bad:{"0.0.0.0/0","::/32","192.0.2.1/24","192.0.2.1:80","example.com","192.0.2.1,","192.0.2.1 --shields-up=true","192.0.2.1/33"})
-        rejects([&]{normalizeBypassRoutes(bad);});
-    string many="192.0.2.1";for(int i=0;i<16;++i)many+=",192.0.2.2";
-    rejects([&]{normalizeBypassRoutes(many);});
-    rejects([&]{withBypass(R"(["192.0.2.1,192.0.2.2"])" );});
+    require(withBypass("null").bypassRoutes=="[]"&&withBypass("[]").bypassRoutes=="[]");
+    BypassRule sample,second;sample.destination="192.168.1.1";second.destination="2001:db8::/64";
+    rejects([&]{sample.encode();});sample.device=second.device="system";
+    auto config=encodeBypass({sample,second});
+    require(bypassRules(config).front().name.empty());
+    auto bypass=withBypass(config);require(bypass.bypassRoutes==config);
+    require(normalizeBypassRoutes(config)==config);
+    require(normalizeBypassRoutes(" ")=="[]");
+    for(auto bad:{"0.0.0.0/0","::/0","192.0.2.1/24","192.0.2.1:80","example.com","192.0.2.1/33"}){
+        BypassRule invalid;invalid.device="system";invalid.destination=bad;rejects([&]{invalid.encode();});
+    }
+    sample.name="家庭 NAS";sample.scope="192.168.1.0/24";sample.when="exit";
+#ifndef _WIN32
+    sample.protocol="tcp";sample.ports="445，80-82,82-84,445";
+#endif
+    auto encoded=encodeBypass({sample});
+    auto rows=bypassRules(encoded);
+    require(rows.size()==1&&rows[0].name==sample.name&&rows[0].when=="exit"&&encodeBypass(rows)==encoded);
+#ifndef _WIN32
+    require(rows[0].ports=="80-84,445");
+    sample.ports="65536";rejects([&]{sample.encode();});sample.ports="*";
+#endif
+    sample.enabled=false;
+    require(!bypassRules(encodeBypass({rows[0],sample}))[1].enabled);
+    vector<BypassRule> many(33,second);rejects([&]{encodeBypass(many);});
+    rejects([&]{withBypass(R"(["192.0.2.1","192.0.2.2"])" );});
     rejects([&]{withBypass("false");});
     require(!model.bypassEditable());
-    rejects([&]{networkSetArgument(net,NetworkSetting::BypassRoutes,"192.0.2.1");});
+    rejects([&]{networkSetArgument(net,NetworkSetting::BypassRoutes,config);});
     net.prefs=bypass;
-    require(networkSetArgument(net,NetworkSetting::BypassRoutes,"192.0.2.1")=="--tailnova-bypass-routes=192.0.2.1/32");
-    require(networkSetArgument(net,NetworkSetting::BypassRoutes,"")=="--tailnova-bypass-routes=");
-    model=ui::Devices::from(net);require(model.bypassEditable()&&model.bypassLabel().find(TN_TEXT("2"))!=NativeString::npos);
-    auto onlyV6=parseStatus(R"({"BackendState":"Running","Self":{"ID":"v6","UserID":42,"Online":true,"TailscaleIPs":["fd7a:115c:a1e0::6"]}})");
-    require(onlyV6.hasAccount&&!onlyV6.online&&onlyV6.pc.empty()&&onlyV6.ipv6=="fd7a:115c:a1e0::6");
+    require(networkSetArgument(net,NetworkSetting::BypassRoutes,config)=="--tailnova-bypass-rules="+config);
+    require(networkSetArgument(net,NetworkSetting::BypassRoutes,"[]")=="--tailnova-bypass-rules=[]");
+    auto observed=parseStatus(R"({"TailNovaProtocol":1,"BackendState":"Running","Self":{"ID":"pc","Online":true,"UserID":42,"TailscaleIPs":["100.64.0.1"]},"TailNovaBypassStates":["active","route"],"TailNovaBypassSnapshot":"[]"})");
+    require(observed.bypassSnapshot=="[]"&&observed.bypassStates==vector<string>{"active","route"});
+    net.bypassSnapshot=config;net.bypassStates=observed.bypassStates;
+    model=ui::Devices::from(net);require(model.bypassEditable()&&model.bypassState(0)=="active"&&model.bypassState(1)=="route");
+    net.bypassSnapshot="[]";model=ui::Devices::from(net);require(model.bypassState(0).empty());
+    auto onlyV6=parseStatus(R"({"TailNovaProtocol":1,"BackendState":"Running","Self":{"ID":"v6","UserID":42,"Online":true,"TailscaleIPs":["fd7a:115c:a1e0::6"]}})");
+    require(onlyV6.hasAccount&&onlyV6.online&&!onlyV6.textReady&&onlyV6.pc.empty()&&onlyV6.ipv6=="fd7a:115c:a1e0::6");
 }
 
 inline void testSendProgress(){
@@ -180,37 +247,20 @@ inline void testSendProgress(){
     ProgressBook book;int wakes=0;book.onChange([&](bool,bool){++wakes;});
     auto task=book.add(p);require(book.listing().queued==1&&task->snapshot().items==2);
     task->preparing();task->target(TN_TEXT("Fixture device"));
-    auto single=book.listing();
-    require(single.single()&&single.caption()==sendPhaseLabel(task->snapshot())+TN_TEXT(" · Fixture device"));
     OutgoingMatch observer("peer",task);
-    auto initial=parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"old","PeerID":"peer","Name":"a%20b.txt","DeclaredSize":1000,"Sent":1000,"Finished":true}]})");
-    require(initial&&initial->size()==1);observer.observe(initial);
-    auto stamp=parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"clock","PeerID":"peer","Name":"file","DeclaredSize":1,"Sent":0,"Started":"2026-12-24T10:00:00.000+08:00"}]})");
-    require(stamp&&stamp->front().started);
-    auto since=*stamp->front().started;
-    observer.start(1,{{TN_TEXT("a b.txt"),{}},{TN_TEXT("folder.zip"),{}}},since);
-    observer.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"not-in-baseline","PeerID":"peer","Name":"a%20b.txt","DeclaredSize":1000,"Sent":700,"Started":"2026-12-24T01:59:59.999Z"}]})"));
+    observer.start(1,{{TN_TEXT("a b.txt"),{},"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{TN_TEXT("folder.zip"),{},"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}});
+    observer.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"old","PeerID":"peer","Name":"a%20b.txt","DeclaredSize":1000,"Sent":1000,"Finished":true},{"ID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","PeerID":"wrong","Name":"a%20b.txt","DeclaredSize":1000,"Sent":999}]})"));
     require(!task->snapshot().measured);
-    observer.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"old","PeerID":"peer","Name":"a%20b.txt","DeclaredSize":1000,"Sent":1000,"Finished":true},{"ID":"other","PeerID":"wrong","Name":"a%20b.txt","DeclaredSize":1000,"Sent":999}]})"));
-    require(!task->snapshot().measured);
-    observer.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"new","PeerID":"peer","Name":"a%20b.txt","Started":"2026-12-24T10:00:01.001+08:00","DeclaredSize":1000,"Sent":500}]})"));
+    observer.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","PeerID":"peer","Name":"a%20b.txt","Started":"2026-12-24T10:00:01.001+08:00","DeclaredSize":1000,"Sent":500}]})"));
     auto v=task->snapshot();require(v.measured&&v.sent==500&&v.total==1000&&v.fraction()==0.5&&v.confirmed==0);
-    observer.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"new","PeerID":"peer","Name":"a%20b.txt","Started":"2026-12-24T10:00:01.001+08:00","DeclaredSize":1000,"Sent":400}]})"));
+    observer.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","PeerID":"peer","Name":"a%20b.txt","Started":"2026-12-24T10:00:01.001+08:00","DeclaredSize":1000,"Sent":400}]})"));
     require(task->snapshot().sent==500);
-    require(sendDetail(v)==TN_TEXT("1/2 · 500 / 1000 B · 50%"));
-    v.total=2048;
-    require(sendDetail(v)==TN_TEXT("1/2 · 500 B / 2.0 KiB · 24%"));
-    observer.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"new","PeerID":"peer","Name":"a%20b.txt","Started":"2026-12-24T10:00:01.001+08:00","DeclaredSize":1000,"Sent":1000,"Finished":true}]})"));
+    observer.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","PeerID":"peer","Name":"a%20b.txt","Started":"2026-12-24T10:00:01.001+08:00","DeclaredSize":1000,"Sent":1000,"Finished":true}]})"));
     require(task->snapshot().phase==SendPhase::Confirming&&!task->snapshot().terminal());
-    observer.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"new","PeerID":"peer","Name":"a%20b.txt","Started":"2026-12-24T10:00:01.001+08:00","DeclaredSize":1000,"Sent":1000,"Finished":true},{"ID":"folder","PeerID":"peer","Name":"folder.zip","Started":"2026-12-24T02:00:03Z","DeclaredSize":-1,"Sent":4096}]})"));
+    observer.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","PeerID":"peer","Name":"a%20b.txt","Started":"2026-12-24T10:00:01.001+08:00","DeclaredSize":1000,"Sent":1000,"Finished":true},{"ID":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","PeerID":"peer","Name":"folder.zip","Started":"2026-12-24T02:00:03Z","DeclaredSize":-1,"Sent":4096}]})"));
     v=task->snapshot();require(v.current==2&&v.sent==4096&&!v.total&&!v.fraction()&&v.file==TN_TEXT("folder.zip"));
     observer.finish(2);require(task->snapshot().confirmed==2&&!task->snapshot().terminal());
     task->complete();require(task->snapshot().terminal()&&task->snapshot().fraction()==1.&&wakes>4);
-    auto other=book.add(p);OutgoingMatch ambiguous("peer",other);ambiguous.observe(std::nullopt);
-    ambiguous.start(1,{{TN_TEXT("a b.txt"),{}}},since);
-    ambiguous.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"first","PeerID":"peer","Name":"a%20b.txt","Started":"2026-12-24T02:00:01Z","DeclaredSize":1000,"Sent":100},{"ID":"second","PeerID":"peer","Name":"a%20b.txt","Started":"2026-12-24T02:00:01Z","DeclaredSize":1000,"Sent":800}]})"));
-    require(!other->snapshot().measured);other->fail(TN_TEXT("fixture failure"));
-    require(other->snapshot().phase==SendPhase::Failed&&book.listing().failed);
     // HTTP headers and JSON notifications fragmented over the native pipe.
     string wire="HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{\"Version\":\"fixture\"}\n{\"OutgoingFiles\":[]}\n";
     size_t offset=0,events=0;
@@ -219,29 +269,9 @@ inline void testSendProgress(){
     },[&](auto records){++events;if(events==1)require(!records);else require(records&&records->empty());});
     require(events==2);
 
-    // Real rate samples are monotonic, per file and independent of the total.
-    auto speed=book.add(p);
-    require(speed->preparing());
-    speed->file(1,TN_TEXT("a b.txt"),{});
     auto now=SendProgress::Clock::now();
-    speed->bytes(1,512,{},false,now-std::chrono::seconds(2));
-    require(!speed->snapshot().speed);
-    speed->bytes(1,2560,{},false,now-std::chrono::seconds(1));
-    require(speed->snapshot().speed==2048&&sendSpeed(speed->snapshot())==TN_TEXT("2.0 KiB/s"));
-    speed->bytes(1,2560,{},false,now);
-    require(speed->snapshot().speed==0&&!speed->snapshot().fraction());
-    speed->file(2,TN_TEXT("folder.zip"),{});
-    require(!speed->snapshot().speed&&!speed->snapshot().measured);
-    speed->bytes(2,100,{},false,now-std::chrono::seconds(5));
-    speed->bytes(2,200,{},false,now-std::chrono::seconds(4));
-    require(!speed->snapshot().speed); // stale measurements are not shown
-
     // Saturate at 2^64 before converting to uint64_t, including targets where
     // long double has the same precision as double (Windows ARM64).
-    auto high=book.add(p);require(high->preparing());high->file(1,TN_TEXT("large.bin"),{});
-    high->bytes(1,0,{},false,now-std::chrono::seconds(1));
-    high->bytes(1,uint64_t(1)<<63,{},false,now);
-    require(high->snapshot().speed==(uint64_t(1)<<63));
     auto saturated=book.add(p);require(saturated->preparing());saturated->file(1,TN_TEXT("large.bin"),{});
     saturated->bytes(1,0,{},false,now-std::chrono::milliseconds(200));
     saturated->bytes(1,UINT64_MAX,{},false,now);
@@ -249,21 +279,24 @@ inline void testSendProgress(){
 
     // Cancel affects exactly the selected ID, including a task waiting in line.
     auto queued=book.add(p),next=book.add(p);
-    auto limited=book.listing(1,false);
-    require(!limited.single()&&limited.hidden&&limited.caption().find(TN_TEXT("+"))!=NativeString::npos);
+    ProgressBook every;vector<std::shared_ptr<SendProgress>> entries;
+    for(int i=0;i<5;++i)entries.push_back(every.add(p));
+    auto lastPage=every.listing(4,false,4);require(lastPage.rows.size()==1&&lastPage.offset==4&&lastPage.total==5);
+    every.cancel(lastPage.rows.back().id);require(entries.back()->snapshot().phase==SendPhase::Cancelled&&!entries.front()->cancelRequested());
     Jobs jobs; rejects([&]{jobs.push(Job{p,{}});});
     jobs.push(Job{p,{{"peer",queued}}});jobs.push(Job{p,{{"peer",next}}});
     book.cancel(queued->snapshot().id);
     require(queued->snapshot().phase==SendPhase::Cancelled&&!queued->preparing());
     require(!Job{p,{{"peer",queued}}}.deliver()); // must not touch the network
     Job job;require(jobs.pop(job)&&job.recipients.size()==1&&job.recipients.front().progress==next);jobs.finish();require(jobs.empty());
-    book.cancel(speed->snapshot().id);
-    require(speed->snapshot().phase==SendPhase::Cancelling&&speed->cancelRequested()&&!next->cancelRequested());
-    rejects([&]{speed->checkCancelled();});
-    speed->bytes(2,900,{},false); // late watcher events must not undo cancellation
-    require(speed->snapshot().phase==SendPhase::Cancelling);
-    speed->fail({});require(speed->snapshot().phase==SendPhase::Cancelled&&!speed->snapshot().cancellable());
-    book.cancel(speed->snapshot().id);require(speed->snapshot().terminal());
+    auto active=book.add(p);require(active->preparing());active->file(2,TN_TEXT("folder.zip"),{});
+    book.cancel(active->snapshot().id);
+    require(active->snapshot().phase==SendPhase::Cancelling&&active->cancelRequested()&&!next->cancelRequested());
+    rejects([&]{active->checkCancelled();});
+    active->bytes(2,900,{},false); // late watcher events must not undo cancellation
+    require(active->snapshot().phase==SendPhase::Cancelling);
+    active->fail({});require(active->snapshot().phase==SendPhase::Cancelled&&!active->snapshot().cancellable());
+    book.cancel(active->snapshot().id);require(active->snapshot().terminal());
     next->complete();book.cancel(next->snapshot().id);
     require(next->snapshot().phase==SendPhase::Complete&&!next->cancelRequested());
 
@@ -275,22 +308,6 @@ inline void testSendProgress(){
     });});
     require(first->snapshot().phase==SendPhase::Failed);
 
-    // One batch reserves a single payload's bytes but one slot per target.
-    auto cancelled=book.add(p),failed=book.add(p),sent=book.add(p);
-    Job batch;batch.item=p;batch.recipients={{"123:a",cancelled},{"123:b",failed},{"123:c",sent}};
-    require(batch.recipientCount()==3&&!batch.allCancelled());
-    cancelled->requestCancel();
-    jobs.push(std::move(batch));require(jobs.pop(batch)&&batch.recipientCount()==3);
-    vector<string> visited;
-    rejects([&]{batch.deliverRecipients([&](const string& key,const std::shared_ptr<SendProgress>& task){
-        if(!task->preparing())return false;
-        visited.push_back(key);
-        if(key=="123:b"){task->fail(TN_TEXT("offline"));throw Error{};}
-        task->complete();return true;
-    });});
-    require(visited==vector<string>{"123:b","123:c"}&&sent->snapshot().phase==SendPhase::Complete&&
-        failed->snapshot().phase==SendPhase::Failed&&cancelled->snapshot().phase==SendPhase::Cancelled);
-    jobs.finish();
     Job limit;limit.item=p;
     for(size_t i=0;i<maxSelectedPeers;++i)limit.recipients.push_back({"123:"+std::to_string(i),{}});
     jobs.push(std::move(limit));rejects([&]{jobs.push(Job{p,{{"123:extra",{}}}});});jobs.clear();

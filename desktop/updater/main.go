@@ -42,12 +42,15 @@ type Feed struct {
 	Repo, Status, Version string
 	Revision              int
 	Assets                map[string]Asset
+	Protocol              int
+	Signature             string
 }
 type Seed struct {
 	Lock     struct{ Version string }
 	Target   []string
 	SHA256   map[string]string
 	Revision int
+	Protocol int
 }
 type Version struct {
 	Version  string
@@ -79,8 +82,11 @@ func (f Feed) release() (Version, Asset, string, error) {
 	if f.Status == "unpublished" {
 		return v, a, "", nil
 	}
-	if f.Status != "published" || !v.valid() || f.Revision < 1 || !ok || !hash.MatchString(a.SHA256) || a.Size <= 0 || a.Size > limit {
+	if f.Status != "published" || f.Protocol != coreProtocol || !v.valid() || f.Revision < 1 || !ok || !hash.MatchString(a.SHA256) || a.Size <= 0 || a.Size > limit {
 		return v, a, "", errors.New("invalid desktop core release metadata")
+	}
+	if err := verifyFeed(f); err != nil {
+		return v, a, "", err
 	}
 	name := fmt.Sprintf("tailnova-core-%s-v%s-r%d.zip", k, v.Version, v.Revision)
 	return v, a, "https://github.com/" + repo + "/releases/download/core/" + name, nil
@@ -100,7 +106,7 @@ func loadSeed(dir string) (s Seed, v Version, err error) {
 		return s, v, e
 	}
 	v = Version{s.Lock.Version, s.Revision}
-	if !v.valid() || len(s.Target) != 2 || s.Target[0] != runtime.GOOS || s.Target[1] != runtime.GOARCH {
+	if s.Protocol != coreProtocol || !v.valid() || len(s.Target) != 2 || s.Target[0] != runtime.GOOS || s.Target[1] != runtime.GOARCH {
 		return s, v, errors.New("core seed version or platform mismatch")
 	}
 	return s, v, nil
@@ -439,7 +445,7 @@ func privateHealth(root string, stillSelected func() error) error {
 	if e != nil {
 		return e
 	}
-	return waitDaemon(filepath.Join(root, "core", files()[0]), expected.Version+"-TailNova", stillSelected)
+	return waitDaemon(filepath.Join(root, "core", files()[0]), expected.Version+"-TailNova-ABI1", stillSelected)
 }
 func health(root string) error       { return privateHealth(root, nil) }
 func update(root, flag string) error { return runUpdate(root, flag, platformService{root}, lockRoot) }

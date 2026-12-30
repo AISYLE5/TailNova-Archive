@@ -19,13 +19,17 @@ final class ClipboardPanel {
 	private final Activity activity;
 	private final Consumer<SendService.Job> started;
 	private final Supplier<List<Api.Peer>> targets;
+	private final Supplier<String> account, session;
+	private final java.util.function.IntSupplier selectedCount;
 	private final BiConsumer<List<Uri>, Boolean> files;
 	private String sharedText;
 
-	ClipboardPanel(Activity activity, Supplier<List<Api.Peer>> targets, BiConsumer<List<Uri>, Boolean> files, Consumer<SendService.Job> started) {
+	ClipboardPanel(Activity activity, Supplier<String> account, Supplier<String> session, Supplier<List<Api.Peer>> targets,
+			java.util.function.IntSupplier selectedCount, BiConsumer<List<Uri>, Boolean> files, Consumer<SendService.Job> started) {
 		this.activity = activity;
 		this.started = started;
 		this.targets = targets;
+		this.account = account; this.session = session; this.selectedCount = selectedCount;
 		this.files = files;
 	}
 
@@ -33,8 +37,7 @@ final class ClipboardPanel {
 	private void toast(String text) { Snack.show(activity, text); }
 
 	private EditText clipInput;
-	private SendService.Job submitted;
-	private String submittedText;
+	private final java.util.Map<String, String> submitted = new java.util.HashMap<>();
 
 	void attach(LinearLayout panel) {
 		if (clipInput == null) {
@@ -45,6 +48,7 @@ final class ClipboardPanel {
 			clipInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT
 					| android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
 					| android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+			clipInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(ClipRequest.LIMIT)});
 			clipInput.setMinLines(2);
 			clipInput.setMaxLines(6);
 			clipInput.setGravity(Gravity.TOP | Gravity.START);
@@ -82,6 +86,9 @@ final class ClipboardPanel {
 		panel.addView(buttons);
 	}
 
+	String draftText() { return clipInput == null ? sharedText : clipInput.getText().toString(); }
+	void restoreDraft(String text) { sharedText = text; }
+
 	void acceptSharedText(String text) {
 		if (text == null || text.trim().isEmpty()) return;
 		if (!ClipRequest.validText(text)) { toast(activity.getString(R.string.clip_size)); return; }
@@ -106,6 +113,7 @@ final class ClipboardPanel {
 			}
 			CharSequence value = data == null || data.getItemCount() == 0 ? null : data.getItemAt(0).getText();
 			if (value != null && value.length() > 0) {
+				if (value.length() > ClipRequest.LIMIT) { toast(activity.getString(R.string.clip_size)); return; }
 				String text = value.toString();
 				if (!ClipRequest.validText(text)) {
 					toast(activity.getString(R.string.clip_size));
@@ -120,12 +128,9 @@ final class ClipboardPanel {
 	}
 
 	private void sendClipboard() {
-		if (SendService.busy()) { toast(activity.getString(R.string.send_progress_title)); return; }
 		List<Api.Peer> selected = targets.get();
-		boolean eligible = false;
-		for (Api.Peer peer : selected) if (peer.online && ClipRequest.clipboardPeer(peer.os)) eligible = true;
-		if (!eligible) {
-			toast(activity.getString(R.string.clip_choose));
+		if (selected.isEmpty() || account.get().isEmpty()) {
+			toast(activity.getString(R.string.send_no_eligible_text));
 			return;
 		}
 		String text = clipInput.getText().toString();
@@ -133,21 +138,22 @@ final class ClipboardPanel {
 			toast(activity.getString(R.string.clip_size));
 			return;
 		}
-		SendService.Job job = SendService.text(activity, selected, text);
+		SendService.Job job = SendService.text(activity, account.get(), session.get(), selected, text);
 		if (job == null) {
-			toast(activity.getString(R.string.send_background_unavailable));
+			toast(activity.getString(R.string.send_queue_full));
 			return;
 		}
-		submitted = job;
-		submittedText = text;
+		int skipped = selectedCount.getAsInt() - selected.size();
+		if (skipped > 0) toast(activity.getString(R.string.send_skipped_targets, skipped));
+		submitted.put(job.id, text);
 		started.accept(job);
 	}
 
+	void reconcile() { submitted.keySet().removeIf(id -> SendService.find(id) == null); }
+
 	void complete(SendService.Job job, SendService.State state) {
-		if (job != submitted) return;
-		if (state.success && clipInput != null && submittedText != null && submittedText.contentEquals(clipInput.getText()))
-			clipInput.setText("");
-		submitted = null;
-		submittedText = null;
+		String text = submitted.remove(job.id);
+		if (state.success && job.account.equals(account.get()) && job.session.equals(session.get()) && clipInput != null && text != null
+				&& text.contentEquals(clipInput.getText())) clipInput.setText("");
 	}
 }

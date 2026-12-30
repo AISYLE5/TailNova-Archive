@@ -4,6 +4,8 @@ package com.aisyle.tailnova;
 import android.app.Activity;
 import android.content.Intent;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.widget.ImageView;
@@ -19,7 +21,7 @@ public final class BypassActivity extends Activity {
 	private static final String INDEX = "index";
 	private static final String SNAPSHOT = "snapshot";
 	private static final String LIST = "list";
-	private BypassScreen list;
+	private BypassScreen list, editor;
 
 	static void openList(Activity activity) {
 		start(activity, new Intent(activity, BypassActivity.class).putExtra(LIST, true));
@@ -72,7 +74,7 @@ public final class BypassActivity extends Activity {
 		bar.setPadding(dp(8), dp(8), dp(12), dp(8));
 		ImageView back = icon(R.drawable.ic_chevron, R.string.bypass_back);
 		back.setRotation(180);
-		back.setOnClickListener(v -> finish());
+		back.setOnClickListener(v -> onBackPressed());
 		bar.addView(back);
 		TextView title = Ui.label(this, getTitle(), 21f, Theme.text);
 		title.setTypeface(null, android.graphics.Typeface.BOLD);
@@ -99,7 +101,8 @@ public final class BypassActivity extends Activity {
 			LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(54));
 			lp.setMargins(dp(20), dp(12), dp(20), dp(16));
 			page.addView(save, lp);
-			if (!BypassScreen.mountEditor(this, rows, save, snapshot, index)) {
+			editor = BypassScreen.mountEditor(this, rows, save, snapshot, index);
+			if (editor == null) {
 				finish();
 				return;
 			}
@@ -111,9 +114,37 @@ public final class BypassActivity extends Activity {
 		}
 	}
 
+	@SuppressWarnings("deprecation")
+	@Override public void onBackPressed() {
+		if (editor != null) editor.back();
+		else finish();
+	}
+
+	private final Handler main = new Handler(Looper.getMainLooper());
+	private StatusMonitor statusWatch;
+	private String lastVersion;
+
 	@Override protected void onResume() {
 		super.onResume();
-		if (list != null) list.load();
+		if (list == null) return;
+		lastVersion = null;
+		list.load();
+		statusWatch = new StatusMonitor(main, new StatusMonitor.Listener() {
+			@Override public void updated(JSONObject status) {
+				String version = status.optString("session") + ":" + status.optString("bypassScope") +
+						":" + status.optLong("bypassGeneration") + ":" + status.optString("daemon");
+				if (version.equals(lastVersion)) return;
+				lastVersion = version;
+				list.load();
+			}
+			@Override public void failed(Exception error) { list.load(); }
+		});
+		statusWatch.start();
+	}
+
+	@Override protected void onPause() {
+		if (statusWatch != null) { statusWatch.stop(); statusWatch = null; }
+		super.onPause();
 	}
 
 	@SuppressWarnings("deprecation")

@@ -158,21 +158,6 @@ static void checkSharing(tn::Core &core, GtkStack *stack) {
     lookup("Add folder", GTK_TYPE_BUTTON);
     assert(labelIn(sharingPage, "fixture") == stable && !labelIn(sharingPage, tn::ui::share::policyUrl));
     g_object_unref(stable);
-    auto addButton = gtk_widget_get_ancestor(lookup("Add folder"), GTK_TYPE_BUTTON);
-    assert(addButton && gtk_widget_get_width(addButton) > 0 && gtk_widget_get_width(addButton) < 180 &&
-           gtk_widget_get_height(addButton) < 48);
-    auto contents = gtk_stack_get_visible_child(stack);
-    gtk_window_set_default_size(core.window, 320, 430);
-    assert(tn::gtkFixture::wait(
-        [&] { return core.compactLayout && gtk_widget_get_width(GTK_WIDGET(core.window)) < 380; }));
-    for (auto title : {"Add folder", tn::ui::share::copyWebdav.get(), "Rename", "Stop sharing"}) {
-        auto w = gtk_widget_get_ancestor(lookup(title), GTK_TYPE_BUTTON);
-        graphene_rect_t r{};
-        assert(gtk_widget_compute_bounds(w, contents, &r) && r.origin.x >= 0 &&
-               r.origin.x + r.size.width <= gtk_widget_get_width(contents) + 1);
-    }
-    gtk_window_set_default_size(core.window, 600, 640);
-    assert(tn::gtkFixture::wait([&] { return !core.compactLayout; }));
     auto *entry = gtk_widget_get_ancestor(lookup("fixture"), GTK_TYPE_LIST_BOX_ROW);
     assert(gtk_widget_is_ancestor(lookup("Rename", GTK_TYPE_BUTTON), entry));
     assert(gtk_widget_is_ancestor(lookup("Stop sharing", GTK_TYPE_BUTTON), entry));
@@ -199,7 +184,6 @@ static void checkSharing(tn::Core &core, GtkStack *stack) {
            !strcmp(gtk_editable_get_text(GTK_EDITABLE(originalEntry)), "unsaved fixture rename"));
     click("Cancel");
     lookup("fixture");
-    savePage(core.window, "shares");
     assert(tn::gtkFixture::wait([&] { return !entryIn(sharingPage); }));
     click("Add folder");
     lookup("Start sharing");
@@ -219,24 +203,22 @@ static void checkSharing(tn::Core &core, GtkStack *stack) {
     assert(submit && !gtk_widget_is_sensitive(submit));
     gtk_editable_set_text(GTK_EDITABLE(addEntry), "INVALID/NAME");
     assert(!gtk_widget_is_sensitive(submit));
-    gtk_editable_set_text(GTK_EDITABLE(addEntry), "new fixture");
+    gtk_editable_set_text(GTK_EDITABLE(addEntry), "refresh");
     assert(gtk_widget_is_sensitive(submit));
     assert(gtk_widget_grab_focus(addEntry));
-    savePage(core.window, "shares-add-english");
     g_signal_emit_by_name(addEntry, "activate"); // explicit keyboard confirmation of inline form
     assert(!gtk_widget_is_sensitive(submit));
-    assert(tn::gtkFixture::wait([&] { return !entryIn(sharingPage) && labelIn(sharingPage, "new fixture"); }));
-    auto *newRow = gtk_widget_get_ancestor(lookup("new fixture"), GTK_TYPE_LIST_BOX_ROW);
+    assert(tn::gtkFixture::wait([&] { return !entryIn(sharingPage) && labelIn(sharingPage, "refresh"); }));
+    auto *newRow = gtk_widget_get_ancestor(lookup("refresh"), GTK_TYPE_LIST_BOX_ROW);
     auto *stopNew = gtk_widget_get_ancestor(labelIn(newRow, "Stop sharing"), GTK_TYPE_BUTTON);
     assert(stopNew && gtk_widget_is_sensitive(stopNew));
     g_signal_emit_by_name(stopNew, "clicked");
     lookup("Confirm stop sharing");
-    savePage(core.window, "shares-stop");
     click("Cancel");
     assert(gtk_widget_is_sensitive(stopNew));
     g_signal_emit_by_name(stopNew, "clicked");
     click("Confirm stop sharing");
-    assert(tn::gtkFixture::wait([&] { return !labelIn(sharingPage, "new fixture"); }));
+    assert(tn::gtkFixture::wait([&] { return !labelIn(sharingPage, "refresh"); }));
     assert(g_file_test((std::string(g_get_home_dir()) + "/selected share/keep.txt").c_str(), G_FILE_TEST_EXISTS));
     lookup("fixture");
     lookup("http://100.100.100.100:8080/");

@@ -64,10 +64,7 @@ public class ReceiveNotifier extends android.app.Activity {
 		channel.enableVibration(true);
 		nm.createNotificationChannel(channel);
 
-		Intent open = ReceiveFolderOpener.openIntent(ctx);
-		if (open == null) {
-			open = new Intent(ctx, MainActivity.class);
-		}
+		Intent open = new Intent(ctx, MainActivity.class).setAction("com.aisyle.tailnova.OPEN_INBOX");
 		open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
 		PendingIntent pi = PendingIntent.getActivity(ctx, 0, open,
 				PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);

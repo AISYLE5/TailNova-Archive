@@ -13,6 +13,7 @@
         if(id!=accountId)confirmLogout=false;
         if (editing && id!=recordId) cancelEdit();
         try {
+            if(bypassOpen&&id<0){bypassAction(id);return;}
             if(id>=firstId){
                 if(page!=ui::Page::Home||mode!=SendMode::Checked)return;
                 auto d=model.device(id-firstId);if(!d)return;
@@ -22,7 +23,7 @@
                     if(checked&&!fixture)notify(tr(L"勾选设备数量已达上限。",L"The recipient selection limit has been reached."));
                     return;
                 }
-                if(!fixture)setSelectedPeers(next);
+                if(!fixture)setSelectedPeers(model.identity,next);
                 selection=std::move(next);focus=id;animate(id,checked);repaint();return;
             }
             focus=id;
@@ -30,13 +31,13 @@
             switch (id) {
             case settingsId:switchPage(ui::Page::Settings);focus=accountId;ensureVisible(0,ui::groupTitleHeight+ui::sectionTop+ui::rowHeight(ui::rowFor(ui::Control::Account),compact));break;
             case filesId:
-                if(!fixture&&sendActionAvailable())chooseFilesAndSend(hwnd);
+                if(!fixture&&sendActionAvailable())chooseFilesAndSend(hwnd,{model.identity,model.session});
                 break;
             case clipboardId:
 #ifdef TN_RESIZE_TEST
                 if(fixture&&sendActionAvailable()){verifyClipboardBatchDispatch(mode,selection);++fixtureClipboardVerified;break;}
 #endif
-                if(!fixture&&sendActionAvailable())requestClipboardSend();
+                if(!fixture&&sendActionAvailable())requestClipboardSend(false,{model.identity,model.session});
                 break;
             case modeChooseId: case modeCheckedId:{
                 auto next=id==modeChooseId?SendMode::ChooseEachTime:SendMode::Checked;
@@ -47,7 +48,7 @@
                 if(page!=ui::Page::Home||(id==copyStopId&&!conflictAdviceVisible())||
                     (id==copyStartId&&!conflictAdviceVisible()&&!coreStartAdviceVisible()))break;
                 wstring command=id==copyStopId?ui::stopOfficialCommand:ui::startCoreCommand;
-                if(fixture)fixtureCommand=command;else putClipboard(hwnd,command);
+                if(!fixture)putClipboard(hwnd,command);
                 copiedCommand=id;break;
             }
             case progressId: if(!fixture)requestSendProgress();break;
@@ -69,21 +70,37 @@
             case accountId: {
                 if(netEdit)break;
                 if (accountProcess || !model.serviceReady) break;
-                if (activeBackend()!=Backend::Private) break;
                 if(model.signedIn){
-                    if(!confirmLogout || logoutAccount!=model.accountEmail){confirmLogout=true;logoutAccount=model.accountEmail;break;}
+                    if(!validPeerKey(model.identity)||!validSession(model.session))break;
+                    if(!confirmLogout||logoutIdentity!=model.identity||logoutSession!=model.session){
+                        confirmLogout=true;logoutAccount=model.accountEmail;logoutIdentity=model.identity;logoutSession=model.session;break;
+                    }
                     confirmLogout=false;
+#ifdef TN_RESIZE_TEST
+                    if(fixture)break; // A failing confirmation fixture must never perform logout.
+#endif
+                    accountThread=true;
+                    accountProcess=worker([id=logoutIdentity,session=logoutSession]{runBoundLogout(id,session);});
+                }else{
+#ifdef TN_RESIZE_TEST
+                    if(fixture)break;
+#endif
+                    auto exe=known(FOLDERID_ProgramFiles)+L"\\TailNova\\bin\\tailnova.exe";
+                    auto p=launch(exe,L"--tailnova-gui-account login",true);
+                    accountThread=false;accountProcess=std::move(p.process);
                 }
-                auto exe=known(FOLDERID_ProgramFiles)+L"\\TailNova\\bin\\tailnova.exe";
-                auto p=launch(exe,model.signedIn?L"--tailnova-gui-account logout":L"--tailnova-gui-account login",true);
-                accountProcess=std::move(p.process);
                 SetTimer(hwnd,42,300,nullptr);
                 break;
             }
             case recordId: changeKey();break;
             case receiveDirId: {
+                if(receiveDirProcess)break;
                 auto folder=chooseFolder();
-                if (!folder.empty() && folder!=recvPath) { setReceiveDir(utf8(folder)); recvPath=folder; }
+                if(!folder.empty()&&folder!=recvPath){
+                    pendingReceiveDir=folder;
+                    receiveDirProcess=worker([folder]{setReceiveDir(utf8(folder));});
+                    SetTimer(hwnd,45,200,nullptr);
+                }
                 break;
             }
             case autostartId:{
@@ -101,7 +118,9 @@
         repaint();
     }
     bool key(int k) {
+        if(k==VK_TAB&&ruleForm)return ruleTab(GetKeyState(VK_SHIFT)<0);
         if (k==VK_ESCAPE) {
+            if(bypassOpen){bypassAction(-1);return true;}
             if(confirmLogout){confirmLogout=false;repaint();return true;}
             if (editing) { cancelEdit(); repaint(); return true; }
             return false;

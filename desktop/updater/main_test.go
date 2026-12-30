@@ -5,7 +5,10 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,31 +55,45 @@ func fixture(t *testing.T) (string, string) {
 	}
 	return r, filepath.Join(r, "next")
 }
-func TestSwap(t *testing.T) {
-	for _, live := range []bool{true, false} {
-		r, n := fixture(t)
-		s := &fake{live: live}
-		if e := swap(r, n, s); e != nil {
-			t.Fatal(e)
-		}
-		b, _ := os.ReadFile(filepath.Join(r, "core", "identity"))
-		if string(b) != "next" || s.live != live || s.starts != s.stops || (!live && s.starts != 0) {
-			t.Fatal(s, string(b))
-		}
-	}
-}
-func TestRollback(t *testing.T) {
-	r, n := fixture(t)
-	s := &fake{live: true, fail: true}
-	if e := swap(r, n, s); e == nil {
-		t.Fatal("accepted broken core")
-	}
-	b, _ := os.ReadFile(filepath.Join(r, "core", "identity"))
-	if string(b) != "core" || !s.live || s.starts != 2 || s.stops != 2 {
-		t.Fatal(s, string(b))
-	}
-	if _, e := os.Stat(filepath.Join(r, ".core-was-running")); !os.IsNotExist(e) {
-		t.Fatal("rollback left transaction")
+func TestCoreTransaction(t *testing.T) {
+	for _, c := range []struct {
+		name                    string
+		live, fail, interrupted bool
+		want                    string
+		starts, stops           int
+	}{
+		{"running", true, false, false, "next", 1, 1},
+		{"stopped", false, false, false, "next", 0, 0},
+		{"rollback", true, true, false, "core", 2, 2},
+		{"interrupted", true, false, true, "core", 1, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, n := fixture(t)
+			svc := &fake{live: c.live, fail: c.fail}
+			var err error
+			if c.interrupted {
+				svc.live = false
+				write(t, filepath.Join(r, ".core-was-running"), []byte("true"))
+				if err = os.Rename(filepath.Join(r, "core"), filepath.Join(r, ".core-previous")); err != nil {
+					t.Fatal(err)
+				}
+				err = recoverCore(r, svc)
+			} else {
+				err = swap(r, n, svc)
+			}
+			if (err != nil) != c.fail {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(filepath.Join(r, "core", "identity"))
+			if err != nil || string(b) != c.want || svc.live != c.live || svc.starts != c.starts || svc.stops != c.stops {
+				t.Fatal(string(b), err, svc)
+			}
+			for _, name := range []string{".core-was-running", ".core-previous"} {
+				if _, err = os.Stat(filepath.Join(r, name)); !os.IsNotExist(err) {
+					t.Fatal("transaction retained", name, err)
+				}
+			}
+		})
 	}
 }
 
@@ -141,17 +158,6 @@ func TestConflictCommitAndRecover(t *testing.T) {
 	}
 }
 
-func TestInterrupted(t *testing.T) {
-	r, _ := fixture(t)
-	s := &fake{}
-	write(t, filepath.Join(r, ".core-was-running"), []byte("true"))
-	if e := os.Rename(filepath.Join(r, "core"), filepath.Join(r, ".core-previous")); e != nil {
-		t.Fatal(e)
-	}
-	if e := recoverCore(r, s); e != nil || !s.live {
-		t.Fatal(e, s)
-	}
-}
 func TestArchiveBoundary(t *testing.T) {
 	for _, n := range []string{"../escape", "extra", "tailscale/../state"} {
 		p := t.TempDir()
@@ -169,7 +175,7 @@ func TestArchiveBoundary(t *testing.T) {
 }
 func TestChannel(t *testing.T) {
 	k := runtime.GOOS + "-" + runtime.GOARCH
-	f := Feed{1, repo, "published", "1.106.6", 1, map[string]Asset{k: {1, strings.Repeat("a", 64)}}}
+	f := signedTestFeed(t, Feed{Schema: 1, Repo: repo, Status: "published", Version: "1.106.6", Revision: 1, Assets: map[string]Asset{k: {1, strings.Repeat("a", 64)}}, Protocol: coreProtocol})
 	n, _, addr, e := f.release()
 	if e != nil || !strings.Contains(addr, "/releases/download/core/tailnova-core-"+k+"-v1.106.6-r1.zip") || !n.after(Version{"1.106.6", 0}) || n.after(Version{"1.110.0", 0}) {
 		t.Fatal(addr, e)
@@ -191,7 +197,17 @@ func TestChannel(t *testing.T) {
 type wire func(*http.Request) (*http.Response, error)
 
 func (w wire) RoundTrip(q *http.Request) (*http.Response, error) { return w(q) }
+func signedTestFeed(t *testing.T, f Feed) Feed {
+	t.Helper()
+	old := releasePublicKey
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	releasePublicKey = hex.EncodeToString(pub)
+	t.Cleanup(func() { releasePublicKey = old })
+	f.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, feedSigningBytes(f)))
+	return f
+}
 func channel(t *testing.T, f Feed, data []byte) *int {
+	f = signedTestFeed(t, f)
 	t.Helper()
 	calls := 0
 	old := httpClient
@@ -214,11 +230,11 @@ func channel(t *testing.T, f Feed, data []byte) *int {
 func base(t *testing.T, v string) (string, Feed) {
 	r := t.TempDir()
 	os.Mkdir(filepath.Join(r, "core"), 0755)
-	s := Seed{Target: []string{runtime.GOOS, runtime.GOARCH}}
+	s := Seed{Protocol: coreProtocol, Target: []string{runtime.GOOS, runtime.GOARCH}}
 	s.Lock.Version = v
 	b, _ := json.Marshal(s)
 	write(t, filepath.Join(r, "core", "seed.json"), b)
-	return r, Feed{1, repo, "published", v, 1, nil}
+	return r, Feed{Schema: 1, Repo: repo, Status: "published", Version: v, Revision: 1, Protocol: coreProtocol}
 }
 func TestBadChecksumNoServiceStop(t *testing.T) {
 	r, f := base(t, "1.106.6")
@@ -230,6 +246,26 @@ func TestBadChecksumNoServiceStop(t *testing.T) {
 	}
 	if e := runUpdate(r, "", s, fixtureLock); e == nil || s.stops != 0 || *calls != 1 {
 		t.Fatal(e, s, *calls)
+	}
+}
+func TestOldCoreProtocolAndSignature(t *testing.T) {
+	r, f := base(t, "1.106.6")
+	f.Version = "1.106.7"
+	f.Protocol = 4
+	f.Assets = map[string]Asset{runtime.GOOS + "-" + runtime.GOARCH: {3, strings.Repeat("0", 64)}}
+	calls := channel(t, f, nil)
+	svc := &fake{live: true}
+	if err := runUpdate(r, "", svc, fixtureLock); err == nil || *calls != 0 || svc.stops != 0 {
+		t.Fatal(err, *calls, svc)
+	}
+	f.Protocol = coreProtocol
+	f = signedTestFeed(t, f)
+	if _, _, _, e := f.release(); e != nil {
+		t.Fatal(e)
+	}
+	f.Revision++
+	if _, _, _, e := f.release(); e == nil {
+		t.Fatal("tampered signature accepted")
 	}
 }
 func TestNoDowngrade(t *testing.T) {
@@ -310,11 +346,11 @@ func TestReleaseArchive(t *testing.T) {
 func fixtureLock(_ string, _ bool) (func(), error) { return func() {}, nil }
 
 func TestBundledDaemonIdentity(t *testing.T) {
-	if !daemonVersion("Daemon: 1.2.3-TailNova", "1.2.3-TailNova") {
+	if !daemonVersion("Daemon: 1.2.3-TailNova-ABI1", "1.2.3-TailNova-ABI1") {
 		t.Fatal("bundled daemon version not detected")
 	}
-	for _, value := range []string{"Daemon: 1.2.3", "Daemon: 1.2.2-TailNova", "Client: 1.2.3-TailNova"} {
-		if daemonVersion(value, "1.2.3-TailNova") {
+	for _, value := range []string{"Daemon: 1.2.3", "Daemon: 1.2.3-TailNova-ABI4", "Daemon: 1.2.2-TailNova-ABI1", "Client: 1.2.3-TailNova-ABI1"} {
+		if daemonVersion(value, "1.2.3-TailNova-ABI1") {
 			t.Fatalf("accepted foreign or wrong daemon: %s", value)
 		}
 	}

@@ -5,17 +5,17 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
-	"fmt"
 	"io"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
-	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/tnstate"
 )
 
 var tail = netip.MustParsePrefix("100.64.0.0/10")
@@ -56,65 +56,72 @@ func listen(b binding) net.Listener {
 	return l
 }
 
-type route struct {
-	local              binding
-	self, peer, remote string
+type clipRoute struct {
+	local                       binding
+	self, peer, remote, session string
 }
 
-func eligible(p *ipnstate.PeerStatus) string {
-	if p == nil || !p.Online || !nodeID(string(p.ID)) || p.IsTagged() || p.UserID <= 0 {
-		return ""
-	}
-	for _, ip := range p.TailscaleIPs {
-		if tail.Contains(ip) {
-			return ip.String()
-		}
-	}
-	return ""
-}
-
-func (s *service) resolve(target, source string) route {
+func (s *service) resolve(target, source string) clipRoute {
 	b := current()
 	if b.ip == "" {
-		return route{}
+		return clipRoute{}
 	}
-	st := s.lb.Status()
-	if st.BackendState != "Running" || eligible(st.Self) != b.ip {
-		return route{}
+	addr, _ := netip.ParseAddr(source)
+	st, p, session := s.lb.TailNovaTransferPeer(target, addr)
+	self := tnstate.Identity(st)
+	if self == "" || tnstate.TextAddress(st.Self).String() != b.ip || !tnstate.Capabilities(st, p).Text {
+		return clipRoute{}
 	}
-	var r route
-	for _, p := range st.Peer {
-		if p == nil || target != "" && target != string(p.ID) {
-			continue
-		}
-		ip := eligible(p)
-		if source != "" && ip != source {
-			continue
-		}
-		if r.self != "" || ip == "" || ip == b.ip || p.UserID != st.Self.UserID || p.ID == st.Self.ID || !clipboardPeer(p.OS) {
-			return route{}
-		}
-		r = route{b, fmt.Sprintf("%d:%s", p.UserID, st.Self.ID), fmt.Sprintf("%d:%s", p.UserID, p.ID), ip}
+	ip := tnstate.TextAddress(p)
+	remote := ip.String()
+	if source != "" && (addr != ip || source != remote) {
+		return clipRoute{}
 	}
-	return r
+	return clipRoute{b, self, tnstate.PeerKey(p.UserID, p.ID), remote, session}
 }
 
 func (s *service) receive(l net.Listener, b binding) {
+	slots := make(chan struct{}, 4)
+	var mu sync.Mutex
+	sources := map[string]bool{}
 	for {
 		c, e := l.Accept()
 		if e != nil {
 			return
 		}
-		s.incoming(c, b)
-		c.Close()
+		addr, ok := c.RemoteAddr().(*net.TCPAddr)
+		if !ok || !tail.Contains(addr.AddrPort().Addr().Unmap()) {
+			c.Close()
+			continue
+		}
+		source := addr.IP.String()
+		mu.Lock()
+		if sources[source] {
+			mu.Unlock()
+			c.Close()
+			continue
+		}
+		select {
+		case slots <- struct{}{}:
+			sources[source] = true
+			mu.Unlock()
+			go func() {
+				defer func() { c.Close(); mu.Lock(); delete(sources, source); mu.Unlock(); <-slots }()
+				s.incoming(c, b)
+			}()
+		default:
+			mu.Unlock()
+			c.Close()
+		}
 	}
 }
 
 func (s *service) incoming(c net.Conn, b binding) {
 	until := time.Now().Add(12 * time.Second)
-	c.SetDeadline(until)
+	c.SetDeadline(time.Now().Add(2 * time.Second))
 	source := c.RemoteAddr().(*net.TCPAddr).IP.String()
-	if !tail.Contains(c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()) {
+	rt := s.resolve("", source)
+	if rt.local != b || rt.self == "" {
 		return
 	}
 	r := bufio.NewReader(c)
@@ -122,19 +129,44 @@ func (s *service) incoming(c net.Conn, b binding) {
 	if !strings.HasPrefix(h, "PUT /clipboard/") {
 		return
 	}
-	rt := s.resolve("", source)
-	if rt.local != b || rt.self == "" {
-		return
-	}
+	c.SetDeadline(until)
 	receiveText(c, r, h, rt.self, b.ip, func(text []byte) bool {
+		timer := time.NewTimer(time.Until(until))
+		defer timer.Stop()
+		select {
+		case s.clipCommit <- struct{}{}:
+			defer func() { <-s.clipCommit }()
+		case <-timer.C:
+			return false
+		}
 		return rt == s.resolve("", source) && s.write(rt, text, until)
 	})
 }
 
 // The private stdin/stdout pair is inherited only by the Binder helper.
 // It requests fresh authorization before writing and again for a locked refresh.
-func (s *service) write(rt route, text []byte, until time.Time) bool {
-	ctx, cancel := context.WithCancel(context.Background())
+func (s *service) write(rt clipRoute, text []byte, until time.Time) bool {
+	// The clipCommit lane serializes admission. Retire the previous refresh
+	// completely before any newer Binder write can start.
+	s.refresh.Lock()
+	oldCancel, oldDone := s.refresh.cancel, s.refresh.done
+	s.refresh.Unlock()
+	if oldCancel != nil {
+		oldCancel()
+	}
+	if oldDone != nil {
+		timer := time.NewTimer(time.Until(until))
+		defer timer.Stop()
+		select {
+		case <-oldDone:
+		case <-timer.C:
+			return false
+		}
+	}
+	ctx, cancel, err := s.lb.TailNovaRequestContext(context.Background(), rt.self, rt.session, true)
+	if err != nil {
+		return false
+	}
 	cmd := binder(ctx, "write")
 	in, e := cmd.StdinPipe()
 	if e != nil {
@@ -177,17 +209,16 @@ func (s *service) write(rt route, text []byte, until time.Time) bool {
 		return false
 	}
 	_, e = io.ReadFull(out, msg[:])
-	if e != nil || msg[0] != 'Y' || !kill.Stop() {
+	if e != nil || msg[0] != 'Y' || !kill.Stop() || ctx.Err() != nil || rt != s.resolve("", rt.remote) {
 		return false
 	}
 	handed = true
 	s.refresh.Lock()
-	if s.refresh.cancel != nil {
-		s.refresh.cancel()
-	}
-	s.refresh.cancel = cancel
+	done := make(chan struct{})
+	s.refresh.cancel, s.refresh.done = cancel, done
 	s.refresh.Unlock()
 	go func() {
+		defer close(done)
 		defer cancel()
 		deadline := time.AfterFunc(125*time.Second, cancel)
 		defer deadline.Stop()
@@ -213,7 +244,7 @@ func (s *service) send(j *job) receipt {
 		return beforeBody()
 	}
 	rt := s.resolve(j.target, "")
-	if rt.self == "" || binder(ctx, "owner").Run() != nil {
+	if rt.self != j.account || rt.peer != j.peerKey || rt.session != j.session || binder(ctx, "owner").Run() != nil {
 		return beforeBody()
 	}
 	d := net.Dialer{Control: bind, LocalAddr: &net.TCPAddr{IP: net.ParseIP(rt.local.ip)}}

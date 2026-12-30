@@ -18,8 +18,8 @@ import java.util.concurrent.TimeUnit;
 /** Exercises the guard session scheduler without starting su or using a network. */
 public final class RootSessionTest {
 	public static void main(String[] args) throws Exception {
-		blockedStatusDoesNotDelayBypass();
 		timeoutDoesNotCloseOtherSession();
+		timeoutIncludesQueueWait();
 		int[] starts = {0};
 		FakeShell disconnected = new FakeShell("", true);
 		disconnected.destroy();
@@ -30,26 +30,6 @@ public final class RootSessionTest {
 			check(starts[0] == 1, "A lost transfer reply must not cause a second send");
 		}
 		System.out.println("PASS RootSession");
-	}
-
-	private static void blockedStatusDoesNotDelayBypass() throws Exception {
-		FakeShell statusShell = new FakeShell("status", false);
-		FakeShell bypassShell = new FakeShell("rules", true);
-		Root.Session general = new Root.Session(() -> statusShell);
-		Root.Session bypass = new Root.Session(() -> bypassShell);
-		ExecutorService workers = Executors.newFixedThreadPool(2);
-		try {
-			Future<String> status = workers.submit(() -> general.once("update-check", 10_000));
-			check(statusShell.started.await(3, TimeUnit.SECONDS), "Slow command did not start");
-			Future<String> rules = workers.submit(() -> bypass.once("bypass", 5_000));
-			check("rules".equals(rules.get(3, TimeUnit.SECONDS)), "Local rules were not returned");
-			check(!status.isDone(), "Local rules must finish before the network command");
-			statusShell.unblock();
-			check("status".equals(status.get(3, TimeUnit.SECONDS)), "Slow response lost");
-		} finally {
-			statusShell.unblock();
-			workers.shutdownNow();
-		}
 	}
 
 	private static void timeoutDoesNotCloseOtherSession() throws Exception {
@@ -78,6 +58,27 @@ public final class RootSessionTest {
 			statusShell.unblock();
 			bypassShell.unblock();
 			workers.shutdownNow();
+		}
+	}
+
+	private static void timeoutIncludesQueueWait() throws Exception {
+		FakeShell shell = new FakeShell("status", false);
+		try (Root.Session lane = new Root.Session(() -> shell)) {
+			ExecutorService workers = Executors.newSingleThreadExecutor();
+			try {
+				Future<String> first = workers.submit(() -> lane.once("status", 3000));
+				check(shell.started.await(2, TimeUnit.SECONDS), "first command began");
+				long before = System.nanoTime();
+				try {
+					lane.once("queued", 100);
+					throw new AssertionError("queue timeout not applied");
+				} catch (Root.Timeout expected) {
+					check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-before) < 1000, "queue deadline exceeded");
+					check(!shell.destroyed, "admission timeout killed unrelated active command");
+				}
+				shell.unblock();
+				check("status".equals(first.get(2,TimeUnit.SECONDS)), "active command unaffected");
+			} finally { shell.unblock(); workers.shutdownNow(); }
 		}
 	}
 

@@ -4,6 +4,7 @@
 #include <bit>
 
 namespace tn {
+void invalidateBackendIdentity();
 // Observe SCM state, configuration and creation/deletion without polling.
 // Callbacks only signal the event; the receiver/UI does all RPC work itself.
 // Windows 10+ supports the persistent subscription API in SecHost.
@@ -17,7 +18,8 @@ class BackendEvents {
     Unsubscribe unsubscribe{};
     SC_HANDLE manager{};
     SC_HANDLE services[2]{};
-    void* registrations[5]{};
+    void* inventoryRegistration{};
+    void* registrations[3]{};
     unsigned count=0;
     ULONGLONG retryAt=0;
     std::atomic_bool rebuild=false;
@@ -26,19 +28,19 @@ class BackendEvents {
     static void CALLBACK changed(DWORD events,void* context){
         auto& source=*static_cast<Context*>(context);
         if(source.inventory||(events&SERVICE_NOTIFY_DELETE_PENDING))source.owner->rebuild=true;
-        SetEvent(source.owner->signal);
+        invalidateBackendIdentity();SetEvent(source.owner->signal);
     }
     bool add(SC_HANDLE service,int kind){
         void* registration=nullptr;
         if(subscribe(service,kind,changed,kind==databaseChange?&database:&this->service,&registration)!=ERROR_SUCCESS||!registration)return false;
-        registrations[count++]=registration;
+        if(kind==databaseChange)inventoryRegistration=registration;
+        else registrations[count++]=registration;
         return true;
     }
-    void clear(){
+    void clearServices(){
         // Unsubscribe waits for outstanding callbacks before returning.
         while(count){unsubscribe(registrations[--count]);registrations[count]=nullptr;}
         for(auto& service:services)if(service){CloseServiceHandle(service);service=nullptr;}
-        if(manager){CloseServiceHandle(manager);manager=nullptr;}
     }
 public:
     Handle signal{CreateEventW(nullptr,FALSE,TRUE,nullptr)};
@@ -51,19 +53,29 @@ public:
         }
     }
     BackendEvents(const BackendEvents&)=delete;
-    ~BackendEvents(){clear();if(dll)FreeLibrary(dll);}
+    ~BackendEvents(){
+        if(inventoryRegistration)unsubscribe(inventoryRegistration);
+        clearServices();
+        if(manager)CloseServiceHandle(manager);
+        if(dll)FreeLibrary(dll);
+    }
     bool arm(){
         // The event remains valid throughout re-registration. Re-read the
         // backend only after all subscriptions are armed to cover this gap.
-        rebuild=false;clear();
+        // SCM sends an initial inventory callback (including a zero mask).
+        // Replacing that subscription on every callback would loop forever.
+        rebuild=false;clearServices();
         bool ready=subscribe&&unsubscribe;
         if(ready){
-            manager=OpenSCManagerW(nullptr,nullptr,SC_MANAGER_CONNECT|SC_MANAGER_ENUMERATE_SERVICE);
-            ready=manager&&add(manager,databaseChange);
+            if(!inventoryRegistration){
+                if(manager)CloseServiceHandle(manager);
+                manager=OpenSCManagerW(nullptr,nullptr,SC_MANAGER_CONNECT|SC_MANAGER_ENUMERATE_SERVICE);
+            }
+            ready=inventoryRegistration||(manager&&add(manager,databaseChange));
             if(manager){
                 const wchar_t* names[]={L"Tailscale",L"TailNovaCore"};
                 for(unsigned i=0;i<2;++i){
-                    services[i]=OpenServiceW(manager,names[i],SERVICE_QUERY_STATUS);
+                    services[i]=OpenServiceW(manager,names[i],SERVICE_QUERY_STATUS|(i?SERVICE_QUERY_CONFIG:0));
                     if(!services[i]){
                         // Creation of a missing service is observed by SCM.
                         auto error=GetLastError();

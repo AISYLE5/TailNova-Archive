@@ -9,47 +9,8 @@ ts_language() {
 	esac
 }
 
+# Only package-owned paths and bounded files are accepted by the compiled
+# signed-feed verifier. curl itself has a second independent size ceiling.
 ts_fetch() {
-	curl -q --proto '=https' --proto-redir '=https' --max-time "${2:-30}" -fsSL "$1"
-}
-
-# Read only release identifiers. Construct the download URL from pinned constants.
-feed_version() {
-	awk -F '"' -v repo="$1" '
-	{
-		for (i=2; i+2<=NF; i+=2)
-			if ($(i+1) ~ /^[[:space:]]*:[[:space:]]*$/) {
-				key=$i
-				if (++seen[key]>1) exit 1
-				f[key]=$(i+2)
-			}
-	}
-	END {
-		v=f["version"]
-		if (tolower(f["repo"])!=tolower(repo) || f["status"]=="unpublished" ||
-		    v !~ /^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$/ ||
-		    f["tag"]!="core" || f["arm64"]!="tailscale_" v "_arm64.tgz") exit 1
-		print v
-	}'
-}
-
-verified_asset() {
-	local base name dest sums expected actual
-	base="$1"
-	name="$2"
-	dest="$3"
-	case "$name" in ''|.*|*[!a-zA-Z0-9_.-]*) return 1 ;; esac
-	ASSET_ERROR=download-failed
-	sums="$(ts_fetch "$base/$name.sha256" 60)" || return 1
-	ASSET_ERROR=checksum-failed
-	expected="$(printf '%s\n' "$sums" | awk -v n="$name" 'NF==2 && $2==n {print $1}')" || return 1
-	[ "${#expected}" = 64 ] || return 1
-	case "$expected" in *[!0-9a-f]*) return 1 ;; esac
-	ASSET_ERROR=download-failed
-	ts_fetch "$base/$name" 300 > "$dest" || return 1
-	[ -s "$dest" ] || return 1
-	ASSET_ERROR=checksum-failed
-	actual="$(sha256sum < "$dest")" || return 1
-	[ "${actual%% *}" = "$expected" ] || return 1
-	ASSET_ERROR=""
+    curl -q --proto '=https' --proto-redir '=https' --max-time "${2:-30}" --max-filesize "${3:-65536}" -fsSL "$1"
 }

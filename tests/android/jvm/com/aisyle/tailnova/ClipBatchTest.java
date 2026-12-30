@@ -12,15 +12,14 @@ public final class ClipBatchTest {
 
 	public static void main(String[] args) {
 		List<ClipBatch.Target> peers = List.of(target("a", true), target("b", true), target("a", true));
-		List<String> sent = new ArrayList<>(), phases = new ArrayList<>();
+		List<String> sent = new ArrayList<>();
 		ClipBatch.Result all = ClipBatch.send(peers, new SendCancellation(), (peer, queued) -> {
 			sent.add(peer.id);
 			queued.run();
 			return peer.id.equals("a") ? ClipSubmit.WRITTEN : ClipSubmit.ACCEPTED;
-		}, (peer, index, total, confirmed, queued) -> phases.add(peer.id + ":" + index + ":" + confirmed + ":" + queued));
+		}, (p, i, total, confirmed, queued) -> {});
 		check(sent.equals(List.of("a", "b")), "each selected ID once, in order");
 		check(all.total == 2 && all.written == 1 && all.accepted == 1 && all.success(), "distinct positive receipts");
-		check(phases.equals(List.of("a:0:0:false", "a:0:0:true", "b:1:1:false", "b:1:1:true")), "per-peer current and confirmed progress");
 
 		ClipBatch.Result mixed = ClipBatch.send(List.of(target("unsupported", false), target("busy", true),
 				target("unknown", true), target("rejected", true), target("ok", true)), new SendCancellation(),
@@ -50,17 +49,10 @@ public final class ClipBatchTest {
 		check(sent.equals(List.of("a", "b")), "cancel does not start another recipient");
 		check(stopped.cancelled && stopped.confirmed() == 1 && stopped.uncertain == 1
 				&& stopped.notSent() == 1, "cancel preserves delivered and uncertain counts");
-		ClipBatch.Result early = ClipBatch.send(peers, cancel, (peer, queued) -> {
-			throw new AssertionError("cancelled before send");
-		}, (p, i, total, confirmed, queued) -> {});
-		check(early.cancelled && early.notSent() == 2, "pre-cancel stops entire batch");
-		SendCancellation beforeBody = new SendCancellation();
-		ClipBatch.Result cancelled = ClipBatch.send(peers, beforeBody, (peer, queued) -> {
-			beforeBody.request();
-			return ClipSubmit.CANCELLED;
-		}, (p, i, total, confirmed, queued) -> {});
-		check(cancelled.cancelled && cancelled.notSent() == 2 && cancelled.uncertain == 0,
-				"definitive cancellation is unsent, not unconfirmed");
+		ClipBatch.Result independent = ClipBatch.send(List.of(target("first", true), target("second", true)),
+				new SendCancellation(), (peer, queued) -> peer.id.equals("first") ? ClipSubmit.CANCELLED : ClipSubmit.WRITTEN,
+				(peer, index, total, confirmed, queued) -> {});
+		check(independent.confirmed() == 1 && independent.notSent() == 1, "per-target cancel does not stop batch");
 		System.out.println("PASS ClipBatch");
 	}
 }

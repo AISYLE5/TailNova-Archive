@@ -1,30 +1,190 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// The helper performs scoped LocalAPI publication work as the desktop user. GTK renders its
-// interaction in the current stack page (also works on native Wayland).
+// Native GTK forms over the common asynchronous desktop Taildrive client.
 struct DrivePane:std::enable_shared_from_this<DrivePane> {
     GtkWidget *root{},*body{},*entry{},*localList{},*formRow{},*addButton{},*copyAddress{},*renameHint{};
     bool editing=false;
     int renameIndex=-1;
     Core* core{};vector<GtkWidget*> adaptiveRows;bool compact=false,stackActions=false;
-    bool homeFrame=false,onlyGuide=false,unavailableFrame=false,canShare=false,canAccess=false;guint recheck=0;
+    bool homeFrame=false,onlyGuide=false,unavailableFrame=false;guint recheck=0;
     string issue;
     bool stable()const{return homeFrame||onlyGuide||unavailableFrame;}
-    vector<string> snapshot;
-    GSubprocess *process{};GDataInputStream *input{};GCancellable *cancel=g_cancellable_new();
-    bool closed=false,pending=false,formFlow=false;string helper;
-    ~DrivePane(){g_clear_object(&input);g_clear_object(&process);g_clear_object(&cancel);}
+    GCancellable *cancel=g_cancellable_new();
+    bool closed=false,pending=false,formFlow=false;
+#ifdef TN_DRIVE_FIXTURE
+    struct Fixture {bool known=true,share=true,access=true;vector<DriveShare> rows;};
+    std::shared_ptr<Fixture> mock;
+#endif
+    bool nativeWorking=false;DriveSnapshot current;
+    std::shared_ptr<std::atomic_bool> closedToken=std::make_shared<std::atomic_bool>(false);
+    enum class NativeForm { None, Pick, Add, Rename, Stop, Error };
+    NativeForm nativeForm=NativeForm::None;
+    size_t selected=0;
+    struct FolderStamp {
+        string chosen,path;dev_t device{};ino_t inode{};
+        static FolderStamp read(const string& chosen){
+            auto* raw=realpath(chosen.c_str(),nullptr);
+            require(raw,tr("请选择本机文件夹。","Choose a local folder."));
+            string path(raw);free(raw);struct stat st{};
+            require(validUtf8(path)&&stat(path.c_str(),&st)==0&&S_ISDIR(st.st_mode),
+                tr("请选择本机文件夹。","Choose a local folder."));
+            return {chosen,path,st.st_dev,st.st_ino};
+        }
+        void verify()const{
+            auto now=read(chosen);
+            require(now.path==path&&now.device==device&&now.inode==inode,
+                tr("文件夹已变更，请重新选择。","Folder changed. Choose it again."));
+        }
+    };
+    std::optional<FolderStamp> folder;
+#ifdef TN_DRIVE_FIXTURE
+    static DriveClient fixtureClient(std::shared_ptr<Fixture> mock,std::optional<DriveMutation> mutation){
+        return DriveClient([mock,mutation](string_view method,string_view path,string_view body,unsigned expected,string_view scope,string_view session,string_view precondition){
+            if(path=="/localapi/v0/tailnova-status?peers=false"&&method=="GET"){
+                // Give the real asynchronous form a chance to display loading.
+                std::this_thread::sleep_for(std::chrono::milliseconds(60));
+                string status=R"({"TailNovaProtocol":1,"TailNovaSession":"0123456789abcdef0123456789abcdef","BackendState":"Running","Self":{"ID":"fixture","UserID":42,"Online":true,"TailscaleIPs":["100.64.0.1"])";
+                if(mock->known){
+                    status+=",\"CapMap\":{";
+                    if(mock->share)status+="\"drive:share\":[]";
+                    if(mock->share&&mock->access)status+=",";
+                    if(mock->access)status+="\"drive:access\":[]";
+                    status+="}";
+                }
+                return status+"}}";
+            }
+            require(path==driveSharesPath&&scope=="42:fixture"&&session=="0123456789abcdef0123456789abcdef");
+            if(method=="GET"){
+                require(expected==200&&precondition.empty());
+                string out="[";
+                for(const auto& row:mock->rows){
+                    if(out.size()>1)out+=",";
+                    out+="{\"name\":"+driveJsonString(row.name)+",\"path\":"+driveJsonString(row.path)+",\"who\":"+driveJsonString(row.who)+"}";
+                }
+                return out+"]";
+            }
+            require(mutation.has_value());
+            const auto& m=*mutation;
+            require(precondition==(m.action==DriveAction::Add?"absent":m.expected));
+            auto row=std::find_if(mock->rows.begin(),mock->rows.end(),[&](const auto& r){return r.name==m.old;});
+            if(method=="PUT"){
+                require(expected==201&&body=="{\"name\":"+driveJsonString(m.name)+",\"path\":"+driveJsonString(m.path)+"}");
+                mock->rows.push_back({m.name,m.path,"user"});
+            }else if(method=="POST"){
+                require(expected==204&&row!=mock->rows.end()&&body=="["+driveJsonString(m.old)+","+driveJsonString(m.name)+"]");
+                row->name=m.name;
+            }else{
+                require(method=="DELETE"&&expected==204&&row!=mock->rows.end()&&body==m.old);
+                mock->rows.erase(row);
+            }
+            return string{};
+        });
+    }
+#endif
+    void nativeError(const string& message){
+        nativeForm=NativeForm::Error;folder.reset();
+        if(!homeFrame||!localList){problem(message.c_str());return;}
+        pending=true;formFlow=true;cancelRetry();
+        auto* form=inlineForm();label(form,message.c_str(),"tn-dot-error");
+        auto* actions=GTK_BOX(gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6));
+        gtk_widget_set_halign(GTK_WIDGET(actions),GTK_ALIGN_END);gtk_box_append(form,GTK_WIDGET(actions));
+        gtk_widget_grab_focus(small(actions,tr("返回","Back"),"ok"));
+    }
+    void nativeWork(std::optional<DriveMutation> mutation={}){
+        if(nativeWorking||closed)return;
+        nativeWorking=true;pending=false;enableActions(body,false);
+        if(!stable())loading(ui::share::checking.get());
+        auto keep=shared_from_this();auto scope=current.scope;auto session=current.session;auto stamp=folder;
+        struct Completion {std::shared_ptr<DrivePane> pane;DriveSnapshot result;string error;bool mutation;};
+        auto* done=new Completion{keep,{},{},mutation.has_value()};
+        auto client=DriveClient();auto alive=closedToken;
+#ifdef TN_DRIVE_FIXTURE
+        if(mock)client=fixtureClient(mock,mutation);
+#endif
+        try{
+            std::thread([done,scope,session,mutation=std::move(mutation),stamp=std::move(stamp),client=std::move(client),alive=std::move(alive)]{
+                try{
+                    if(mutation){
+                        done->result=client.mutate(scope,session,*mutation,[&]{
+                            require(!alive->load());
+                            if(mutation->action==DriveAction::Add){require(stamp.has_value());stamp->verify();}
+                        });
+                    }else done->result=client.snapshot();
+                }catch(const Error& e){done->error=e.hasMessage()?e.why:tr("无法访问 Taildrive，请检查服务及权限。","Cannot access Taildrive. Check the service and permissions.");}
+                catch(...){done->error=tr("无法访问 Taildrive，请检查服务及权限。","Cannot access Taildrive. Check the service and permissions.");}
+                g_idle_add_full(G_PRIORITY_DEFAULT,+[](gpointer data)->gboolean{
+                    auto* done=static_cast<Completion*>(data);auto p=done->pane;
+                    p->nativeWorking=false;
+                    if(p->closed||(!p->visible()&&!done->mutation))return G_SOURCE_REMOVE;
+                    if(!done->error.empty()){
+                        if(done->mutation)p->nativeError(done->error);
+                        else p->problem(done->error.c_str());
+                        return G_SOURCE_REMOVE;
+                    }
+                    p->showSnapshot(std::move(done->result));
+                    return G_SOURCE_REMOVE;
+                },done,+[](gpointer data){delete static_cast<Completion*>(data);});
+            }).detach();
+        }catch(...){delete done;nativeWorking=false;problem(tr("无法读取共享页面。","Cannot read sharing page."));}
+    }
+    void send(const char* value){
+        if(closed||!pending||nativeWorking)return;
+        try{
+            if(!value){
+                nativeForm=NativeForm::None;folder.reset();closeForm();
+                enableActions(body,true);stableFrame();return;
+            }
+            string action(value);
+            if(nativeForm==NativeForm::Error){
+                nativeForm=NativeForm::None;folder.reset();closeForm();formFlow=false;nativeWork();return;
+            }
+            if(nativeForm==NativeForm::Pick){
+                folder=FolderStamp::read(action);nativeForm=NativeForm::Add;editForm(true,folder->path,{});return;
+            }
+            if(nativeForm==NativeForm::Add||nativeForm==NativeForm::Rename){
+                require(validShareName(action),tr("名称格式无效。","Invalid share name."));
+                DriveMutation m{nativeForm==NativeForm::Add?DriveAction::Add:DriveAction::Rename,{},action,{},{}};
+                if(nativeForm==NativeForm::Add){require(folder.has_value());m.path=folder->path;}
+                else{
+                    const auto& row=current.shares.at(selected);
+                    if(row.name==action){send(nullptr);return;}
+                    m.old=row.name;m.expected=driveShareKey(row);
+                }
+                nativeWork(std::move(m));return;
+            }
+            if(action=="refresh"&&nativeForm==NativeForm::None){nativeWork();return;}
+            if(action=="add"&&current.share){
+                formFlow=true;cancelRetry();nativeForm=NativeForm::Pick;editActions(true);
+                chooseDirectory(tr("选择要共享的文件夹","Choose a directory to share"));return;
+            }
+            const auto colon=action.find(':');
+            if(colon==string::npos||!current.share)return;
+            auto which=action.substr(0,colon),suffix=action.substr(colon+1);
+            size_t index=0;
+            auto parse=std::from_chars(suffix.data(),suffix.data()+suffix.size(),index);
+            require(parse.ec==std::errc{}&&parse.ptr==suffix.data()+suffix.size()&&index<current.shares.size());
+            const auto& row=current.shares[index];
+            if(which=="rename"){
+                selected=index;formFlow=true;cancelRetry();editActions(true);nativeForm=NativeForm::Rename;
+                editForm(false,row.path,row.name);return;
+            }
+            if(which=="stop"&&formFlow&&nativeForm==NativeForm::Stop&&selected==index)
+                nativeWork(DriveMutation{DriveAction::Stop,row.name,{},{},driveShareKey(row)});
+        }catch(const Error& e){nativeError(e.hasMessage()?e.why:tr("操作未完成。","Operation did not complete."));}
+        catch(...){nativeError(tr("操作未完成。","Operation did not complete."));}
+    }
+    ~DrivePane(){g_clear_object(&cancel);}
     void cancelRetry(){if(recheck){g_source_remove(recheck);recheck=0;}}
-    // A cached stable frame may remain visible while a fresh helper starts or
+    // A cached stable frame may remain visible while a new snapshot is read or
     // rechecks permissions. Disable its actions (not the folder text) until
-    // that helper has supplied a new workspace; never replay a stale row index.
+    // the client has supplied a new workspace; never replay a stale row index.
     static void enableActions(GtkWidget* widget,bool enabled){
         if(GTK_IS_BUTTON(widget)||GTK_IS_MENU_BUTTON(widget)||GTK_IS_ENTRY(widget)){
             gtk_widget_set_sensitive(widget,enabled);return;
         }
         for(auto child=gtk_widget_get_first_child(widget);child;child=gtk_widget_get_next_sibling(child))enableActions(child,enabled);
     }
-    void dropHelper(){pending=false;if(body&&!closed)enableActions(body,false);if(process)g_subprocess_force_exit(process);g_clear_object(&input);g_clear_object(&process);}
-    void stop(){closed=true;cancelRetry();g_cancellable_cancel(cancel);dropHelper();}
+    void suspend(){pending=false;if(body&&!closed)enableActions(body,false);}
+    void stop(){closed=true;closedToken->store(true);cancelRetry();g_cancellable_cancel(cancel);suspend();}
     bool visible()const{
         if(!gtk_widget_get_mapped(root))return false;
         auto* top=gtk_widget_get_root(root);
@@ -61,20 +221,19 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
             gtk_widget_set_focusable(addButton,!hide);
             gtk_accessible_update_state(GTK_ACCESSIBLE(addButton),GTK_ACCESSIBLE_STATE_HIDDEN,hide,-1);
         }
-        // WebDAV uses the already displayed fixed address, never the helper
-        // pipe, so copying it cannot change the in-progress publication.
+        // WebDAV uses the already displayed fixed address, does not consult the service, so copying it cannot change the in-progress publication.
         if(active&&copyAddress)gtk_widget_set_sensitive(copyAddress,TRUE);
     }
     void stableFrame(){
         formFlow=false;renameIndex=-1;editActions(false);
-        if(!visible()){cancelRetry();dropHelper();return;}
+        if(!visible()){cancelRetry();suspend();return;}
         if(onlyGuide||unavailableFrame)armRetry();else cancelRetry();
     }
     void hidden(){
         cancelRetry();
         // A pending confirmation or text-entry form belongs to the current
-        // workspace and survives a tab change. An idle/read-only helper does not.
-        if(!formFlow)dropHelper();
+        // workspace and survives a tab change. An idle/read-only snapshot does not.
+        if(!formFlow)suspend();
     }
     static GtkWidget* label(GtkBox* b,const char* s,const char* style=nullptr){
         auto w=gtk_label_new(s);gtk_label_set_xalign(GTK_LABEL(w),0);gtk_label_set_wrap(GTK_LABEL(w),TRUE);gtk_label_set_wrap_mode(GTK_LABEL(w),PANGO_WRAP_WORD_CHAR);
@@ -87,7 +246,7 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
         label(GTK_BOX(body),message,"dim-label");
     }
     void unavailable(const char* message){
-        canShare=canAccess=false;snapshot.clear();
+        current={};
         if(unavailableFrame&&issue==message&&gtk_widget_get_first_child(body))return;
         issue=message;loading(issue.c_str());unavailableFrame=true;
         auto b=gtk_button_new_with_label(tr("重试","Try again"));gtk_widget_set_halign(b,GTK_ALIGN_START);
@@ -95,34 +254,13 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
     }
     void problem(const char* message){
         if(closed)return;
-        dropHelper();unavailable(message);stableFrame();
-        if(visible())enableActions(body,true); // retry is local, not a helper command
+        suspend();unavailable(message);stableFrame();
+        if(visible())enableActions(body,true); // retry is local
     }
     // Global refresh updates an already-open sharing workspace without losing
     // an in-progress rename or confirmation form.
     void refresh(){
-        if(closed||!visible())return;
-        if(!process){start();return;}
-        if(pending&&stable()&&!formFlow)send("refresh");
-    }
-    void send(const char* value){
-        if(closed || !pending || !process)return;
-        pending=false;enableActions(body,false);gchar* b64=value?g_base64_encode((const guchar*)value,strlen(value)):nullptr;
-        string line=string(b64?b64:"-")+"\n";g_free(b64);GError* e=nullptr;
-        // Direct replies are small and the child is already blocked in readline.
-        if(!g_output_stream_write_all(g_subprocess_get_stdin_pipe(process),line.data(),line.size(),nullptr,cancel,&e)){
-            problem(e?e->message:"Taildrive");g_clear_error(&e);return;
-        }
-        // A read-only refresh must not replace an already confirmed page with
-        // a guide or loading frame. Keep it until the helper supplies a result.
-        if(homeFrame&&(!value||strcmp(value,"refresh"))){
-            if(!editing&&value&&(!strcmp(value,"add")||g_str_has_prefix(value,"rename:")))editActions(true);
-            else if(editing)editActions(true);
-            formFlow=true;cancelRetry(); // keep rows visible and disabled until new workspace
-        }else if(!value||strcmp(value,"refresh")||!stable()){
-            formFlow=true;cancelRetry();loading(tr("正在读取…","Loading…"));
-        }
-        read();
+        if(!closed&&visible()&&!formFlow&&!nativeWorking)nativeWork();
     }
     GtkWidget* small(GtkBox* box,const char* caption,const char* reply){
         auto* b=gtk_button_new_with_label(caption);
@@ -188,32 +326,32 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
     void folderRow(size_t i){
         auto* line=adaptive(listRow(7),6);
         auto* words=folderIdentity(line);
-        auto* name=label(words,snapshot[i].c_str(),"tn-folder-name");
+        const auto& share=current.shares[i];
+        auto* name=label(words,share.name.c_str(),"tn-folder-name");
         singleLine(name,PANGO_ELLIPSIZE_END);
-        singleLine(label(words,snapshot[i+1].c_str(),"tn-folder-path"),PANGO_ELLIPSIZE_MIDDLE);
+        singleLine(label(words,share.path.c_str(),"tn-folder-path"),PANGO_ELLIPSIZE_MIDDLE);
         auto* actions=GTK_BOX(gtk_box_new(stackActions?GTK_ORIENTATION_VERTICAL:GTK_ORIENTATION_HORIZONTAL,6));
         adaptiveRows.push_back(GTK_WIDGET(actions));
         gtk_widget_add_css_class(GTK_WIDGET(actions),"tn-share-actions");
         gtk_box_append(line,GTK_WIDGET(actions));
         gtk_widget_set_halign(GTK_WIDGET(actions),GTK_ALIGN_END);gtk_widget_set_valign(GTK_WIDGET(actions),GTK_ALIGN_CENTER);
 
-        const auto idx=std::to_string((i-3)/2);
+        const auto idx=std::to_string(i);
         auto* rename=small(actions,ui::share::rename.get(),("rename:"+idx).c_str());
         auto* stop=small(actions,ui::share::stop.get(),("stop:"+idx).c_str());
         gtk_widget_add_css_class(stop,"tn-stop");
         gtk_widget_add_css_class(rename,"tn-rename");
         gtk_widget_set_tooltip_text(stop,ui::share::stopHint.get());
         for(auto* b:{rename,stop}){
-            auto desc=string(gtk_button_get_label(GTK_BUTTON(b)))+" · "+snapshot[i];
+            auto desc=string(gtk_button_get_label(GTK_BUTTON(b)))+" · "+share.name;
             gtk_accessible_update_property(GTK_ACCESSIBLE(b),GTK_ACCESSIBLE_PROPERTY_LABEL,desc.c_str(),-1);
         }
     }
     void home(){
         clear();homeFrame=true;onlyGuide=unavailableFrame=false;
-        if(!snapshot[1].empty())label(GTK_BOX(body),snapshot[1].c_str(),"dim-label");
         localList=gtk_list_box_new();gtk_widget_add_css_class(localList,"boxed-list");gtk_widget_add_css_class(localList,"tn-section-card");gtk_widget_add_css_class(localList,"tn-share-list");
         gtk_list_box_set_selection_mode(GTK_LIST_BOX(localList),GTK_SELECTION_NONE);gtk_box_append(GTK_BOX(body),localList);
-        if(canShare){
+        if(current.share){
             auto* head=listRow(0);
             inset(GTK_WIDGET(head),0,0);
             gtk_widget_add_css_class(gtk_widget_get_parent(GTK_WIDGET(head)),"tn-share-head");
@@ -221,23 +359,21 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
             auto* heading=label(bar,ui::share::folders.get(),"title-3");gtk_widget_set_hexpand(heading,TRUE);
             auto* add=addButton=small(bar,ui::share::add.get(),"add");gtk_widget_add_css_class(add,"tn-primary");gtk_widget_set_valign(add,GTK_ALIGN_CENTER);
             buttonIcon(add,ui::Icon::Add);gtk_widget_set_halign(add,GTK_ALIGN_END);
-        }
-        if(canShare){
-            if(snapshot.size()>3){
-                for(size_t i=3;i+1<snapshot.size();i+=2)folderRow(i);
+            if(!current.shares.empty()){
+                for(size_t i=0;i<current.shares.size();++i)folderRow(i);
             }else{
                 auto* empty=listRow(14);
-                if(snapshot[2].empty()||snapshot[2]==tr("\u5c1a\u672a\u5171\u4eab\u4efb\u4f55\u6587\u4ef6\u5939","No folders shared yet")){
+                if(current.note.empty()){
                     label(empty,ui::share::noFolders.get(),"heading");label(empty,ui::share::emptyHint.get(),"dim-label");
-                }else label(empty,snapshot[2].c_str(),"dim-label");
+                }else label(empty,current.note.c_str(),"dim-label");
             }
+            gtk_widget_add_css_class(gtk_widget_get_last_child(localList),"tn-last-folder");
         }
-        if(canShare)gtk_widget_add_css_class(gtk_widget_get_last_child(localList),"tn-last-folder");
-        if(canAccess){
+        if(current.access){
             auto* row=listRow();
             auto* connection=gtk_widget_get_parent(GTK_WIDGET(row));
             gtk_widget_add_css_class(connection,"tn-connection");
-            if(canShare)gtk_widget_set_margin_top(connection,16);
+            if(current.share)gtk_widget_set_margin_top(connection,16);
             auto* slot=adaptive(row,6);
             auto* details=GTK_BOX(gtk_box_new(GTK_ORIENTATION_VERTICAL,4));gtk_box_append(slot,GTK_WIDGET(details));
             gtk_widget_set_hexpand(GTK_WIDGET(details),TRUE);
@@ -293,7 +429,7 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
     GtkBox* inlineForm(bool rename=false){
         closeForm();
         formRow=gtk_list_box_row_new();
-        int index=canShare?1:0;
+        int index=current.share?1:0;
         if(rename&&renameIndex>0){
             index=renameIndex;
             if(auto row=gtk_list_box_get_row_at_index(GTK_LIST_BOX(localList),index)){
@@ -316,20 +452,22 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
     void cancelStop(){
         if(!pending||!formRow)return;
         int index=renameIndex;
-        closeForm();enableActions(body,true);stableFrame();
+        closeForm();enableActions(body,true);nativeForm=NativeForm::None;stableFrame();
         auto row=gtk_list_box_get_row_at_index(GTK_LIST_BOX(localList),index);
         if(row)gtk_widget_child_focus(GTK_WIDGET(row),GTK_DIR_TAB_BACKWARD);
     }
     void confirmStop(int index,const char* action){
-        if(!pending||formFlow||!canShare||index<1)return;
-        const size_t i=3+2*size_t(index-1);
-        if(i+1>=snapshot.size()||string(action)!="stop:"+std::to_string(index-1))return;
+        if(!pending||formFlow||!current.share||index<1)return;
+        const size_t i=size_t(index-1);
+        if(i>=current.shares.size()||string(action)!="stop:"+std::to_string(i))return;
+        const auto& share=current.shares[i];
         formFlow=true;renameIndex=index;
+        nativeForm=NativeForm::Stop;selected=size_t(index-1);
         auto* form=inlineForm(true);
-        auto* title=label(form,(string(ui::share::stop.get())+" · "+snapshot[i]).c_str(),"heading");
+        auto* title=label(form,(string(ui::share::stop.get())+" · "+share.name).c_str(),"heading");
         gtk_label_set_max_width_chars(GTK_LABEL(title),1);
         gtk_widget_set_hexpand(title,TRUE);
-        auto* path=label(form,snapshot[i+1].c_str(),"dim-label");
+        auto* path=label(form,share.path.c_str(),"dim-label");
         gtk_label_set_max_width_chars(GTK_LABEL(path),1);
         label(form,ui::share::stopHint.get());
         auto* actions=adaptive(form,8);gtk_widget_set_halign(GTK_WIDGET(actions),GTK_ALIGN_END);
@@ -345,14 +483,15 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
         gtk_widget_add_controller(formRow,keys);
         gtk_widget_grab_focus(back);
     }
-    static bool validName(const char* name){
-        const size_t n=strlen(name);
-        if(!n||n>128||name[0]==' '||name[n-1]==' ')return false;
-        for(const char* p=name;*p;++p)if(!((*p>='a'&&*p<='z')||(*p>='0'&&*p<='9')||*p=='_'||*p==' '||*p=='('||*p==')'))return false;
-        return true;
-    }
+    static bool validName(const char* name){return name&&validShareName(name);}
     void chooseDirectory(const string& caption){
         closeForm();enableActions(body,false);if(editing)editActions(true);
+#ifdef TN_DRIVE_FIXTURE
+        if(mock&&!g_getenv("TN_TEST_NATIVE_PICKER")){
+            auto path=string(g_get_home_dir())+"/selected share";
+            send(path.c_str());return;
+        }
+#endif
         auto* dialog=gtk_file_dialog_new();gtk_file_dialog_set_title(dialog,caption.c_str());
         auto* hold=new std::shared_ptr<DrivePane>(shared_from_this());
         gtk_file_dialog_select_folder(dialog,core->window,cancel,+[](GObject* o,GAsyncResult* r,gpointer data){
@@ -371,10 +510,10 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
             g_clear_error(&error);g_clear_object(&folder);g_object_unref(o);
         },hold);
     }
-    void editForm(bool add,const vector<string>& fields){
+    void editForm(bool add,const string& path,const string& name){
         auto* form=inlineForm(!add);
         if(add){
-            singleLine(label(form,fields[0].c_str(),"tn-folder-path"),PANGO_ELLIPSIZE_MIDDLE);
+            singleLine(label(form,path.c_str(),"tn-folder-path"),PANGO_ELLIPSIZE_MIDDLE);
             label(form,tr("共享名称","Share name"),"heading");
         }
         auto* line=adaptive(form,6);
@@ -383,13 +522,13 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
         gtk_entry_set_placeholder_text(GTK_ENTRY(entry),tr("共享名称","Share name"));
         gtk_accessible_update_property(GTK_ACCESSIBLE(entry),GTK_ACCESSIBLE_PROPERTY_LABEL,tr("共享名称","Share name"),-1);
         gtk_widget_set_hexpand(entry,TRUE);
-        gtk_editable_set_width_chars(GTK_EDITABLE(entry),4);gtk_box_append(words,entry);gtk_editable_set_text(GTK_EDITABLE(entry),fields[1].c_str());
+        gtk_editable_set_width_chars(GTK_EDITABLE(entry),4);gtk_box_append(words,entry);gtk_editable_set_text(GTK_EDITABLE(entry),name.c_str());
         auto* actions=adaptive(line,6);
         gtk_widget_add_css_class(GTK_WIDGET(actions),"tn-share-actions");
         gtk_orientable_set_orientation(GTK_ORIENTABLE(actions),stackActions?GTK_ORIENTATION_VERTICAL:GTK_ORIENTATION_HORIZONTAL);
         gtk_widget_set_valign(GTK_WIDGET(actions),GTK_ALIGN_CENTER);
         gtk_widget_set_halign(GTK_WIDGET(actions),GTK_ALIGN_END);
-        if(!add)singleLine(label(words,fields[0].c_str(),"tn-folder-path"),PANGO_ELLIPSIZE_MIDDLE);
+        if(!add)singleLine(label(words,path.c_str(),"tn-folder-path"),PANGO_ELLIPSIZE_MIDDLE);
         auto* hint=label(add?form:GTK_BOX(body),tr("共享名称：小写英文字母、数字、空格、下划线或括号","Share name: lowercase letters, digits, spaces, underscores or parentheses"),"dim-label");
         if(!add)renameHint=hint;
         if(add)label(form,tr("哪些设备能查看或修改取决于网络管理员设置的权限；本机无法列出所有获准用户。","The network administrator sets who can view or edit this folder. This device cannot list every permitted recipient."),"dim-label");
@@ -414,60 +553,39 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
         gtk_widget_grab_focus(entry);
         gtk_editable_select_region(GTK_EDITABLE(entry),0,-1);
     }
-    void frame(string line){
-        auto split=g_strsplit(line.c_str(),"\t",-1);vector<string> fields;
-        for(int i=1;split[i];++i){gsize count=0;auto raw=g_base64_decode(split[i],&count);
-            fields.emplace_back(count?(const char*)raw:"",count);g_free(raw);}
-        string type=split[0]?split[0]:"";g_strfreev(split);
-        bool workspace=type=="workspace"||type=="workspace-local"||type=="workspace-remote";
-        if(fields.empty() || (workspace?(fields.size()<3||fields.size()%2!=1):fields.size()>515)){problem(tr("无法读取共享页面。","Invalid sharing page."));return;}
+    void showSnapshot(DriveSnapshot next){
+        const bool unchanged=homeFrame&&current.share==next.share&&current.access==next.access&&
+            current.shares==next.shares&&current.note==next.note&&gtk_widget_get_first_child(body);
+        current=std::move(next);nativeForm=NativeForm::None;folder.reset();
         pending=true;enableActions(body,true);
-        if(type=="setup"){canShare=canAccess=false;snapshot.clear();guide();stableFrame();return;}
-        if(type=="unavailable"){unavailable(ui::share::permissionsUnknown.get());stableFrame();return;}
-        if(workspace){
-            const bool share=type!="workspace-remote",access=type!="workspace-local";
-            if(!(homeFrame&&canShare==share&&canAccess==access&&snapshot==fields&&gtk_widget_get_first_child(body))){
-                canShare=share;canAccess=access;snapshot=std::move(fields);home();
-            }
-            closeForm();enableActions(body,true);stableFrame();return;
+        if(!current.known)unavailable(ui::share::permissionsUnknown.get());
+        else if(!current.share&&!current.access)guide();
+        else{
+            if(!unchanged)home();
+            closeForm();enableActions(body,true);
         }
-        if(homeFrame&&localList){
-            formFlow=true;cancelRetry();
-            if(type=="pick-folder"&&fields.size()==1){chooseDirectory(fields[0]);return;}
-            if((type=="add-form"||type=="rename-form")&&fields.size()==2){editForm(type=="add-form",fields);return;}
-            if(type=="info"&&fields.size()==1){
-                auto* form=inlineForm();label(form,fields[0].c_str(),"tn-dot-error");
-                auto* actions=GTK_BOX(gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6));
-                gtk_widget_set_halign(GTK_WIDGET(actions),GTK_ALIGN_END);gtk_box_append(form,GTK_WIDGET(actions));
-                auto* back=small(actions,tr("返回","Back"),"ok");gtk_widget_grab_focus(back);return;
-            }
-            problem(tr("无法读取共享操作。","Invalid sharing action."));return;
-        }
-        problem(tr("无法读取共享操作。","Invalid sharing action."));
-    }
-    void read(){
-        if(closed)return;
-        auto hold=new std::shared_ptr<DrivePane>(shared_from_this());
-        g_data_input_stream_read_line_async(input,G_PRIORITY_DEFAULT,cancel,[](GObject* obj,GAsyncResult* result,gpointer data){
-            std::unique_ptr<std::shared_ptr<DrivePane>> keep(static_cast<std::shared_ptr<DrivePane>*>(data));auto self=*keep;
-            gsize n=0;GError* e=nullptr;gchar* raw=g_data_input_stream_read_line_finish(G_DATA_INPUT_STREAM(obj),result,&n,&e);
-            if(!self->closed && self->input==G_DATA_INPUT_STREAM(obj)){
-                if(!raw || n>4*1024*1024)self->problem(e?e->message:tr("共享页面已关闭。","Sharing page closed."));
-                else self->frame(string(raw,n));
-            }
-            g_clear_error(&e);g_free(raw);
-        },hold);
-    }
-    void start(){
-        if(closed||!visible())return;
-        dropHelper();formFlow=false;if(!stable())loading(ui::share::checking.get());
-        GError* e=nullptr;process=g_subprocess_new(GSubprocessFlags(G_SUBPROCESS_FLAGS_STDIN_PIPE|G_SUBPROCESS_FLAGS_STDOUT_PIPE),&e,
-                   "/usr/bin/python3",helper.c_str(),nullptr);
-        if(!process){problem(e?e->message:"Taildrive");g_clear_error(&e);return;}
-        input=g_data_input_stream_new(g_subprocess_get_stdout_pipe(process));read();
+        stableFrame();
     }
     static GtkWidget* create(Core& core,const char* helper){
-        auto p=std::make_shared<DrivePane>();auto root=gtk_box_new(GTK_ORIENTATION_VERTICAL,12);p->root=root;p->helper=helper;p->core=&core;p->compact=core.compactLayout;
+        auto p=std::make_shared<DrivePane>();auto root=gtk_box_new(GTK_ORIENTATION_VERTICAL,12);p->root=root;
+#ifdef TN_DRIVE_FIXTURE
+        if(helper&&*helper){
+            p->mock=std::make_shared<Fixture>();auto& f=*p->mock;
+            f.known=!g_getenv("TN_TEST_UNAVAILABLE");
+            f.share=f.access=f.known&&!g_getenv("TN_TEST_SETUP_ONLY");
+            if(auto cap=g_getenv("TN_TEST_CAPABILITY")){
+                f.share=f.known&&!strcmp(cap,"share");
+                f.access=f.known&&!strcmp(cap,"access");
+            }
+            if(!g_getenv("TN_TEST_EMPTY_SHARES"))f.rows={{"fixture","/demo/FixtureShare","user"}};
+            auto path=string(g_get_home_dir())+"/selected share";
+            g_mkdir_with_parents(path.c_str(),0700);
+            g_file_set_contents((path+"/keep.txt").c_str(),"keep",-1,nullptr);
+        }
+#else
+        (void)helper;
+#endif
+        p->core=&core;p->compact=core.compactLayout;
         p->body=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);gtk_box_append(GTK_BOX(root),p->body);
         p->loading(ui::share::checking.get());
         auto hold=new std::shared_ptr<DrivePane>(p);

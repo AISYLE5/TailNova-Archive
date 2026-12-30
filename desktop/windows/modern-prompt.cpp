@@ -20,7 +20,7 @@ struct Button {UINT id;wstring label;HWND hwnd{};Rect rect{};bool primary=false;
 struct Prompt:Canvas {
     Kind kind;
     wstring title,heading,message,routeValue,error,feedback;
-    bool bypass=false,dark=isDark(),danger=false;
+    bool dark=isDark(),danger=false;
     HWND owner{},hwnd{},edit{};
     HBRUSH editBrush{};
     HFONT editFont{};
@@ -233,7 +233,7 @@ struct Prompt:Canvas {
         if(id==IDOK&&kind==Kind::Route){
             int n=GetWindowTextLengthW(edit);wstring value(size_t(n)+1,0);
             GetWindowTextW(edit,value.data(),n+1);value.resize(n);
-            try{routeValue=wide(bypass?normalizeBypassRoutes(utf8(value)):normalizeSubnetRoutes(utf8(value)));}
+            try{routeValue=wide(normalizeSubnetRoutes(utf8(value)));}
             catch(const Error& e){
                 error=e.why?e.why:tr(L"请输入有效的 IP 地址或 CIDR。",L"Enter valid IP addresses or CIDRs.");
                 auto pt=POINT{};GetCursorPos(&pt);RECT r{};GetWindowRect(hwnd,&r);pt={(r.left+r.right)/2,(r.top+r.bottom)/2};
@@ -363,16 +363,12 @@ void conflictPrompt(HWND owner,const wchar_t* title) noexcept {
     Finally clear{[]{open=false;}};
     try{Prompt p(Kind::Conflict,owner,title?title:L"TailNova",tr(L"网络服务冲突",L"Network service conflict"),ui::conflictWarning.get());p.danger=true;p.run();}catch(...){}
 }
-std::optional<wstring> editRoutePrompt(HWND owner,const wstring& previous,bool bypass){
-    Prompt p(Kind::Route,owner,L"TailNova",bypass?tr(L"绕行规则",L"Bypass rules"):tr(L"发布子网路由",L"Advertise subnet routes"),
-        bypass?ui::bypassHelp.get():ui::routeHelp.get());
-    p.bypass=bypass;p.routeValue=previous;
+std::optional<wstring> editRoutePrompt(HWND owner,const wstring& previous){
+    Prompt p(Kind::Route,owner,L"TailNova",tr(L"发布子网路由",L"Advertise subnet routes"),ui::routeHelp.get());
+    p.routeValue=previous;
     if(p.run()==IDOK)return p.routeValue;
     return {};
 }
-#ifdef TN_RESIZE_TEST
-#include "../../tests/desktop/windows/prompt-ui.inc"
-#endif
 int runUpdaterPrompt(bool ask,bool zh){
     // The installed updater is the only allowed caller. Its bounded message
     // travels through a pipe (never command-line arguments, a file or a shell).

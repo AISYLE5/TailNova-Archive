@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "../common/protocol.hpp"
 #include "process.hpp"
+#include "send-request.hpp"
+#include "core-identity.hpp"
+#include <tlhelp32.h>
 #include "../common/progress.hpp"
 #include "../common/local_http.hpp"
 #include "../common/status-events.hpp"
@@ -35,7 +38,9 @@ DWORD transfer(HANDLE pipe,HANDLE event,char* data,DWORD size,bool write,ULONGLO
 }
 
 namespace {
-bool coreRunning(SC_HANDLE mgr,const wstring& path){
+std::mutex coreIdentityMutex;
+CoreIdentity coreIdentity;
+DWORD coreRunning(SC_HANDLE mgr,const wstring& path){
     SC_HANDLE svc=OpenServiceW(mgr,L"TailNovaCore",SERVICE_QUERY_STATUS|SERVICE_QUERY_CONFIG);
     if(!svc)return false;
     Finally closeService{[&]{CloseServiceHandle(svc);}};
@@ -46,17 +51,48 @@ bool coreRunning(SC_HANDLE mgr,const wstring& path){
     auto cfg=reinterpret_cast<QUERY_SERVICE_CONFIGW*>(buf.data());
     if(!QueryServiceConfigW(svc,cfg,size,&size)||_wcsicmp(cfg->lpDisplayName,L"TailNova networking core")||
         (_wcsicmp(cfg->lpBinaryPathName,path.c_str())&&_wcsicmp(cfg->lpBinaryPathName,(L"\""+path+L"\"").c_str())))return {};
-    SERVICE_STATUS status{};
-    if(!QueryServiceStatus(svc,&status))return {};
-    return status.dwCurrentState==SERVICE_RUNNING;
+    SERVICE_STATUS_PROCESS status{};DWORD written=0;
+    if(!QueryServiceStatusEx(svc,SC_STATUS_PROCESS_INFO,reinterpret_cast<BYTE*>(&status),sizeof status,&written))return 0;
+    return status.dwCurrentState==SERVICE_RUNNING?status.dwProcessId:0;
 }
-}
-Backend activeBackend() {
+DWORD privateServicePid(){
     SC_HANDLE mgr=OpenSCManagerW(nullptr,nullptr,SC_MANAGER_CONNECT);
-    if(!mgr)return Backend::Unavailable;
+    if(!mgr)return 0;
     Finally closeManager{[&]{CloseServiceHandle(mgr);}};
     auto pf=known(FOLDERID_ProgramFilesX64);
-    if(coreRunning(mgr,pf+L"\\TailNova\\core\\tailscaled.exe"))return Backend::Private;
+    return coreRunning(mgr,pf+L"\\TailNova\\core\\tailscaled.exe");
+}
+bool privatePipeServer(DWORD service,DWORD server){
+    if(!service||!server)return false;
+    if(service==server)return true;
+    // Ordinary users cannot open the SYSTEM process for query access.
+    Handle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0));
+    if(!snapshot)return false;
+    PROCESSENTRY32W e{sizeof e};
+    for(BOOL ok=Process32FirstW(snapshot,&e);ok;ok=Process32NextW(snapshot,&e))
+        if(e.th32ProcessID==server)
+            return privateCoreChild(service,server,e.th32ProcessID,e.th32ParentProcessID,e.szExeFile);
+    return false;
+}
+}
+void invalidateBackendIdentity(){
+    std::lock_guard lock(coreIdentityMutex);coreIdentity.invalidate();
+}
+Backend cachedBackend(){
+    std::lock_guard lock(coreIdentityMutex);
+    return coreIdentity.service?Backend::Private:Backend::Unavailable;
+}
+Backend activeBackend() {
+    for(unsigned attempt=0;attempt<3;++attempt){
+        uint64_t epoch;
+        {std::lock_guard lock(coreIdentityMutex);epoch=coreIdentity.epoch;}
+        auto pid=privateServicePid();
+        std::lock_guard lock(coreIdentityMutex);
+        // A competing first observation may advance the generation even
+        // though SCM did not change. Re-query, never accept an old epoch.
+        if(epoch!=coreIdentity.epoch)continue;
+        return coreIdentity.observe(epoch,pid)?Backend::Private:Backend::Unavailable;
+    }
     return Backend::Unavailable;
 }
 bool officialServiceConflict(){
@@ -70,20 +106,47 @@ bool officialServiceConflict(){
     return QueryServiceStatus(svc,&status)&&officialServiceActive(status.dwCurrentState);
 }
 namespace {
-Handle openLocal(bool verified=false){
-    if(!verified)require(activeBackend()==Backend::Private);
+Handle openLocal(Deadline until,HANDLE cancel){
     const auto name=LR"(\\.\pipe\ProtectedPrefix\Administrators\TailNova\tailscaled)";
-    Handle pipe(CreateFileW(name,GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
-        FILE_FLAG_OVERLAPPED|SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION,nullptr));
-    require(pipe);return pipe;
+    auto unavailable=tr(L"无法连接 TailNova 核心服务。",L"Cannot connect to the TailNova core service.");
+    Handle pipe;
+    for(;;){
+        auto now=nowMs();
+        require(!stopped()&&now<until&&(!cancel||WaitForSingleObject(cancel,0)==WAIT_TIMEOUT),unavailable);
+        pipe=Handle(CreateFileW(name,GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED|SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION,nullptr));
+        if(pipe)break;
+        // go-winio briefly has no listening instance between accepted clients.
+        // Like the upstream client, retry only a busy pipe, before writing any request.
+        require(GetLastError()==ERROR_PIPE_BUSY,unavailable);
+        Sleep(DWORD(std::min<Deadline>(10,until-now)));
+    }
+    // The protected endpoint belongs to the SCM-verified private core, whose
+    // LocalAPI listener normally runs in its supervised tailscaled child.
+    auto unverified=tr(L"无法验证 TailNova 核心服务身份。",L"Cannot verify the TailNova core service identity.");
+    ULONG pid=0;require(GetNamedPipeServerProcessId(pipe,&pid)&&pid!=0,unverified);
+    for(unsigned attempt=0;attempt<3;++attempt){
+        uint64_t epoch;
+        {
+            std::lock_guard lock(coreIdentityMutex);
+            if(coreIdentity.matches(pid))return pipe;
+            epoch=coreIdentity.epoch;
+        }
+        auto service=privateServicePid();
+        require(privatePipeServer(service,pid)&&privateServicePid()==service,unverified);
+        std::lock_guard lock(coreIdentityMutex);
+        if(epoch!=coreIdentity.epoch)continue;
+        require(coreIdentity.observe(epoch,service,pid),unverified);
+        return pipe;
+    }
+    throw Error{unverified};
 }
 }
-namespace {
-void exchangeLocal(string_view request,Deadline until,WatchCancel cancel,
+void localExchange(string_view request,Deadline until,WatchCancel cancel,
                    unsigned expected,const LocalProducer& produce,const LocalSink& consume,
-                   std::optional<uint64_t> length,bool verified){
+                   std::optional<uint64_t> length){
     ExchangeDeadline clock{until,bool(produce)||length.has_value()};
-    auto pipe=openLocal(verified);
+    auto pipe=openLocal(clock.next(nowMs(),true),cancel);
     Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));require(event);
     auto write=[&](string_view data){
         while(!data.empty()){
@@ -95,37 +158,39 @@ void exchangeLocal(string_view request,Deadline until,WatchCancel cancel,
     write(request);if(produce)produce(write);
     readLocalResponse([&](char* data,size_t n){return transfer(pipe,event,data,DWORD(n),false,clock.next(nowMs()),cancel);},
                       expected,consume,length);
-    require(activeBackend()==Backend::Private);
-}
-string requestLocal(string_view request,Deadline until,unsigned expected,bool verified){
-    string body;exchangeLocal(request,until,noLocalCancel,expected,{},
-        [&](string_view part){body.append(part);},{},verified);return body;
-}
-}
-void localExchange(string_view request,Deadline until,WatchCancel cancel,
-                   unsigned expected,const LocalProducer& produce,const LocalSink& consume,
-                   std::optional<uint64_t> length){
-    exchangeLocal(request,until,cancel,expected,produce,consume,length,false);
-}
-string localRequest(string_view request,Deadline until,unsigned expected){
-    return requestLocal(request,until,expected,false);
-}
-string localRequest(string_view request,Deadline until){
-    return localRequest(request,until,200);
 }
 void watchOutgoing(WatchCancel cancel,const OutgoingConsumer& consume){
-    auto pipe=openLocal();
+    auto pipe=openLocal(nowMs()+2000,cancel);
     Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));require(event);
     string request(outgoingWatchRequest);
     require(transfer(pipe,event,request.data(),DWORD(request.size()),true,nowMs()+2000,cancel)==request.size());
-    auto until=nowMs()+3600000;
-    readOutgoingWatch([&](char* data,DWORD size){return transfer(pipe,event,data,size,false,until,cancel);},consume);
+    readOutgoingWatch([&](char* data,DWORD size){return transfer(pipe,event,data,size,false,0,cancel);},consume);
 }
 // Windows IPN keeps the foreground user's profile only while at least one
 // LocalAPI request is active. Status and transfer requests alone would repeatedly
 // disconnect the profile between requests. Hold an ordinary, read-only IPN
 // watch in the existing tray process, just like the upstream interactive client.
-void maintainCoreSession(HANDLE rebind,std::atomic_bool& attached,HANDLE fileChanged,
+namespace {
+std::mutex receiverScopeMutex;
+SendScope activeReceiverScope;
+ReceiverScopeState refreshReceiverScope(bool available){
+    {
+        std::lock_guard guard(receiverScopeMutex);activeReceiverScope={};
+    }
+    if(!available)return {};
+    try{
+        auto n=identityStatus();
+        auto scope=accountScope(n);
+        ReceiverScopeState state{n.protocol==tailnovaProtocol,validScope(scope)};
+        if(state.account){
+            std::lock_guard guard(receiverScopeMutex);activeReceiverScope=std::move(scope);
+        }
+        return state;
+    }catch(...){return {};}
+}
+}
+std::pair<string,string> receiverScope(){std::lock_guard guard(receiverScopeMutex);return activeReceiverScope;}
+void maintainCoreSession(HANDLE rebind,std::atomic_bool& attached,HANDLE fileChanged,HANDLE listenerChanged,
                          const std::function<void(bool)>& publishing){
     constexpr string_view watch="GET /localapi/v0/watch-ipn-bus?mask=50 HTTP/1.0\r\nHost: local-tailscaled.sock\r\nConnection: close\r\n\r\n";
     DWORD retry=500;
@@ -136,32 +201,42 @@ void maintainCoreSession(HANDLE rebind,std::atomic_bool& attached,HANDLE fileCha
         try{
             source=activeBackend();
             if(source!=Backend::Unavailable){
-                auto pipe=openLocal(true);
+                auto pipe=openLocal(nowMs()+2000,rebind);
                 Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));require(event);
                 string request(watch);
                 require(transfer(pipe,event,request.data(),DWORD(request.size()),true,nowMs()+2000,rebind)==request.size());
                 bool ready=false,running=false,sharing=false;
+                ReceiverScopeState scope;
                 const auto until=nowMs()+5000;
                 // Keep the profile lease minimal; only relevant account/state
                 // notifications wake the native receiver. No peer/progress polling.
                 readLocalNotifications([&](char* data,DWORD size){
                     return transfer(pipe,event,data,size,false,ready?0:until,rebind);
                 },[&](string_view json){
-                    if(!ready){ready=true;attached=true;retry=500;}
+                    bool first=!ready;
+                    if(first){ready=true;attached=true;retry=500;}
                     auto change=receiverNotification(json);
-                    if(fileChanged&&change.session)SetEvent(fileChanged);
-                    if(change.running||change.publishing){
+                    const bool sessionChanged=first||change.session;
+                    const bool refreshed=scope.refresh(first,change);
+                    const bool hadAccount=scope.account;
+                    if(refreshed){
+                        scope=refreshReceiverScope(true);
+                        SetEvent(listenerChanged);
+                    }
+                    if(fileChanged&&(sessionChanged||(!hadAccount&&scope.account)))SetEvent(fileChanged);
+                    if(refreshed||change.running||change.publishing){
                         if(change.running)running=*change.running;
                         if(change.publishing)sharing=*change.publishing;
-                        publishing(running&&sharing);
+                        publishing(scope.compatible&&running&&sharing);
                     }
                 });
             }
         }catch(...){}
+        refreshReceiverScope(false);
         publishing(false);
-        attached=false;
+        if(attached.exchange(false))SetEvent(listenerChanged);
         if(stopped())break;
-        auto delay=source==Backend::Unavailable?INFINITE:retry;
+        auto delay=source==Backend::Unavailable&&cachedBackend()==Backend::Unavailable?INFINITE:retry;
         auto result=WaitForMultipleObjects(2,waits,FALSE,delay);
         if(result==WAIT_OBJECT_0||result==WAIT_FAILED)break;
         if(result==WAIT_OBJECT_0+1)retry=500;
@@ -173,7 +248,7 @@ void watchStatusEvents(HANDLE cancel,const std::function<void(StatusEvent,bool)>
     DWORD retry=1000;
     auto cancelled=[&]{return stopped()||WaitForSingleObject(cancel,0)!=WAIT_TIMEOUT;};
     auto run=[&](bool& connected){
-        auto pipe=openLocal(true);
+        auto pipe=openLocal(nowMs()+2000,cancel);
         Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));require(event);
         string request(statusWatchRequest);
         require(transfer(pipe,event,request.data(),DWORD(request.size()),true,nowMs()+2000,cancel)==request.size());
@@ -184,7 +259,10 @@ void watchStatusEvents(HANDLE cancel,const std::function<void(StatusEvent,bool)>
             if(!connected){
                 connected=true;retry=1000;
                 notify(StatusEvent::Current,true);
-            }else if(statusNotification(json))notify(StatusEvent::Changed,shareNotification(json));
+            }else {
+                auto notice=receiverNotification(json);
+                if(notice.status)notify(notice.session?StatusEvent::Session:StatusEvent::Changed,notice.shares);
+            }
         });
     };
     while(!cancelled()){
@@ -203,14 +281,23 @@ void watchStatusEvents(HANDLE cancel,const std::function<void(StatusEvent,bool)>
         retry=std::min<DWORD>(retry*2,30000);
     }
 }
-Network localStatus(ULONGLONG until) {
-    const auto source=activeBackend();require(source!=Backend::Unavailable);
-    return parseStatus(requestLocal(statusRequest,until,200,true));
+#include "../common/local-status.inc"
+void runBoundLogout(const string& account,const string& session){
+    require(validPeerKey(account)&&validSession(session));
+    auto body="{\"account\":\""+account+"\",\"session\":\""+session+"\"}";
+    auto request=localHttpRequest("POST","/localapi/v0/tailnova-logout",body);
+    (void)localRequest(request,nowMs()+10000);
+}
+void runBoundPreference(const string& account,const string& session,const string& key,const string& value){
+    (void)localRequest(localHttpRequest("POST","/localapi/v0/tailnova-prefs",preferenceBody(account,session,key,value)),nowMs()+10000);
 }
 void runNetworkSet(const string&,const string& flag){
     require(activeBackend()==Backend::Private);
     auto exe=cli();
-    auto child=launch(exe,L"set "+wide(flag),true,true);
+    auto quote=[](wstring text){wstring out=L"\"";size_t slash=0;
+        for(auto ch:text){if(ch==L'\\'){++slash;continue;}out.append(slash*(ch==L'"'?2:1),L'\\');slash=0;if(ch==L'"')out+=L'\\';out+=ch;}
+        out.append(2*slash,L'\\');return out+L"\"";};
+    auto child=launch(exe,L"set "+quote(wide(flag)),true,true);
     child.input.close();
     HANDLE handles[]={child.process,stopping};
     auto waited=WaitForMultipleObjects(stopping?2:1,handles,FALSE,30000);

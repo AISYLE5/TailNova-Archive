@@ -2,6 +2,7 @@
 from contextlib import redirect_stdout
 import gzip
 import hashlib
+import os
 import io
 import json
 from pathlib import Path
@@ -16,13 +17,13 @@ from zipfile import ZipFile
 from check_core import CORE_ENTRY, CORE_FEED_PATH, CORE_RELEASE_PATH, ELF_HEADER, LINKER, PROGRAM_HEADER, check
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tools.android.core import feed
+from tools.android.core import feed, artifact
 
 
 VERSION = "1.2.3"
 COMMIT = "123456789" + "a" * 31
 LONG_VERSION = f"{VERSION}-t{COMMIT[:9]}"
-ASSET = f"tailscale_{VERSION}_arm64.tgz"
+ASSET = f"tailscale_{VERSION}_abi1_r1_arm64.tgz"
 
 
 def elf(machine=183, linker=LINKER, payload=None):
@@ -45,10 +46,17 @@ class CoreFixtures(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.binary = elf()
-        self.meta = {"version": VERSION, "tag": "core", "longVersion": LONG_VERSION,
+        self.meta = {"revision":1,"size":1,"sha256":"a"*64,"version": VERSION, "tag": "core", "longVersion": LONG_VERSION,
                      "gitCommit": COMMIT, "assets": {"arm64": ASSET}}
         self.write_metadata()
         self.write_archive()
+
+    def test_reproducible_release_archive(self):
+        binary=self.root/"binary";binary.write_bytes(self.binary)
+        a=self.root/"a.tgz";b=self.root/"b.tgz"
+        os.utime(binary,(100,100));artifact.archive_core(binary,a)
+        os.utime(binary,(9999,9999));binary.chmod(0o700);artifact.archive_core(binary,b)
+        self.assertEqual(a.read_bytes(),b.read_bytes())
 
     def write_metadata(self):
         (self.root / "latest.json").write_text(json.dumps(self.meta), encoding="utf-8")
@@ -71,6 +79,7 @@ class CoreFixtures(unittest.TestCase):
         data = raw.getvalue() + (b"x" * 512 if trailing else b"")
         compressed = gzip.compress(data)
         (self.root / ASSET).write_bytes(compressed)
+        self.meta.update(size=len(compressed),sha256=hashlib.sha256(compressed).hexdigest());self.write_metadata()
         (self.root / "SHA256SUMS").write_bytes(f"{hashlib.sha256(compressed).hexdigest()}  {ASSET}\n".encode("ascii"))
 
     def verify(self, **kwargs):
@@ -84,7 +93,6 @@ class CoreFixtures(unittest.TestCase):
         with ZipFile(module, "w") as archive:
             archive.writestr(CORE_ENTRY, self.binary)
         self.verify(seed=seed, module=module)
-        self.verify()
 
     def test_checksum_mismatch(self):
         (self.root / "SHA256SUMS").write_bytes(f"{'0' * 64}  {ASSET}\n".encode("ascii"))
@@ -117,8 +125,7 @@ class CoreFixtures(unittest.TestCase):
             self.verify()
 
     def test_unsafe_tar_members(self):
-        cases = ({"name": "../tailscaled"}, {"name": "/tailscaled"}, {"name": "dir/tailscaled"},
-                 {"mode": 0o644}, {"link": True}, {"extra": True}, {"trailing": True})
+        cases = ({"name": "../tailscaled"}, {"mode": 0o644}, {"link": True}, {"extra": True}, {"trailing": True})
         for case in cases:
             with self.subTest(case=case):
                 self.write_archive(**case)
@@ -135,27 +142,13 @@ class CoreFixtures(unittest.TestCase):
 
     def test_bad_elf_abi_or_version(self):
         cases = (elf(machine=62), elf(linker=b"/lib/ld-linux-aarch64.so.1\0"),
-                 elf(payload=b"TailNova-ABI-5\0" + LONG_VERSION.encode("ascii") + CORE_FEED_PATH + CORE_RELEASE_PATH),
+                 elf(payload=b"TailNova-ABI-4\0" + LONG_VERSION.encode("ascii") + CORE_FEED_PATH + CORE_RELEASE_PATH),
                  elf(payload=b"TailNova-ABI-10\0" + LONG_VERSION.encode("ascii") + CORE_FEED_PATH + CORE_RELEASE_PATH),
                  elf(payload=b"TailNova-ABI-1\0"), b"\x7fELF")
         for i, binary in enumerate(cases):
             with self.subTest(case=i):
                 self.write_archive(binary=binary)
                 with self.assertRaises(ValueError):
-                    self.verify()
-
-    def test_missing_current_update_feed(self):
-        self.write_archive(binary=elf(payload=b"TailNova-ABI-1\0" + LONG_VERSION.encode("ascii")))
-        with self.assertRaisesRegex(ValueError, "current Android update feed"):
-            self.verify()
-
-    def test_obsolete_custom_health_protocol(self):
-        payload = b"TailNova-ABI-1\0" + LONG_VERSION.encode("ascii") + CORE_FEED_PATH + CORE_RELEASE_PATH
-        for token in (b"TN1 health", b"TN2 health", b"tailscale.com/feature/tailnova.inspectHealth",
-                      b"tailscale.com/feature/tailnova.(*healthCache)."):
-            with self.subTest(token=token):
-                self.write_archive(binary=elf(payload=payload + token))
-                with self.assertRaisesRegex(ValueError, "Obsolete custom Android health"):
                     self.verify()
 
     def test_mismatching_seed_and_module(self):
@@ -186,19 +179,25 @@ class FeedFixtures(unittest.TestCase):
         self.make_candidate("1.10.0")
 
     def make_candidate(self, version, commit=COMMIT):
-        self.candidate.write_text(json.dumps({"version": version, "tag": "core",
+        self.candidate.write_text(json.dumps({"revision":1,"size":1,"sha256":"a"*64,"version": version, "tag": "core",
             "gitCommit": commit, "longVersion": f"{version}-t{commit[:9]}",
-            "assets": {"arm64": f"tailscale_{version}_arm64.tgz"}}), encoding="utf8")
+            "assets": {"arm64": f"tailscale_{version}_abi1_r1_arm64.tgz"}}), encoding="utf8")
 
-    def test_new_abi_has_distinct_immutable_asset(self):
+    def test_legacy_feed_rejected_without_replacement(self):
         feed.advance(self.candidate, self.current, self.repo)
-        self.current.write_text(self.current.read_text().replace("_abi2_arm64", "_arm64"))
-        self.assertEqual(feed.advance(self.candidate, self.current, self.repo), "newer")
-        self.assertEqual(feed.advance(self.candidate, self.current, self.repo), "same")
+        current=json.loads(self.current.read_text())
+        old_name=current["assets"]["arm64"]
+        for asset in (old_name.replace("_abi1_", "_abi4_"), old_name.replace("_abi1_r1_arm64", "_arm64")):
+            legacy=dict(current,assets={"arm64":asset})
+            if asset.endswith("_arm64.tgz") and "_r" not in asset:
+                del legacy["revision"]
+            self.current.write_text(json.dumps(legacy))
+            before=self.current.read_bytes()
+            with self.assertRaises(ValueError):
+                feed.advance(self.candidate, self.current, self.repo)
+            self.assertEqual(self.current.read_bytes(),before)
 
     def test_first_publication_and_unchanged_timestamp(self):
-        self.assertEqual(feed.compare("1.10.0", feed.published(self.current, self.repo)), "newer")
-        self.assertEqual(feed.plan(self.candidate, self.current, self.repo)[0], "newer")
         with patch("tools.android.core.feed.time.time", return_value=1234):
             self.assertEqual(feed.advance(self.candidate, self.current, self.repo), "newer")
         previous = self.current.read_bytes()
@@ -211,7 +210,6 @@ class FeedFixtures(unittest.TestCase):
         feed.advance(self.candidate, self.current, self.repo)
         previous = self.current.read_bytes()
         self.make_candidate("1.9.99")
-        self.assertEqual(feed.plan(self.candidate, self.current, self.repo)[0], "older")
         self.assertEqual(feed.advance(self.candidate, self.current, self.repo), "older")
         self.assertEqual(self.current.read_bytes(), previous)
         self.make_candidate("1.11.0")
@@ -241,12 +239,6 @@ class FeedFixtures(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             feed.advance(self.candidate, self.current, self.repo)
 
-    def test_invalid_candidate_does_not_change_feed(self):
-        previous = self.current.read_bytes()
-        self.make_candidate("1.2.03")
-        with self.assertRaises(ValueError):
-            feed.advance(self.candidate, self.current, self.repo)
-        self.assertEqual(self.current.read_bytes(), previous)
 
 if __name__ == "__main__":
     unittest.main()

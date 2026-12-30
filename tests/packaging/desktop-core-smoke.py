@@ -12,6 +12,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.desktop.check_deb_layout import check as check_layout
+from tools.desktop.core import CORE_PROTOCOL
 
 
 def smoke(deb, vm_daemon=False):
@@ -21,7 +22,9 @@ def smoke(deb, vm_daemon=False):
         root = Path(tmp)
         sp.run(["dpkg-deb", "-x", deb, root], check=True)
         core = root / "usr/lib/tailnova/core"
-        version = json.loads((core / "seed.json").read_text())["lock"]["version"]
+        seed = json.loads((core / "seed.json").read_text())
+        assert type(seed.get("protocol")) is int and seed["protocol"] == CORE_PROTOCOL, "stale packaged core protocol"
+        version = seed["lock"]["version"]
         control = sp.check_output(["dpkg-deb", "-f", deb, "Version"]).decode().strip()
         deps = sp.check_output(["dpkg-deb", "-f", deb, "Depends"], text=True)
         assert all(any(field.strip().startswith(name + " (") for field in deps.split(",")) for name in ("libc6","libgtk-4-1")), deps
@@ -73,9 +76,15 @@ def smoke(deb, vm_daemon=False):
                             try: status = json.loads(result.stdout)
                             except json.JSONDecodeError: continue
                             if status.get("BackendState") in ("NeedsLogin", "Stopped"):
-                                prefs = json.loads(sp.check_output([cli, "--socket="+str(sock), "debug", "prefs"], timeout=5))
-                                assert "TailNovaBypassRoutes" in prefs and not prefs["TailNovaBypassRoutes"], "fresh core is missing bypass capability or ships default exclusions"
-                                print(f"PASS bundled Linux {version}: fresh daemon, private socket, empty bypass rules, no login")
+                                snapshot = json.loads(sp.check_output([
+                                    cli, "--socket="+str(sock), "debug", "localapi", "GET",
+                                    "/localapi/v0/tailnova-status?peers=false&prefs=true",
+                                ], timeout=5))
+                                assert type(snapshot.get("TailNovaProtocol")) is int and snapshot["TailNovaProtocol"] == CORE_PROTOCOL, "running core protocol mismatch"
+                                assert snapshot.get("BackendState") in ("NeedsLogin", "Stopped"), "unexpected first-run state"
+                                prefs = snapshot["Prefs"]
+                                assert "TailNovaBypassRules" in prefs and prefs["TailNovaBypassRules"] in (None, []), "fresh core is missing bypass capability or ships default exclusions"
+                                print(f"PASS bundled Linux {version}: private protocol {CORE_PROTOCOL}, empty bypass rules, no login")
                                 return
                     time.sleep(.15)
                 raise AssertionError("bundled daemon did not reach its first-run state: " + (root / "log").read_text(errors="replace")[-1400:])

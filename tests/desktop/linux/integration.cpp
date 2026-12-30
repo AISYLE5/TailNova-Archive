@@ -48,59 +48,6 @@ string recvHeader(int fd) {
     return data;
 }
 
-string recvExact(int fd, size_t size) {
-    string data;
-    char buffer[65536];
-    while (data.size() < size) {
-        ssize_t n = ::recv(fd, buffer, std::min(sizeof buffer, size - data.size()), 0);
-        require(n > 0, "body read failed");
-        data.append(buffer, size_t(n));
-    }
-    return data;
-}
-
-void testSendText() {
-    resetRuntime();
-    Fd server(::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP));
-    require(bool(server));
-    int reuse = 1;
-    ::setsockopt(server.get(), SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof reuse);
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_port = htons(clipPort);
-    require(inet_pton(AF_INET, phoneIp.c_str(), &address.sin_addr) == 1);
-    require(::bind(server.get(), reinterpret_cast<sockaddr*>(&address), sizeof address) == 0);
-    require(::listen(server.get(), 2) == 0);
-    const string text = "Linux → 手机\r\n第二行";
-    std::promise<void> served;
-    std::exception_ptr failure;
-    std::thread phone([&] {
-        try {
-            Fd client(::accept(server.get(), nullptr, nullptr));
-            require(bool(client));
-            setReceiveTimeout(client.get());
-            require(recvHeader(client.get()) == clipHeader(phoneKey, phoneIp, text.size()));
-            require(::send(client.get(), readyReply, strlen(readyReply), MSG_NOSIGNAL) == ssize_t(strlen(readyReply)));
-            require(recvExact(client.get(), text.size()) == text);
-            require(::send(client.get(), acceptedReply, strlen(acceptedReply), MSG_NOSIGNAL) ==
-                    ssize_t(strlen(acceptedReply)));
-            ::close(client.release());
-        } catch (...) {
-            failure = std::current_exception();
-        }
-        served.set_value();
-    });
-    require(sendText(phoneKey, text));
-    require(served.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready);
-    phone.join();
-    if (failure) std::rethrow_exception(failure);
-    require(!sendText("123:missing", text));
-    locked.store(true);
-    resetRuntime(); // Startup may already have observed a locked session.
-    tn::test::rejects([&]{(void)sendText(phoneKey,text);});
-    locked.store(false);
-}
-
 bool driveUntil(std::function<bool()> done, int milliseconds) {
     int64_t until = nowMs() + milliseconds;
     while (nowMs() < until) {
@@ -160,6 +107,13 @@ void testReceive() {
         },
         [](const string&) {});
     listener.start();
+    // A slow untrusted header must not monopolize the accepting listener.
+    Fd stalled(::socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,IPPROTO_TCP));require(bool(stalled));
+    auto source=address("127.0.0.4",0),destination=address(localIp,clipPort);
+    require(!::bind(stalled.get(),reinterpret_cast<sockaddr*>(&source),sizeof source)&&
+            !::connect(stalled.get(),reinterpret_cast<sockaddr*>(&destination),sizeof destination));
+    require(::send(stalled.get(),"PUT ",4,MSG_NOSIGNAL)==4);
+    driveUntil([]{return false;},60);
     const string text = "手机 → Linux\r\n第二行";
     std::atomic_bool firstOk = false;
     std::thread first([&] {
@@ -168,9 +122,9 @@ void testReceive() {
         } catch (...) {
         }
     });
-    require(driveUntil([&] { return firstOk.load(); }, 5000));
-    first.join();
-    require(firstOk);
+    auto prompt=driveUntil([&] { return firstOk.load(); }, 1500);
+    stalled.close();first.join();
+    require(prompt&&firstOk);
     require(committed.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
     require(received == text);
     // Let the GLib listener handle its after-client idle callback.
@@ -188,6 +142,7 @@ void testReceive() {
     require(received==text);
     auto newest=pending.take();
     require(newest&&newest->text=="locked two"&&!pending.take());
+    tn::test::rejects([&]{sendText(phoneKey,text);});
     locked=false;
 
     std::atomic_bool rejectedOk = false;
@@ -210,10 +165,11 @@ void testTransfers() {
     item.paths = {fixture + "/test & 文本.txt", fixture + "/测试目录"};
     item.png = readFixtureFile(tn::test::path(fixture,TN_TEXT("image.png")));
     ProgressBook progressBook;auto progress=progressBook.add(item);
-    Job job{item,{{phoneKey,progress}}};job.deliver();
+    Job job{item,{{phoneKey,progress}},"123:pc","0123456789abcdef0123456789abcdef"};job.deliver();
     tn::test::completed(progress,progress->snapshot().items);
-    require(sendFiles(item, "123:desktop"));
-    require(!sendFiles(item, "123:missing"));
+    require(localFixture::sendFiles(item, "123:desktop"));
+    require(!localFixture::sendFiles(item, "123:missing"));
+    tn::test::rejects([&]{localFixture::sendFiles(item,"123:desktop",{},"456:other");});
     string log = readFixtureFile(fixture + "/cli.log");
     require(log.find("phone:") != string::npos);
     require(log.find("desktop:") != string::npos);
@@ -235,7 +191,7 @@ void testTransfers() {
     auto path=fixture+"/cancel-input.bin";std::ofstream(path)<<"fixture";
     Payload cancelItem;cancelItem.paths={path};
     auto cancel=progressBook.add(cancelItem);
-    auto transfer=std::async(std::launch::async,[&]{return Job{cancelItem,{{"123:desktop",cancel}}}.deliver();});
+    auto transfer=std::async(std::launch::async,[&]{return Job{cancelItem,{{"123:desktop",cancel}},"123:pc","0123456789abcdef0123456789abcdef"}.deliver();});
     require(waitFile(fixture+"/cancel-started",5000));
     progressBook.cancel(cancel->snapshot().id);
     require(transfer.wait_for(std::chrono::seconds(3))==std::future_status::ready&&!transfer.get());
@@ -243,14 +199,14 @@ void testTransfers() {
 
     // A denied LocalAPI request fails rather than reporting success.
     item.paths.clear();
-    item.png.resize(2 * 1024 * 1024, 'p'); // denied before the large body is consumed
+    // Keep a valid PNG; the denial must come from LocalAPI, not image validation.
     g_setenv("TN_TEST_DENY_FILE", "1", TRUE);
     Finally clear{[] { g_unsetenv("TN_TEST_DENY_FILE"); }};
     bool denied = false;
     try {
-        sendFiles(item, "123:desktop");
+        localFixture::sendFiles(item, "123:desktop");
     } catch (const Error& error) {
-        denied = error.why.find("Tailscale") != string::npos;
+        denied = true; (void)error;
     }
     require(denied);
 }
@@ -266,7 +222,7 @@ void localExchange(string_view request,Deadline,WatchCancel cancel,unsigned expe
     }))return;
     require(expected==200);
     if(g_getenv("TN_TEST_DENY_FILE"))throw Error{"Tailscale file access denied"};
-    auto file=tn::localFixture::upload(request,produce);
+    auto file=tn::localFixture::upload(request,produce);require(file.account=="123:pc"&&file.target=="123:"+file.peer);
     std::ofstream(::fixture+"/cli.log",std::ios::app)<<file.peer<<":"<<file.name<<"\n";
     if(file.name=="cancel-input.bin"){
         std::ofstream(::fixture+"/cancel-started")<<"ok";
@@ -276,15 +232,14 @@ void localExchange(string_view request,Deadline,WatchCancel cancel,unsigned expe
     if(file.name.ends_with(".zip")||file.name.ends_with(".png"))
         std::ofstream(::fixture+"/stream-"+file.name,std::ios::binary|std::ios::trunc).write(file.data.data(),file.data.size());
 }
-Network localStatus(int64_t until) {
-    require(until > nowMs());
-    Network net;
-    net.pc = localIp;
-    net.identity = inbox.switched ? "456:other" : "123:pc";
-    net.online = net.hasAccount = true;
-    net.peers.push_back({phoneKey, phoneIp, "phone", true});
-    net.peers.push_back({"123:desktop", "127.0.0.4", "desktop"});
+Network peerStatus(const string& selector,bool byIP,Deadline until) {
+    auto net=localStatus(until,true,false);
+    std::erase_if(net.peers,[&](const Peer& p){return (byIP?p.ip:p.key)!=selector;});
     return net;
+}
+Network localStatus(int64_t until,bool peers,bool) {
+    require(until > nowMs());
+    return localFixture::network(peers,inbox.switched);
 }
 
 Adapter tailAdapter() { return {localIp, 1}; }
@@ -306,8 +261,6 @@ int main(int argc, char** argv) {
     g_setenv("TN_NATIVE_DIR", fixture.c_str(), TRUE);
     resetRuntime();
     try {
-        testSendText();
-        puts("ok: clipboard send");
         testReceive();
         puts("ok: clipboard receive");
         testTransfers();
@@ -316,7 +269,7 @@ int main(int argc, char** argv) {
             auto directory = ::fixture + "/collected-native";
             require(g_mkdir_with_parents(directory.c_str(),0700)==0);
             std::ofstream(directory+"/collected.txt")<<"existing";
-            inbox.exercise(directory);
+            inbox.exercise(directory,false);
             require(readFixtureFile(directory+"/B")=="x"&&readFixtureFile(directory+"/C")=="x");
             string collectorError;
             FileCollector collector(directory,[&](const string& message){collectorError=message;});

@@ -63,8 +63,7 @@ final class SystemPage {
 			serviceSwitch.setChecked(host.controlMutation.shown("service", MainActivity.daemonUp(snapshot) || MainActivity.daemonStarting(snapshot)));
 			host.setRowEnabled(serviceSwitch, !host.controlMutation.active(), true);
 		});
-		View restart = host.action(d, R.drawable.ic_refresh, host.getString(R.string.restart), null, v -> host.service("restart"));
-		host.bind(MainActivity.TAB_SYSTEM, st, snapshot -> host.setActionAvailable(restart, true));
+		host.action(d, R.drawable.ic_refresh, host.getString(R.string.restart), null, v -> host.service("restart"));
 
 		LinearLayout a1 = host.group(host.pSystem, host.getString(R.string.account));
 		TextView account = host.value(a1, R.drawable.ic_person, host.getString(R.string.tailnet), "");
@@ -100,12 +99,17 @@ final class SystemPage {
 	}
 
 	private void confirmSignOut() {
+		String account = host.account(), session = host.session();
+		if (account.isEmpty() || session.isEmpty()) return;
 		Sheet.confirm(host, host.getString(R.string.sign_out),
 				host.getString(R.string.sign_out_confirm),
 				host.getString(R.string.sign_out), () -> {
+					if (host.isDestroyed() || host.isFinishing() || !account.equals(host.account()) || !session.equals(host.session())) {
+						host.toast(host.getString(R.string.send_account_changed)); return;
+					}
 					new Thread(() -> {
 						try {
-							Api.logout();
+							Api.logout(account, session);
 							host.ui.post(() -> {
 								host.toast(host.getString(R.string.signed_out));
 								host.refresh();

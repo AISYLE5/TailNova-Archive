@@ -6,6 +6,9 @@
 
 namespace tn {
 namespace {
+struct Capture;
+Capture* activeCapture=nullptr;
+bool decodingImage=false;
 struct Capture {
     ClipboardCallback callback;
     GdkClipboard* clipboard = nullptr;
@@ -14,13 +17,21 @@ struct Capture {
     string mime, data;
     vector<string> imageFormats;
     vector<const char*> imageTypes;
+    GCancellable* cancel=g_cancellable_new();
+    guint timer=0;gulong changed=0;
+    const void* owner=nullptr;
     ~Capture() {
+        if(activeCapture==this)activeCapture=nullptr;
+        if(timer)g_source_remove(timer);
+        if(changed&&clipboard)g_signal_handler_disconnect(clipboard,changed);
+        g_clear_object(&cancel);
         if (stream) g_object_unref(stream);
         if (clipboard) g_object_unref(clipboard);
     }
 };
 
 void finishCapture(Capture* state, Payload payload, string error) {
+    if(g_cancellable_is_cancelled(state->cancel)){payload={};error=tr("剪贴板已改变或读取超时。","Clipboard changed or reading timed out.");}
     auto callback = std::move(state->callback);
     delete state;
     if (callback) callback(std::move(payload), std::move(error));
@@ -51,7 +62,8 @@ struct ImageInput {
 
 bool boundedSize(int w,int h){return w>0&&h>0&&uint64_t(w)*h<=pixelLimit;}
 
-Payload processImage(ImageInput& input){
+Payload processImage(ImageInput& input,GCancellable* cancel){
+    require(!g_cancellable_is_cancelled(cancel));
     Payload payload;
     if(input.texture){
         require(boundedSize(gdk_texture_get_width(input.texture),gdk_texture_get_height(input.texture)),unreadableImage());
@@ -83,6 +95,7 @@ Payload processImage(ImageInput& input){
     bool closed=false;
     Finally close{[&]{if(!closed){GError* e=nullptr;gdk_pixbuf_loader_close(loader,&e);g_clear_error(&e);}}};
     for(size_t pos=0;pos<input.data.size();){
+        require(!g_cancellable_is_cancelled(cancel));
         size_t length=std::min<size_t>(65536,input.data.size()-pos);
         auto ok=gdk_pixbuf_loader_write(loader,reinterpret_cast<const guchar*>(input.data.data()+pos),length,&error);
         g_clear_error(&error);
@@ -113,7 +126,10 @@ Payload processImage(ImageInput& input){
     return payload;
 }
 void imageWorker(Capture* state,ImageInput* input){
-    auto* task=g_task_new(nullptr,nullptr,+[](GObject*,GAsyncResult* result,gpointer data){
+    if(g_cancellable_is_cancelled(state->cancel)){delete input;return finishCapture(state,{},unreadableImage());}
+    decodingImage=true;
+    auto* task=g_task_new(nullptr,state->cancel,+[](GObject*,GAsyncResult* result,gpointer data){
+        decodingImage=false;
         auto* self=static_cast<Capture*>(data);GError* error=nullptr;
         std::unique_ptr<Payload> payload(static_cast<Payload*>(g_task_propagate_pointer(G_TASK(result),&error)));
         g_clear_error(&error);
@@ -121,9 +137,9 @@ void imageWorker(Capture* state,ImageInput* input){
         else finishCapture(self,{},unreadableImage());
     },state);
     g_task_set_task_data(task,input,+[](gpointer ptr){delete static_cast<ImageInput*>(ptr);});
-    g_task_run_in_thread(task,+[](GTask* task,gpointer,gpointer data,GCancellable*){
+    g_task_run_in_thread(task,+[](GTask* task,gpointer,gpointer data,GCancellable* cancel){
         try{
-            auto payload=new Payload(processImage(*static_cast<ImageInput*>(data)));
+            auto payload=new Payload(processImage(*static_cast<ImageInput*>(data),cancel));
             g_task_return_pointer(task,payload,+[](gpointer ptr){delete static_cast<Payload*>(ptr);});
         }catch(...){g_task_return_new_error(task,G_IO_ERROR,G_IO_ERROR_INVALID_DATA,"Invalid clipboard image");}
     });
@@ -131,7 +147,7 @@ void imageWorker(Capture* state,ImageInput* input){
 }
 
 void readImageChunk(Capture* state){
-    g_input_stream_read_bytes_async(state->stream,65536,G_PRIORITY_DEFAULT,nullptr,
+    g_input_stream_read_bytes_async(state->stream,65536,G_PRIORITY_DEFAULT,state->cancel,
         +[](GObject* source,GAsyncResult* res,gpointer data){
             auto* self=static_cast<Capture*>(data);GError* error=nullptr;
             auto* chunk=g_input_stream_read_bytes_finish(G_INPUT_STREAM(source),res,&error);
@@ -151,6 +167,7 @@ void readImageChunk(Capture* state){
         },state);
 }
 void readImage(Capture* state){
+    if(decodingImage)return finishCapture(state,{},tr("正在结束上一张图片的读取，请稍后重试。","The previous image is still being processed. Try again."));
     auto* formats=gdk_clipboard_get_formats(state->clipboard);
     // Prefer the exact PNG stream. Other encoded image MIME types are decoded
     // with bounded input and pixel dimensions, not through unbounded textures.
@@ -171,7 +188,7 @@ void readImage(Capture* state){
         auto& types=state->imageTypes;
         for(auto& type:ordered)types.push_back(type.c_str());
         types.push_back(nullptr);
-        gdk_clipboard_read_async(state->clipboard,types.data(),G_PRIORITY_DEFAULT,nullptr,
+        gdk_clipboard_read_async(state->clipboard,types.data(),G_PRIORITY_DEFAULT,state->cancel,
             +[](GObject* source,GAsyncResult* res,gpointer data){
                 auto* self=static_cast<Capture*>(data);const char* mime=nullptr;
                 self->stream=gdk_clipboard_read_finish(GDK_CLIPBOARD(source),res,&mime,nullptr);
@@ -186,7 +203,7 @@ void readImage(Capture* state){
     // texture just to inspect its dimensions.
     if(!gdk_clipboard_is_local(state->clipboard))
         return finishCapture(state,{},unreadableImage());
-    gdk_clipboard_read_texture_async(state->clipboard,nullptr,
+    gdk_clipboard_read_texture_async(state->clipboard,state->cancel,
         +[](GObject* source,GAsyncResult* result,gpointer data){
             auto* self=static_cast<Capture*>(data);GError* error=nullptr;
             auto* texture=gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(source),result,&error);
@@ -195,30 +212,32 @@ void readImage(Capture* state){
             imageWorker(self,new ImageInput{{},{},texture});
         },state);
 }
+void readTextChunk(Capture* state) {
+    g_input_stream_read_bytes_async(state->stream,8192,G_PRIORITY_DEFAULT,state->cancel,
+        +[](GObject* source,GAsyncResult* result,gpointer data){
+            auto* self=static_cast<Capture*>(data);
+            auto* bytes=g_input_stream_read_bytes_finish(G_INPUT_STREAM(source),result,nullptr);
+            if(!bytes)return finishCapture(self,{},emptyClipboard());
+            gsize n=0;auto* raw=static_cast<const char*>(g_bytes_get_data(bytes,&n));
+            if(n>textLimit-self->data.size()){g_bytes_unref(bytes);return finishCapture(self,{},invalidText());}
+            if(n)self->data.append(raw,n);
+            g_bytes_unref(bytes);
+            if(n)return readTextChunk(self);
+            if(!validText(self->data))return finishCapture(self,{},invalidText());
+            Payload payload;payload.text=std::move(self->data);
+            finishCapture(self,std::move(payload),{});
+        },state);
+}
 void readText(Capture* state) {
-    gdk_clipboard_read_text_async(
-        state->clipboard, nullptr,
-        [](GObject* source, GAsyncResult* result, gpointer data) {
-            auto* self = static_cast<Capture*>(data);
-            GError* error = nullptr;
-            char* text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), result, &error);
-            if (!text || error) {
-                g_clear_error(&error);
-                g_free(text);
-                finishCapture(self, {}, emptyClipboard());
-                return;
-            }
-            string value = text;
-            g_free(text);
-            if (!validText(value)) {
-                finishCapture(self, {}, invalidText());
-                return;
-            }
-            Payload payload;
-            payload.text = std::move(value);
-            finishCapture(self, std::move(payload), {});
-        },
-        state);
+    g_clear_object(&state->stream);state->data.clear();
+    static const char* types[]={"text/plain;charset=utf-8","text/plain","UTF8_STRING",nullptr};
+    gdk_clipboard_read_async(state->clipboard,types,G_PRIORITY_DEFAULT,state->cancel,
+        +[](GObject* source,GAsyncResult* result,gpointer data){
+            auto* self=static_cast<Capture*>(data);const char* mime=nullptr;
+            self->stream=gdk_clipboard_read_finish(GDK_CLIPBOARD(source),result,&mime,nullptr);
+            if(!self->stream)return finishCapture(self,{},emptyClipboard());
+            readTextChunk(self);
+        },state);
 }
 
 // Read the representation the file manager actually supplied. In particular,
@@ -277,7 +296,7 @@ void finishFileStream(Capture* state) {
 }
 
 void readFileChunk(Capture* state) {
-    g_input_stream_read_bytes_async(state->stream, 65536, G_PRIORITY_DEFAULT, nullptr,
+    g_input_stream_read_bytes_async(state->stream, 65536, G_PRIORITY_DEFAULT, state->cancel,
         [](GObject* source, GAsyncResult* res, gpointer data) {
             auto* self = static_cast<Capture*>(data);
             auto* chunk = g_input_stream_read_bytes_finish(G_INPUT_STREAM(source), res, nullptr);
@@ -295,7 +314,7 @@ void readFileChunk(Capture* state) {
 
 void readFileStream(Capture* state) {
     static const char* types[]{gnomeFiles, uriList, nullptr};
-    gdk_clipboard_read_async(state->clipboard, types, G_PRIORITY_DEFAULT, nullptr,
+    gdk_clipboard_read_async(state->clipboard, types, G_PRIORITY_DEFAULT, state->cancel,
         [](GObject* source, GAsyncResult* res, gpointer data) {
             auto* self = static_cast<Capture*>(data);
             const char* mime = nullptr;
@@ -308,7 +327,7 @@ void readFileStream(Capture* state) {
 
 void readFiles(Capture* state) {
     gdk_clipboard_read_value_async(
-        state->clipboard, GDK_TYPE_FILE_LIST, G_PRIORITY_DEFAULT, nullptr,
+        state->clipboard, GDK_TYPE_FILE_LIST, G_PRIORITY_DEFAULT, state->cancel,
         [](GObject* source, GAsyncResult* result, gpointer data) {
             auto* self = static_cast<Capture*>(data);
             GError* error = nullptr;
@@ -376,14 +395,43 @@ void putClipboard(const string& text) {
     gdk_clipboard_set_text(clipboard, text.c_str());
 }
 
-void captureClipboard(ClipboardCallback callback) {
+uint64_t clipboardOffer(){
+    static uint64_t generation=1;
+    static bool initialized=false;
+    if(!initialized)if(auto* display=gdk_display_get_default()){
+        g_signal_connect(gdk_display_get_clipboard(display),"changed",G_CALLBACK(+[](GdkClipboard*,gpointer data){
+            ++*static_cast<uint64_t*>(data);
+        }),&generation);
+        initialized=true;
+    }
+    return generation;
+}
+void cancelClipboardCapture(const void* owner){
+    if(!activeCapture||activeCapture->owner!=owner)return;
+    // Retire this exact reader before cancelling it. GIO may finish its
+    // callback later; that callback cannot clear a replacement reader.
+    auto* capture=std::exchange(activeCapture,nullptr);
+    g_cancellable_cancel(capture->cancel);
+}
+void captureClipboard(ClipboardCallback callback,uint64_t expectedOffer,const void* owner) {
+    if(expectedOffer&&clipboardOffer()!=expectedOffer){
+        callback({},tr("剪贴板已改变，请重新复制。","Clipboard changed. Copy the item again."));return;
+    }
     GdkDisplay* display = gdk_display_get_default();
     if (!display) {
         callback({}, tr("没有可用的图形显示会话。", "No graphical display session is available."));
         return;
     }
     GdkClipboard* clipboard = gdk_display_get_clipboard(display);
+    if(activeCapture){callback({},tr("正在读取上一份剪贴板，请稍后重试。","A clipboard capture is already in progress."));return;}
     auto* state = new Capture{std::move(callback), g_object_ref(clipboard), 0, nullptr, {}, {}, {}, {}};
+    state->owner=owner;activeCapture=state;
+    state->timer=g_timeout_add_seconds(12,+[](gpointer data)->gboolean{
+        auto* capture=static_cast<Capture*>(data);capture->timer=0;g_cancellable_cancel(capture->cancel);return G_SOURCE_REMOVE;
+    },state);
+    state->changed=g_signal_connect(clipboard,"changed",G_CALLBACK(+[](GdkClipboard*,gpointer data){
+        auto* capture=static_cast<Capture*>(data);g_cancellable_cancel(capture->cancel);
+    }),state);
     readNext(state);
 }
 } // namespace tn

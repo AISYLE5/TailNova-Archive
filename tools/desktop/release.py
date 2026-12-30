@@ -2,13 +2,14 @@
 import argparse
 import json
 import re
+import os
 from pathlib import Path
 import shutil
 import sys
 import zipfile
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tools.desktop.core import prepare, names
+from tools.desktop.core import prepare, names, CORE_PROTOCOL, CORE_REVISION
 from tools.core_release import check_assets
 from tools.build_support import digest, digest_stream, version_tuple
 
@@ -31,7 +32,8 @@ def published_identity(public):
         raise ValueError("Invalid public desktop core feed identity")
     if public.get("status") == "unpublished":
         return None
-    if public.get("status") != "published" or type(public.get("revision")) is not int:
+    if (public.get("status") != "published" or type(public.get("protocol")) is not int
+            or public["protocol"] != CORE_PROTOCOL or type(public.get("revision")) is not int):
         raise ValueError("Invalid public desktop core release")
     assets = public.get("assets")
     if not isinstance(assets, dict) or set(assets) != {key(*target) for target in TARGETS}:
@@ -48,20 +50,21 @@ def needs_candidate(version, rev, public):
     current = published_identity(public)
     return current is None or requested > current
 
-def needs_upstream_candidate(upstream, locked, public):
+def needs_upstream_candidate(upstream, locked, public, rev=CORE_REVISION):
     # Never downgrade the reviewed build lock. A previously unpublished
     # release of the currently locked version still needs publication.
     current = version_tuple(locked)
-    available = needs_candidate(upstream, 1, public)
+    available = needs_candidate(upstream, rev, public)
     return available and version_tuple(upstream) >= current
 
 def pointer(candidate_path, public_path, advance=False):
     candidate = json.loads(candidate_path.read_text("utf8"))
     if published_identity(candidate) is None:
-        raise ValueError("Candidate is not a verified release")
+        raise ValueError("Candidate is not a compatible release")
     public = json.loads(public_path.read_text("utf8"))
     needed = needs_candidate(candidate["version"], candidate["revision"], public)
     if needed and advance:
+        if os.environ.get("TAILNOVA_RELEASE_BUILD")=="1" and not candidate.get("signature"): raise ValueError("Refusing unsigned release feed")
         public_path.write_bytes(candidate_path.read_bytes())
     return "newer" if needed else "covered"
 
@@ -76,6 +79,7 @@ def check_release(candidate_path, remote, stage):
 
 def build(system,arch,rev,out):
     revision(rev)
+    if rev < CORE_REVISION: raise ValueError("Revision predates the packaged protocol")
     seed=prepare(system,arch); meta=json.loads((seed/"seed.json").read_text("utf8")); meta["revision"]=rev
     version_tuple(meta["lock"]["version"]); out.mkdir(parents=True,exist_ok=True)
     with zipfile.ZipFile(out/asset(system,arch,meta["lock"]["version"],rev),"w",zipfile.ZIP_DEFLATED,compresslevel=6) as z:
@@ -101,14 +105,14 @@ def feed(version,rev,out):
                     sum(i.file_size for i in z.infolist()) > RELEASE_LIMIT or p.stat().st_size > RELEASE_LIMIT):
                 raise ValueError(f"{p}: core release exceeds updater limits")
             s=json.loads(z.read("seed.json"))
-            if s["lock"]["version"]!=version or s["revision"]!=rev or s["target"]!=[system,arch]:raise ValueError(f"{p}: inconsistent release or target")
+            if type(s.get("protocol")) is not int or s["protocol"]!=CORE_PROTOCOL or s["lock"]["version"]!=version or s["revision"]!=rev or s["target"]!=[system,arch]:raise ValueError(f"{p}: inconsistent release or target")
             sums = {}
             for n in want:
                 with z.open(n) as stream:
                     sums[n] = digest_stream(stream)
             if sums != s["sha256"]:raise ValueError(f"{p}: invalid seed")
         assets[key(system,arch)]={"size":p.stat().st_size,"sha256":digest(p)}
-    d={"schema":1,"status":"published","repo":REPO,"version":version,"revision":rev,"assets":assets}
+    d={"schema":1,"protocol":CORE_PROTOCOL,"status":"published","repo":REPO,"version":version,"revision":rev,"assets":assets}
     (out/"desktop-core-update.json").write_text(json.dumps(d,indent=2)+"\n","utf-8")
 if __name__=="__main__":
     p=argparse.ArgumentParser(); s=p.add_subparsers(dest="cmd",required=True)

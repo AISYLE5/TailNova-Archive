@@ -25,7 +25,6 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -68,16 +67,14 @@ public class MainActivity extends Activity {
 		}
 	});
 
-	/** Stable node ID -> peer. Host names may be duplicated. */
-	private final Map<String, Api.Peer> peers = new LinkedHashMap<>();
+	/** Stable owner:node identity -> peer; addresses and names are not identity. */
+	private Map<String, Api.Peer> peers = java.util.Collections.emptyMap();
 	/** The same peers, parsed once per status document. */
 	private List<Api.Peer> peerList = new ArrayList<>();
-	/** The subset that is currently reachable. Sending is allowed to these only. */
-	private final Set<String> onlinePeers = new LinkedHashSet<>();
 	/** peers ticked as send targets. */
 	private final Set<String> chosen = new LinkedHashSet<>();
 
-	private TextView statusView;
+	private TextView statusView, offlineProgress;
 	private View dotView;
 
 	private LinearLayout pSend, sendFooter;
@@ -106,7 +103,7 @@ public class MainActivity extends Activity {
 	private FloatingNavHost navBar;
 	private int styledTab = -1;
 	private long pageMotionUntil;
-	private boolean resumed;
+	private boolean resumed, openInbox;
 
 	// Defer work only while the visible page is moving.
 	private final Runnable preparePage = new Runnable() {
@@ -122,10 +119,19 @@ public class MainActivity extends Activity {
 		}
 	};
 
-	private final List<Uri> pendingUris = new ArrayList<>();
+	private static final class Draft {
+		final List<Uri> uris = new ArrayList<>();
+		SendCancellation images = new SendCancellation();
+		java.lang.ref.WeakReference<MainActivity> owner = new java.lang.ref.WeakReference<>(null);
+		boolean closed, busy;
+		String text;
+	}
+	private Draft draft = new Draft();
+	private List<Uri> pendingUris = draft.uris;
+	private boolean retainedDraft, draftTransferred;
 	/** Destinations of the in-flight picker, handed straight to dispatch. */
 	private final List<String> lastPick = new ArrayList<>();
-	private String defaultTargets = "";
+	private String selectionAccount = "", lastPickAccount = "", lastPickSession = "";
 
 	private PullRefresh pullRefresh;
 
@@ -137,6 +143,12 @@ public class MainActivity extends Activity {
 	@Override
 	protected void onCreate(Bundle savedInstanceState) {
 		super.onCreate(savedInstanceState);
+		Object retained = getLastNonConfigurationInstance();
+		if (retained instanceof Draft) {
+			draft = (Draft) retained; pendingUris = draft.uris; retainedDraft = true;
+			clipboard.restoreDraft(draft.text);
+		}
+		draft.owner = new java.lang.ref.WeakReference<>(this);
 		// Resolve Material You before the layout is inflated: the theme
 		// resource has to be in place before the first view exists.
 		Theme.apply(this);
@@ -212,7 +224,7 @@ public class MainActivity extends Activity {
 
 	private void releasePending() {
 		for (Uri uri : pendingUris) {
-			if ("file".equals(uri.getScheme()) && uri.getPath() != null) Stage.release(new java.io.File(uri.getPath()));
+			Stage.discardInput(getApplicationContext(), uri);
 		}
 		pendingUris.clear();
 	}
@@ -251,6 +263,10 @@ public class MainActivity extends Activity {
 		setIntent(intent);
 		captureShare(intent);
 		tab(TAB_SEND);
+		if (resumed && SendService.OPEN.equals(intent.getAction())) {
+			intent.setAction(null);
+			openNotificationJob(intent);
+		}
 	}
 
 	@Override
@@ -261,25 +277,32 @@ public class MainActivity extends Activity {
 			staged.add(u.toString());
 		}
 		out.putStringArrayList("pending", staged);
-		out.putStringArrayList("pickNodeIds", new ArrayList<>(lastPick));
+		out.putStringArrayList("pickPeerKeys", new ArrayList<>(lastPick));
+		out.putString("pickAccount", lastPickAccount);
+		out.putString("pickSession", lastPickSession);
+		out.putBoolean("openInbox", openInbox);
 		out.putString(STATE_TAB, TAB_KEYS[pendingRestoredTab != TAB_SEND ? pendingRestoredTab : currentTab]);
 	}
 
 	@Override
 	protected void onRestoreInstanceState(android.os.Bundle in) {
 		super.onRestoreInstanceState(in);
+		openInbox = in.getBoolean("openInbox");
 		ArrayList<String> staged = in.getStringArrayList("pending");
-		if (staged != null) {
+		if (!retainedDraft && staged != null) {
 			for (String s : staged) {
 				try {
 					Uri uri = Uri.parse(s);
-					pendingUris.add(uri);
-					if ("file".equals(uri.getScheme()) && uri.getPath() != null) Stage.retain(new java.io.File(uri.getPath()));
+					if ("content".equals(uri.getScheme()) || Stage.restoreImage(getApplicationContext(), uri)) {
+						if (!appendPending(java.util.Collections.singletonList(uri))) Stage.discardInput(getApplicationContext(), uri);
+					}
 				} catch (Exception ignored) {
 				}
 			}
 		}
-		ArrayList<String> pick = in.getStringArrayList("pickNodeIds");
+		ArrayList<String> pick = in.getStringArrayList("pickPeerKeys");
+		lastPickAccount = in.getString("pickAccount", "");
+		lastPickSession = in.getString("pickSession", "");
 		if (pick != null && !pick.isEmpty()) {
 			lastPick.clear();
 			lastPick.addAll(pick);
@@ -293,7 +316,9 @@ public class MainActivity extends Activity {
 		android.content.Intent intent = getIntent();
 		boolean openProgress = intent != null && SendService.OPEN.equals(intent.getAction());
 		if (openProgress) intent.setAction(null);
-		observeSend(SendService.current(), openProgress);
+		SendService.observeChanges(queueObserver);
+		onQueueChanged();
+		if (openProgress) openNotificationJob(intent);
 		schedulePagePreparation();
 		monitor.start();
 	}
@@ -303,6 +328,7 @@ public class MainActivity extends Activity {
 		super.onPause();
 		resumed = false;
 		if (pullRefresh != null) pullRefresh.reset();
+		SendService.detachChanges(queueObserver);
 		detachSend();
 		ui.removeCallbacks(preparePage);
 		monitor.stop();
@@ -311,9 +337,11 @@ public class MainActivity extends Activity {
 	@Override
 	protected void onDestroy() {
 		super.onDestroy();
+		if (draft.owner.get() == this) draft.owner.clear();
 		if (pullRefresh != null) pullRefresh.reset();
+		SendService.detachChanges(queueObserver);
 		detachSend();
-		releasePending();
+		if (!isChangingConfigurations() && !draftTransferred) { draft.closed = true; draft.images.request(); releasePending(); }
 		ui.removeCallbacksAndMessages(null);
 	}
 
@@ -322,27 +350,28 @@ public class MainActivity extends Activity {
 			return;
 		}
 		String a = in.getAction();
+		if ("com.aisyle.tailnova.OPEN_INBOX".equals(a)) { openInbox = true; in.setAction(null); if (resumed) refresh(); return; }
 		if (android.content.Intent.ACTION_SEND.equals(a)) {
 			Uri u = sharedStream(in);
 			if (u != null && "content".equals(u.getScheme())) {
-				pendingUris.add(u);
+				appendPending(java.util.Collections.singletonList(u));
 			} else {
 				addSharedText(in.getStringExtra(android.content.Intent.EXTRA_TEXT));
 			}
 		} else if (android.content.Intent.ACTION_SEND_MULTIPLE.equals(a)) {
 			ArrayList<?> list = sharedStreams(in);
 			if (list != null) {
+				List<Uri> incoming = new ArrayList<>();
 				for (Object item : list) {
-					if (item instanceof Uri && "content".equals(((Uri) item).getScheme())) {
-						pendingUris.add((Uri) item);
-					}
+					if (item instanceof Uri && "content".equals(((Uri) item).getScheme())) incoming.add((Uri) item);
 				}
+				if (!incoming.isEmpty()) appendPending(incoming);
 			}
 			addSharedText(in.getStringExtra(android.content.Intent.EXTRA_TEXT));
-		}
+		} else return;
 		if (!pendingUris.isEmpty()) {
 			dirty[TAB_SEND] = true;
-			refresh();
+			if (status != null) buildVisible();
 		}
 	}
 
@@ -369,28 +398,61 @@ public class MainActivity extends Activity {
 		clipboard.acceptSharedText(text);
 	}
 
+	private boolean appendPending(List<Uri> incoming) {
+		List<Uri> combined = new ArrayList<>(pendingUris);
+		combined.addAll(incoming);
+		if (!SendService.validFileInputs(combined)) {
+			toast(getString(R.string.send_file_limit)); return false;
+		}
+		pendingUris.clear();
+		pendingUris.addAll(new LinkedHashSet<>(combined));
+		return true;
+	}
+
+	@Override public Object onRetainNonConfigurationInstance() {
+		draftTransferred = true;
+		draft.text = clipboard.draftText();
+		return draft;
+	}
+
 	private void addClipboardFiles(List<Uri> uris, boolean image) {
 		if (!image) {
-			pendingUris.addAll(uris);
+			appendPending(uris);
 			sendPage.updateFiles();
 			return;
 		}
+		if (draft.busy || !SendService.validFileInputs(uris)) {
+			toast(getString(R.string.send_queue_full)); return;
+		}
+		draft.busy = true; draft.images = new SendCancellation();
+		captureImages(getApplicationContext(), draft, new ArrayList<>(new LinkedHashSet<>(uris)));
+	}
+
+	// This worker owns only application context and retained draft state.
+	// Rotation cannot lose its image or let a destroyed Activity erase it.
+	private static void captureImages(android.content.Context app, Draft draft, List<Uri> uris) {
+		Handler main = new Handler(Looper.getMainLooper());
 		new Thread(() -> {
-			for (Uri uri : uris) {
-				try {
-					java.io.File file = Stage.image(getApplicationContext(), uri);
-					// Activity teardown clears our status handler. The image
-					// handoff must still run to release its retained cache file.
-					runOnUiThread(() -> {
-						if (isDestroyed() || isFinishing()) { Stage.discard(file); return; }
-						pendingUris.add(Uri.fromFile(file));
-						sendPage.updateFiles();
-					});
-				} catch (Exception error) {
-					runOnUiThread(() -> {
-						if (!isDestroyed() && !isFinishing()) toast(getString(R.string.send_no_files));
+			try {
+				for (Uri uri : uris) {
+					draft.images.check();
+					java.io.File file = Stage.image(app, uri, draft.images);
+					main.post(() -> {
+						Uri staged = Uri.fromFile(file);
+						List<Uri> combined = new ArrayList<>(draft.uris); combined.add(staged);
+						if (draft.closed || !SendService.validFileInputs(combined)) Stage.discard(file);
+						else draft.uris.add(staged);
+						MainActivity owner = draft.owner.get();
+						if (owner != null && !owner.isDestroyed()) owner.sendPage.updateFiles();
 					});
 				}
+			} catch (Exception error) {
+				main.post(() -> {
+					MainActivity owner = draft.owner.get();
+					if (owner != null && !owner.isDestroyed()) owner.toast(owner.getString(R.string.send_no_files));
+				});
+			} finally {
+				main.post(() -> draft.busy = false);
 			}
 		}, "tailnova-clipboard-image").start();
 	}
@@ -509,6 +571,7 @@ public class MainActivity extends Activity {
 
 
 	void openTaildropFolder() {
+		if (Store.receivePath().isEmpty()) { toast(getString(R.string.folder_unavailable)); return; }
 		try {
 			Intent files = ReceiveFolderOpener.openIntent(this);
 			if (files != null) {
@@ -520,7 +583,7 @@ public class MainActivity extends Activity {
 			// System app was disabled or the folder grant changed after resolution.
 			Log.w(TAG, "open receive folder failed", e);
 		}
-		toast(Store.folderViewer(this).isEmpty() ? Store.receivePath(this)
+		toast(Store.folderViewer(this).isEmpty() ? Store.receivePath()
 				: getString(R.string.folder_unavailable));
 	}
 
@@ -529,7 +592,7 @@ public class MainActivity extends Activity {
 		Sheet s = Sheet.bottom(this)
 				.title(getString(R.string.receive_folder_title))
 				.message(getString(R.string.receive_folder_body) + "\n\n"
-						+ Store.receivePath(this), true);
+						+ Store.receivePath(), true);
 		s.primary(getString(R.string.receive_folder_choose),
 				this::pickReceiveFolder);
 		s.secondary(getString(R.string.receive_folder_reset),
@@ -553,93 +616,30 @@ public class MainActivity extends Activity {
 
 	private void adoptReceiveResult(Intent data) {
 		Uri tree = data.getData();
-		if (tree != null) {
-			adoptReceiveTree(tree);
-			return;
-		}
-		// Third-party pickers return the chosen directory as a plain path.
-		String path = usableReceivePath(ReceiveFolderOpener.pickedPath(data));
-		if (path == null) {
-			toast(getString(R.string.receive_folder_bad));
-			return;
-		}
-		writeReceiveDir(path, null, false);
-	}
-
-	private void adoptReceiveTree(Uri tree) {
-		String path = treeToPath(tree);
-		if (path == null) {
-			toast(getString(R.string.receive_folder_bad));
-			return;
-		}
-		try {
-			getContentResolver().takePersistableUriPermission(tree,
-					Intent.FLAG_GRANT_READ_URI_PERMISSION
-							| Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-		} catch (Exception ignored) {
-			// The path is still usable: the receiver writes as root, and the
-			// stored tree URI is only for opening the folder in Files.
-		}
-		writeReceiveDir(path, tree, false);
+		String path = Store.treePath(tree);
+		if (path == null) { toast(getString(R.string.receive_folder_bad)); return; }
+		writeReceiveDir(path, tree, data.getFlags(), false);
 	}
 
 	private void resetReceiveFolder() {
-		writeReceiveDir(Store.defaultDir().getAbsolutePath(), null, true);
+		writeReceiveDir(Store.defaultDir().getAbsolutePath(), null, 0, true);
 	}
 
-	private void writeReceiveDir(String path, Uri tree, boolean reset) {
+	private void writeReceiveDir(String path, Uri tree, int flags, boolean reset) {
 		new Thread(() -> {
 			try {
-				Store.setReceive(this, path, tree == null ? null : tree.toString(), reset);
+				Store.setReceive(getApplicationContext(), path, tree, flags);
+				JSONObject confirmed = Api.status();
 				ui.post(() -> {
 					if (isDestroyed()) return;
+					monitor.commandChanged(confirmed);
 					toast(reset ? getString(R.string.receive_folder_reset_done)
 							: getString(R.string.receive_folder_changed, Store.receiveLabel(this)));
-					dirty[TAB_SETTINGS] = true;
-					buildVisible();
 				});
 			} catch (Exception error) {
 				ui.post(() -> toast(getString(R.string.receive_folder_failed, errorText(error))));
 			}
 		}, "tailnova-receive-dir").start();
-	}
-
-	/** Turn a SAF tree into a filesystem path the root receiver can write. */
-	private static String treeToPath(Uri tree) {
-		try {
-			String id = android.provider.DocumentsContract.getTreeDocumentId(tree);
-			if (id == null || id.isEmpty()) {
-				return null;
-			}
-			int colon = id.indexOf(':');
-			String volume = colon < 0 ? "primary" : id.substring(0, colon);
-			String rel = colon < 0 ? id : id.substring(colon + 1);
-			String base;
-			if ("primary".equalsIgnoreCase(volume) || "emulated".equalsIgnoreCase(volume)) {
-				base = android.os.Environment.getExternalStorageDirectory()
-						.getAbsolutePath();
-			} else if ("home".equalsIgnoreCase(volume)) {
-				base = android.os.Environment.getExternalStorageDirectory()
-						.getAbsolutePath() + "/Documents";
-			} else {
-				base = "/storage/" + volume;
-			}
-			return usableReceivePath(new java.io.File(base, rel).getPath());
-		} catch (Exception e) {
-			return null;
-		}
-	}
-
-	/** Only usable paths on this phone's shared storage can receive files. */
-	private static String usableReceivePath(String raw) {
-		if (raw == null || raw.isEmpty() || raw.indexOf('\0') >= 0) return null;
-		try {
-			String path = new java.io.File(raw).getCanonicalPath();
-			return path.startsWith("/storage/") && path.indexOf('\n') < 0 && path.indexOf('\r') < 0
-					? path : null;
-		} catch (Exception e) {
-			return null;
-		}
 	}
 
 	boolean isPullRefreshing() { return pullRefresh != null && pullRefresh.refreshing(); }
@@ -742,28 +742,42 @@ public class MainActivity extends Activity {
 
 
 	private void render(JSONObject st) {
-		monitor.invalidate();
 		JSONObject old = status;
 		status = st;
+		Store.observeReceive(getApplicationContext(), st.optString("receiveDir"));
+		if (openInbox && resumed && !Store.receivePath().isEmpty()) { openInbox = false; openTaildropFolder(); }
+		offlineProgress = null;
 		if (pageAvailability != PageAvailability.READY) {
 			pSend.setGravity(Gravity.NO_GRAVITY);
 			pageAvailability = PageAvailability.READY;
 			updateNavigation();
 		}
-		if (different(old, st, "daemon", "backend", "self")) applyHeader(st);
+		boolean daemonChanged = different(old, st, "daemon", "backend");
+		boolean selfChanged = different(old, st, "self");
+		if (daemonChanged || selfChanged) applyHeader(st);
 
-		boolean accountChanged = old != null && !old.optString("account").equals(st.optString("account"));
-		if (accountChanged) chosen.clear();
-		if (old == null || accountChanged) {
-			String key = targetKey();
-			defaultTargets = key == null ? "" : getPreferences(0).getString(key, "");
+		String account = st.optString("account");
+		boolean accountChanged = ClipRequest.validKey(account) && !account.equals(selectionAccount);
+		if (accountChanged) {
+			// Only change the live selection. Old account preferences remain
+			// untouched, including targets temporarily absent or offline.
+			selectionAccount = account;
+			chosen.clear();
+			String saved = getPreferences(0).getString("targetPeerKeys." + account, "");
+			for (String key : saved.split(",")) {
+				if (chosen.size() >= SendQueue.MAX_RECIPIENTS) break;
+				if (ClipRequest.validKey(key) && !account.equals(key)) chosen.add(key);
+			}
 		}
+
 		boolean changed = old == null || accountChanged || !sameJson(old.opt("peers"), st.opt("peers"));
 		if (changed) indexPeers(st);
-		dirty[TAB_SEND] |= changed || different(old, st, "daemon") || signedIn(old) != signedIn(st);
-		dirty[TAB_NETWORK] |= different(old, st, "prefs", "backend", "daemon", "network", "exitNode");
-		dirty[TAB_SETTINGS] |= different(old, st, "prefs", "backend", "daemon", "adbPort", "self", "account");
-		dirty[TAB_SYSTEM] |= different(old, st, "daemon", "module", "version", "latest", "available", "installable", "installAfter", "self", "tailnet", "exitNode", "network");
+		dirty[TAB_SEND] |= changed || different(old, st, "daemon", "session") || signedIn(old) != signedIn(st);
+		boolean controlsChanged = daemonChanged || different(old, st, "prefs", "account", "session");
+		boolean networkChanged = different(old, st, "network", "exitNode");
+		dirty[TAB_NETWORK] |= controlsChanged || networkChanged;
+		dirty[TAB_SETTINGS] |= controlsChanged || selfChanged || different(old, st, "adbPort", "networkCapabilities", "receiveDir");
+		dirty[TAB_SYSTEM] |= selfChanged || networkChanged || different(old, st, "daemon", "module", "version", "latest", "available", "installable", "installAfter", "tailnet");
 		if (pendingRestoredTab != TAB_SEND) {
 			int restored = pendingRestoredTab;
 			pendingRestoredTab = TAB_SEND;
@@ -778,19 +792,10 @@ public class MainActivity extends Activity {
 		peerList = Api.peersFrom(st);
 		for (int i = 0; i < peerList.size(); i++) {
 			Api.Peer peer = peerList.get(i);
-			Api.Peer previous = peers.get(peer.id);
+			Api.Peer previous = peers.get(peer.key);
 			if (peer.sameAs(previous)) peerList.set(i, previous);
 		}
-		peers.clear();
-		onlinePeers.clear();
-		for (Api.Peer p : peerList) {
-			if (p.id.isEmpty() || p.ip.isEmpty()) continue;
-			peers.put(p.id, p);
-			if (p.online) {
-				onlinePeers.add(p.id);
-			}
-		}
-		chosen.retainAll(onlinePeers);
+		peers = Api.peerIndex(peerList);
 	}
 
 	/** Show a cached body during motion and refresh it only once the page settles. */
@@ -906,6 +911,7 @@ public class MainActivity extends Activity {
 		pageAvailability = pageAvailability.afterFailure(slow);
 		pendingRestoredTab = TAB_SEND;
 		status = null;
+		Store.observeReceive("");
 		ui.removeCallbacks(preparePage);
 		Arrays.fill(built, false);
 		networkBindings.clear();
@@ -976,6 +982,10 @@ public class MainActivity extends Activity {
 		olp.leftMargin = dp(8);
 		olp.rightMargin = dp(8);
 		box.addView(open, olp);
+		offlineProgress = Ui.tonal(this, "");
+		offlineProgress.setOnClickListener(v -> showJobs());
+		box.addView(offlineProgress, new LinearLayout.LayoutParams(-1, dp(48)));
+		updateOfflineProgress();
 
 		if (noRoot) {
 			TextView back = new TextView(this);
@@ -1026,7 +1036,7 @@ public class MainActivity extends Activity {
 			content = pending = null;
 			pendingCount = null;
 			peerAdapter.submit(java.util.Collections.emptyList());
-			sendBtn = null;
+			sendBtn = progressBtn = missingBtn = null;
 		}
 
 		private final PeerAdapter peerAdapter = new PeerAdapter();
@@ -1036,15 +1046,8 @@ public class MainActivity extends Activity {
 		private TextView pendingCount;
 		private int buttonIcon;
 		private boolean footerSignedIn;
-		private TextView sendBtn;
+		private TextView sendBtn, progressBtn, missingBtn;
 		private void build() {
-			if (chosen.isEmpty() && !defaultTargets.isEmpty()) {
-				for (String n : defaultTargets.split(",")) {
-					if (onlinePeers.contains(n)) {
-						chosen.add(n);
-					}
-				}
-			}
 
 			int card = daemonUp(status) ? (signedIn(status) ? 0 : R.string.not_signed_in)
 					: (daemonStarting(status) ? 0 : R.string.daemon_stopped_card);
@@ -1080,6 +1083,24 @@ public class MainActivity extends Activity {
 			LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
 					ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
 			content.addView(sendBtn, slp);
+			progressBtn = Ui.tonal(MainActivity.this, getString(R.string.send_view_progress));
+			progressBtn.setOnClickListener(v -> showJobs());
+			content.addView(progressBtn, new LinearLayout.LayoutParams(-1, dp(48)));
+			missingBtn = Ui.tonal(MainActivity.this, "");
+			missingBtn.setOnClickListener(v -> {
+				String expected = account();
+				Set<String> absent = new LinkedHashSet<>(chosen);
+				absent.removeIf(peers::containsKey);
+				Sheet.confirm(MainActivity.this, getString(R.string.peer_remove_missing),
+						getString(R.string.peer_remove_missing_body), getString(R.string.peer_remove_missing), () -> {
+							if (expected.isEmpty() || !expected.equals(account())) {
+								toast(getString(R.string.send_account_changed)); return;
+							}
+							chosen.removeIf(key -> absent.contains(key) && !peers.containsKey(key));
+							saveTargets(); updateButton();
+						});
+			});
+			content.addView(missingBtn, new LinearLayout.LayoutParams(-1, dp(48)));
 			if (footerSignedIn) clipboard.attach(content);
 		}
 
@@ -1277,6 +1298,7 @@ public class MainActivity extends Activity {
 			final TextView name = Ui.label(MainActivity.this, "", 15.5f, Theme.text);
 			final TextView address = Ui.label(MainActivity.this, "", 13f, Theme.text2);
 			final TextView state = Ui.label(MainActivity.this, "", 13f, Theme.text2);
+			final TextView capabilities = Ui.label(MainActivity.this, "", 12f, Theme.text2);
 			final Ui.Toggle toggle = Ui.toggle(MainActivity.this, false);
 			final ImageView send;
 			Api.Peer item;
@@ -1296,22 +1318,24 @@ public class MainActivity extends Activity {
 					if (label != name) label.setPadding(0, dp(3), 0, 0);
 					labels.addView(label);
 				}
+				capabilities.setPadding(0, dp(3), 0, 0);
+				labels.addView(capabilities);
 				row.addView(labels, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 				row.addView(toggle);
 				send = (ImageView) iconButton(R.drawable.ic_send, Theme.accent, R.string.send,
-						v -> launchPicker(java.util.Collections.singletonList(item.id)));
+						v -> launchPicker(java.util.Collections.singletonList(item.key)));
 				row.addView(send, new LinearLayout.LayoutParams(dp(44), dp(44)));
 				row.setOnClickListener(v -> select());
 				toggle.setOnCheckedChangeListener(on -> select());
 			}
 
 			void select() {
-				if (!enabled || !onlinePeers.contains(item.id)) {
-					toast(getString(R.string.peer_offline_toast));
-					return;
+				if (!enabled || item.key.isEmpty()) return;
+				if (!chosen.contains(item.key) && chosen.size() >= SendQueue.MAX_RECIPIENTS) {
+					toast(getString(R.string.peer_selection_limit)); toggle.bindChecked(false); return;
 				}
-				boolean now = chosen.add(item.id);
-				if (!now) chosen.remove(item.id);
+				boolean now = chosen.add(item.key);
+				if (!now) chosen.remove(item.key);
 				toggle.setChecked(now);
 				saveTargets();
 				updateButton();
@@ -1323,32 +1347,26 @@ public class MainActivity extends Activity {
 					bottom = last;
 					row.setBackground(Ui.groupedRow(MainActivity.this, top, bottom));
 				}
-				boolean up = p.online && peers.containsKey(p.id);
-				toggle.bindChecked(up && chosen.contains(p.id));
-				if (item == p && enabled == up) return;
-				enabled = up;
+				boolean up = p.online;
+				boolean selectable = peers.get(p.key) == p && ClipRequest.validKey(account());
+				toggle.bindChecked(chosen.contains(p.key) && selectable);
+				if (item == p && enabled == selectable) return;
+				enabled = selectable;
 				item = p;
 				device.setImageResource(Ui.deviceIcon(p.os, p.name));
 				device.setColorFilter(up ? Theme.text : Theme.hint);
 				name.setText(p.name);
 				name.setTextColor(up ? Theme.text : Theme.text2);
-				toggle.setEnabled(up);
-				toggle.setAlpha(up ? 1f : 0.4f);
-				send.setEnabled(up);
-				send.setAlpha(up ? 1f : 0.35f);
-				send.setColorFilter(up ? Theme.accent : Theme.hint);
+				toggle.setEnabled(selectable);
+				toggle.setAlpha(selectable ? 1f : 0.4f);
+				send.setEnabled(p.file && selectable);
+				send.setAlpha(send.isEnabled() ? 1f : 0.35f);
+				send.setColorFilter(send.isEnabled() ? Theme.accent : Theme.hint);
+				capabilities.setText(getString(R.string.peer_capabilities, capability(p, false), capability(p, true)));
 				String when = up ? "" : lastSeenLabel(p.lastSeen);
-				String link;
-				switch (p.link) {
-					case "direct": link = getString(R.string.link_direct); break;
-					case "derp": link = "DERP " + p.relay; break;
-					case "peer": link = getString(R.string.link_peer); break;
-					case "idle": link = getString(R.string.link_idle); break;
-					default: link = getString(R.string.link_unknown);
-				}
 				address.setText(p.ip + (p.os.isEmpty() ? "" : "  ·  " + p.os));
 				state.setTextColor(up ? Theme.success : Theme.text2);
-				state.setText(up ? getString(R.string.peer_online) + "  ·  " + link
+				state.setText(up ? getString(R.string.peer_online)
 						: getString(R.string.peer_offline_label) + (when.isEmpty() ? "" : "  ·  " + when));
 			}
 		}
@@ -1368,19 +1386,22 @@ public class MainActivity extends Activity {
 
 
 		private void updateButton() {
-			if (sendBtn == null) {
-				return;
+			if (sendBtn == null) return;
+			int n = 0, missing = 0;
+			Api.Peer only = null;
+			for (String key : chosen) {
+				Api.Peer p = peers.get(key);
+				if (p == null) missing++;
+				else if (p.file) { n++; only = p; }
 			}
-			boolean busy = SendService.busy();
-			int n = chosen.size();
-			boolean on = busy || (signedIn(status) && n > 0);
+			boolean on = signedIn(status) && ClipRequest.validKey(account()) && !session().isEmpty() && n > 0;
 			boolean hasFiles = !pendingUris.isEmpty();
-			int icon = busy || hasFiles ? R.drawable.ic_send : R.drawable.ic_folder;
+			int icon = hasFiles ? R.drawable.ic_send : R.drawable.ic_folder;
 			if (buttonIcon != icon || sendBtn.isEnabled() != on) {
 				sendBtn.setEnabled(on);
 				int foreground = on ? Theme.primary : Theme.onSurfaceVariant;
 				sendBtn.setTextColor(foreground);
-				sendBtn.setBackground(busy || hasFiles ? Ui.primaryButton(MainActivity.this, on)
+				sendBtn.setBackground(hasFiles ? Ui.primaryButton(MainActivity.this, on)
 						: Ui.groupedRow(MainActivity.this, true, true));
 				android.graphics.drawable.Drawable action = getDrawable(icon).mutate();
 				action.setBounds(0, 0, dp(19), dp(19));
@@ -1388,22 +1409,19 @@ public class MainActivity extends Activity {
 				sendBtn.setCompoundDrawables(action, null, null, null);
 				buttonIcon = icon;
 			}
-			if (busy) {
-				setText(sendBtn, getString(R.string.send_view_progress));
-				return;
+			if (hasFiles && n == 1) setText(sendBtn, getString(R.string.send_to, only.name));
+			else if (hasFiles && n > 1) setText(sendBtn, getString(R.string.send_to_n, n));
+			else if (!signedIn(status)) setText(sendBtn, getString(R.string.send_need_signin));
+			else if (n == 0) setText(sendBtn, getString(chosen.isEmpty() ? R.string.pick_a_device : R.string.send_no_eligible_file));
+			else setText(sendBtn, getString(R.string.send_files));
+			if (progressBtn != null) {
+				int jobs = SendService.jobs().size();
+				progressBtn.setVisibility(jobs == 0 ? View.GONE : View.VISIBLE);
+				setText(progressBtn, getString(R.string.send_jobs_count, jobs));
 			}
-			if (hasFiles && n == 1) {
-				setText(sendBtn, getString(R.string.send_to, peers.get(chosen.iterator().next()).name));
-			} else if (hasFiles && n > 1) {
-				setText(sendBtn, getString(R.string.send_to_n, n));
-			} else if (!signedIn(status)) {
-				setText(sendBtn, getString(R.string.send_need_signin));
-			} else if (onlinePeers.isEmpty()) {
-				setText(sendBtn, getString(R.string.send_no_online));
-			} else if (n == 0) {
-				setText(sendBtn, getString(R.string.pick_a_device));
-			} else {
-				setText(sendBtn, getString(R.string.send_files));
+			if (missingBtn != null) {
+				missingBtn.setVisibility(missing > 0 && selectionAccount.equals(account()) && !account().isEmpty() ? View.VISIBLE : View.GONE);
+				setText(missingBtn, getString(R.string.peer_missing_count, missing));
 			}
 		}
 
@@ -1433,13 +1451,53 @@ public class MainActivity extends Activity {
 		if (setClipboard(text)) toast(getString(R.string.copied, text));
 	}
 
-	private final ClipboardPanel clipboard = new ClipboardPanel(this, this::currentTextTargets, this::addClipboardFiles, this::sendStarted);
+	private final ClipboardPanel clipboard = new ClipboardPanel(this, this::account, this::session,
+			this::currentTextTargets, () -> chosen.size(), this::addClipboardFiles, this::sendStarted);
+
+	String account() {
+		String key = status == null ? "" : status.optString("account");
+		return signedIn(status) && ClipRequest.validKey(key) ? key : "";
+	}
+	String session() {
+		String value = status == null ? "" : status.optString("session");
+		return ClipRequest.validSession(value) ? value : "";
+	}
+
+	private String capability(Api.Peer p, boolean text) {
+		if (text ? p.text : p.file) return getString(R.string.peer_cap_ready);
+		if (p.key.isEmpty()) return getString(R.string.peer_cap_identity);
+		int reason = p.online ? R.string.peer_cap_denied : R.string.peer_offline_label;
+		if (text) {
+			switch (p.textReason) {
+				case "stopped": reason = R.string.peer_cap_stopped; break;
+				case "offline": reason = R.string.peer_offline_label; break;
+				case "identity": reason = R.string.peer_cap_identity; break;
+				case "other-account": reason = R.string.peer_cap_owner; break;
+				case "tagged": reason = R.string.peer_cap_tagged; break;
+				case "unsupported-os": reason = R.string.peer_cap_os; break;
+				case "unsupported-protocol": reason = R.string.peer_cap_protocol; break;
+				case "no-ipv4": reason = R.string.peer_cap_ipv4; break;
+			}
+		} else {
+			switch (p.fileReason) {
+				case 2: reason = R.string.peer_cap_netmap; break;
+				case 3: reason = R.string.peer_cap_stopped; break;
+				case 4: reason = R.string.peer_cap_policy; break;
+				case 5: reason = R.string.peer_offline_label; break;
+				case 6: reason = R.string.peer_cap_identity; break;
+				case 7: reason = R.string.peer_cap_os; break;
+				case 8: reason = R.string.peer_cap_api; break;
+				case 9: reason = R.string.peer_cap_owner; break;
+			}
+		}
+		return getString(reason);
+	}
 
 	private List<Api.Peer> currentTextTargets() {
 		List<Api.Peer> selected = new ArrayList<>();
-		for (String id : chosen) {
-			Api.Peer peer = peers.get(id);
-			if (peer != null) selected.add(peer);
+		for (String key : chosen) {
+			Api.Peer peer = peers.get(key);
+			if (peer != null && peer.text) selected.add(peer);
 		}
 		return selected;
 	}
@@ -1447,27 +1505,72 @@ public class MainActivity extends Activity {
 	private SendService.Job observedSend;
 	private TransferDialog sendDialog;
 	private final java.util.function.Consumer<SendService.State> sendObserver = this::onSendState;
+	private final Runnable queueObserver = this::onQueueChanged;
 
 	private void sendStarted(SendService.Job job) {
-		android.widget.Toast.makeText(this, R.string.send_progress_title, android.widget.Toast.LENGTH_SHORT).show();
-		observeSend(job, false);
+		android.widget.Toast.makeText(this, R.string.send_queued, android.widget.Toast.LENGTH_SHORT).show();
+		onQueueChanged();
 	}
 
-	private void observeSend(SendService.Job job, boolean showProgress) {
-		if (job == null || isDestroyed() || isFinishing()) return;
-		if (observedSend != job) {
-			detachSend();
-			observedSend = job;
+	private void onQueueChanged() {
+		for (SendService.Job job : SendService.jobs()) {
+			if (job.state.finished) clipboard.complete(job, job.state);
 		}
-		if (showProgress && !job.state.finished && sendDialog == null)
-			sendDialog = new TransferDialog(this, job, this::hideSendDialog);
-		job.observe(sendObserver);
+		clipboard.reconcile();
 		sendPage.updateButton();
+		updateOfflineProgress();
+	}
+
+	private void updateOfflineProgress() {
+		if (offlineProgress == null) return;
+		int count = SendService.jobs().size();
+		offlineProgress.setVisibility(count > 0 ? View.VISIBLE : View.GONE);
+		setText(offlineProgress, getString(R.string.send_jobs_count, count));
+	}
+
+	private void openNotificationJob(Intent intent) {
+		SendService.Job job = SendService.find(SendService.notificationJob(intent));
+		if (job != null) openJob(job);
+		else showJobs();
+	}
+
+	private void showJobs() {
+		List<SendService.Job> jobs = SendService.jobs();
+		if (jobs.isEmpty()) return;
+		if (jobs.size() == 1) { openJob(jobs.get(0)); return; }
+		CharSequence[] labels = new CharSequence[jobs.size()];
+		for (int i = 0; i < jobs.size(); i++) {
+			SendService.Job j = jobs.get(i);
+			labels[i] = getString(j.lane == SendQueue.TEXT ? R.string.clip_send : R.string.send_files)
+					+ " · " + getString(j.state.heading) + (j.state.label.isEmpty() ? "" : " · " + j.state.label);
+		}
+		Sheet.choice(this, getString(R.string.send_jobs_count, jobs.size()), labels, -1, i -> openJob(jobs.get(i)));
+	}
+
+	private void openJob(SendService.Job job) {
+		if (job == null || isDestroyed() || isFinishing()) return;
+		if (job.state.finished) {
+			Sheet.info(this, getString(job.state.heading), job.state.label
+					+ (job.state.detail == null ? "" : "\n" + job.state.detail));
+			job.consume();
+			onQueueChanged();
+			return;
+		}
+		detachSend();
+		observedSend = job;
+		sendDialog = new TransferDialog(this, job, this::dismissJobDialog);
+		job.observe(sendObserver);
 	}
 
 	private void hideSendDialog() {
 		if (sendDialog != null) sendDialog.dismiss();
 		sendDialog = null;
+	}
+
+	private void dismissJobDialog() {
+		if (observedSend != null && observedSend.state.finished) observedSend.consume();
+		detachSend();
+		onQueueChanged();
 	}
 
 	private void detachSend() {
@@ -1477,27 +1580,18 @@ public class MainActivity extends Activity {
 	}
 
 	private void onSendState(SendService.State state) {
-		SendService.Job job = observedSend;
-		if (job == null) return;
-		if (state.finished) {
-			clipboard.complete(job, state);
-			job.consume();
-			observedSend = null;
-			hideSendDialog();
-			sendPage.updateButton();
-			refresh();
-		} else if (sendDialog != null) sendDialog.render(state);
+		if (sendDialog != null) sendDialog.render(state);
+		if (state.finished) sendPage.updateButton();
 	}
 
 	private void onSendPressed() {
-		if (SendService.busy()) { observeSend(SendService.current(), true); return; }
 		List<String> to = currentTargets();
 		if (to.isEmpty()) {
-			toast(getString(R.string.pick_a_device));
+			toast(getString(R.string.send_no_eligible_file));
 			return;
 		}
 		if (!pendingUris.isEmpty()) {
-			if (dispatch(new ArrayList<>(pendingUris), to)) {
+			if (dispatch(new ArrayList<>(pendingUris), to, account(), session())) {
 				pendingUris.clear();
 				sendPage.updateFiles();
 			}
@@ -1536,19 +1630,17 @@ public class MainActivity extends Activity {
 		return false;
 	}
 
-	private String targetKey() {
-		String account = status == null ? "" : status.optString("account");
-		return account.isEmpty() ? null : "targetNodeIds." + account;
-	}
-
 	private void saveTargets() {
-		defaultTargets = String.join(",", chosen);
-		String key = targetKey();
-		if (key != null) getPreferences(0).edit().putString(key, defaultTargets).apply();
+		if (!selectionAccount.isEmpty() && selectionAccount.equals(account()))
+			getPreferences(0).edit().putString("targetPeerKeys." + selectionAccount, String.join(",", chosen)).apply();
 	}
 
 	private List<String> currentTargets() {
-		return new ArrayList<>(chosen);
+		List<String> result = new ArrayList<>(chosen);
+		result.removeIf(key -> !peers.containsKey(key) || !peers.get(key).file);
+		if (!result.isEmpty() && result.size() < chosen.size())
+			toast(getString(R.string.send_skipped_targets, chosen.size() - result.size()));
+		return result;
 	}
 
 	private void launchPicker(List<String> ids) {
@@ -1556,15 +1648,33 @@ public class MainActivity extends Activity {
 			toast(getString(R.string.pick_a_device));
 			return;
 		}
+		String expectedAccount = account(), expectedSession = session();
+		if (expectedAccount.isEmpty() || expectedSession.isEmpty()) return;
+		Sheet.choice(this, getString(R.string.send),
+				new String[]{getString(R.string.send_files), getString(R.string.send_folder)}, -1,
+				which -> openSendPicker(ids, expectedAccount, expectedSession, which == 1));
+	}
+
+	private void clearPick() {
+		lastPick.clear();
+		lastPickAccount = lastPickSession = "";
+	}
+
+	private void openSendPicker(List<String> ids, String expectedAccount, String expectedSession, boolean folder) {
+		lastPickAccount = expectedAccount;
+		lastPickSession = expectedSession;
 		lastPick.clear();
 		lastPick.addAll(ids);
-		Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-		i.addCategory(Intent.CATEGORY_OPENABLE);
-		i.setType("*/*");
-		i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+		Intent i = new Intent(folder ? Intent.ACTION_OPEN_DOCUMENT_TREE : Intent.ACTION_OPEN_DOCUMENT);
+		if (!folder) {
+			i.addCategory(Intent.CATEGORY_OPENABLE);
+			i.setType("*/*");
+			i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+		}
 		try {
 			startActivityForResult(i, REQ_PICK);
 		} catch (Exception e) {
+			clearPick();
 			toast(getString(R.string.no_picker));
 		}
 	}
@@ -1576,8 +1686,9 @@ public class MainActivity extends Activity {
 			if (result == RESULT_OK && data != null) adoptReceiveResult(data);
 			return;
 		}
-		if (req != REQ_PICK || result != RESULT_OK || data == null) {
-			return;
+		if (req != REQ_PICK) return;
+		if (result != RESULT_OK || data == null) {
+			clearPick(); return;
 		}
 		final List<Uri> uris = new ArrayList<>();
 		if (data.getClipData() != null) {
@@ -1590,29 +1701,40 @@ public class MainActivity extends Activity {
 		if (uris.isEmpty() || lastPick.isEmpty()) {
 			Log.w(TAG, "picker result dropped: " + uris.size() + " uri(s), "
 					+ lastPick.size() + " target(s)");
+			clearPick();
 			if (uris.isEmpty()) {
 				toast(getString(R.string.nothing_picked));
 			}
 			return;
 		}
-		if (!dispatch(uris, new ArrayList<>(lastPick))) {
-			pendingUris.addAll(uris);
+		if (uris.stream().anyMatch(u -> u == null || !"content".equals(u.getScheme())) || !SendService.validFileInputs(uris)) {
+			toast(getString(R.string.send_file_limit));
+		} else if (!dispatch(uris, new ArrayList<>(lastPick), lastPickAccount, lastPickSession)) {
+			appendPending(uris);
 			sendPage.updateFiles();
 		}
-		lastPick.clear();
+		clearPick();
 	}
 
-	private boolean dispatch(List<Uri> uris, List<String> to) {
-		if (SendService.busy()) { observeSend(SendService.current(), true); return false; }
-		List<String> targets = new ArrayList<>();
-		for (String id : to) if (id != null && !id.isEmpty() && !targets.contains(id)) targets.add(id);
-		if (targets.isEmpty() || uris.isEmpty()) {
-			toast(getString(R.string.pick_a_device));
+	private boolean dispatch(List<Uri> uris, List<String> to, String expectedAccount, String expectedSession) {
+		if (!SendService.validFileInputs(uris)) { toast(getString(R.string.send_file_limit)); return false; }
+		if (expectedAccount.isEmpty() || expectedSession.isEmpty() || !expectedAccount.equals(account()) || !expectedSession.equals(session())) {
+			toast(getString(R.string.send_account_changed)); return false;
+		}
+		List<Api.Peer> selected = new ArrayList<>();
+		Set<String> unique = new LinkedHashSet<>(to);
+		for (String key : unique) {
+			Api.Peer peer = peers.get(key);
+			if (peer != null && peer.file) selected.add(peer);
+		}
+		if (selected.isEmpty() || uris.isEmpty()) {
+			toast(getString(R.string.send_no_eligible_file));
 			return false;
 		}
-		SendService.Job job = SendService.files(this, uris, targets, peerList);
+		if (selected.size() < unique.size()) toast(getString(R.string.send_skipped_targets, unique.size() - selected.size()));
+		SendService.Job job = SendService.files(this, expectedAccount, expectedSession, uris, selected);
 		if (job == null) {
-			toast(getString(R.string.send_background_unavailable));
+			toast(getString(R.string.send_queue_full));
 			return false;
 		}
 		sendStarted(job);
@@ -1626,14 +1748,27 @@ public class MainActivity extends Activity {
 
 	void addToggle(int tab, LinearLayout g, int icon, String key, String label,
 			String desc, JSONObject initial) {
+		addToggle(tab, g, icon, key, label, desc, initial, null);
+	}
+
+	void addToggle(int tab, LinearLayout g, int icon, String key, String label,
+			String desc, JSONObject initial, String capability) {
 		JSONObject flags = initial.optJSONObject("prefs");
 		Ui.Toggle sw = addSwitch(g, icon, label, desc, flags != null && flags.optBoolean(key),
-				checked -> applyPref(key, String.valueOf(checked), label));
+				checked -> {
+					if (Api.supportsNetworkCapability(status, capability)) {
+						applyPref(key, String.valueOf(checked), label);
+					} else syncControls();
+				});
 		bind(tab, initial, snapshot -> {
 			JSONObject prefs = snapshot.optJSONObject("prefs");
-			boolean online = daemonUp(snapshot) && (tab != TAB_NETWORK || snapshot.optJSONObject("network") != null);
+			boolean supported = Api.supportsNetworkCapability(snapshot, capability);
+			boolean online = supported && ClipRequest.validKey(snapshot.optString("account"))
+					&& ClipRequest.validSession(snapshot.optString("session")) && daemonUp(snapshot) && (tab != TAB_NETWORK || snapshot.optJSONObject("network") != null);
+			View row = (View) sw.getParent();
+			row.setVisibility(supported ? View.VISIBLE : View.GONE);
 			sw.setChecked(controlMutation.shown(key, prefs != null && prefs.optBoolean(key)));
-			setSubtitle((View) sw.getParent(), online ? desc : desc + "  ·  " + getString(R.string.needs_daemon));
+			setSubtitle(row, online ? desc : desc + "  ·  " + getString(R.string.needs_daemon));
 			setRowEnabled(sw, online && !controlMutation.active(), online);
 		});
 	}
@@ -1666,9 +1801,10 @@ public class MainActivity extends Activity {
 
 	private void acceptControlStatus(JSONObject st) {
 		controlMutation.clear();
+		// Rebind controls once, including those with unchanged confirmed values.
+		for (int tab = TAB_NETWORK; tab < TAB_COUNT; tab++) dirty[tab] = true;
 		if (resumed) monitor.commandChanged(st);
 		else render(st);
-		syncControls();
 	}
 
 	private void rejectControl(Exception error) {
@@ -1680,29 +1816,41 @@ public class MainActivity extends Activity {
 	}
 
 	void applyPref(String key, String value, String label) {
-		Boolean requested = "true".equals(value) ? Boolean.TRUE : "false".equals(value) ? Boolean.FALSE : null;
-		if (status == null || !daemonUp(status) || !controlMutation.begin(key, requested)) {
-			syncControls();
-			return;
-		}
+		applyPref(key, value, label, account(), session());
+	}
+
+	@FunctionalInterface
+	private interface ControlCommand { JSONObject run() throws Exception; }
+
+	private void runControl(String key, Boolean requested, ControlCommand command,
+			java.util.function.Consumer<JSONObject> success) {
+		if (status == null || !controlMutation.begin(key, requested)) { syncControls(); return; }
 		syncControls();
 		new Thread(() -> {
 			try {
-				JSONObject st = Api.set(key, value);
+				JSONObject st = command.run();
 				ui.post(() -> {
 					if (isDestroyed() || isFinishing()) return;
 					acceptControlStatus(st);
-					int message = "exit-node".equals(key) || "advertise-routes".equals(key)
-							? R.string.network_pref_saved : Boolean.parseBoolean(value)
-							? R.string.turned_on : R.string.turned_off;
-					toast(getString(message, label));
+					success.accept(st);
 				});
 			} catch (Exception e) {
-				ui.post(() -> {
-					if (!isDestroyed() && !isFinishing()) rejectControl(e);
-				});
+				ui.post(() -> { if (!isDestroyed() && !isFinishing()) rejectControl(e); });
 			}
-		}, "tailnova-preference").start();
+		}, "tailnova-control").start();
+	}
+
+	void applyPref(String key, String value, String label, String expectedAccount, String expectedSession) {
+		if (expectedAccount.isEmpty() || expectedSession.isEmpty() || !expectedAccount.equals(account()) || !expectedSession.equals(session())) {
+			toast(getString(R.string.send_account_changed)); syncControls(); return;
+		}
+		if (!daemonUp(status)) { syncControls(); return; }
+		Boolean requested = "true".equals(value) ? Boolean.TRUE : "false".equals(value) ? Boolean.FALSE : null;
+		runControl(key, requested, () -> Api.set(key, value, expectedAccount, expectedSession), st -> {
+			int message = "exit-node".equals(key) || "advertise-routes".equals(key)
+					? R.string.network_pref_saved : Boolean.parseBoolean(value) ? R.string.turned_on : R.string.turned_off;
+			toast(getString(message, label));
+		});
 	}
 
 	// Keep raw daemon and server diagnostics in the underlying exceptions, outside the translated UI.
@@ -1738,22 +1886,7 @@ public class MainActivity extends Activity {
 
 	void service(String action) {
 		Boolean requested = "start".equals(action) ? Boolean.TRUE : "stop".equals(action) ? Boolean.FALSE : null;
-		if (status == null || !controlMutation.begin("service", requested)) { syncControls(); return; }
-		syncControls();
-		new Thread(() -> {
-			try {
-				JSONObject st = Api.service(action);
-				ui.post(() -> {
-					if (isDestroyed() || isFinishing()) return;
-					acceptControlStatus(st);
-					toast(getString(R.string.done));
-				});
-			} catch (Exception e) {
-				ui.post(() -> {
-					if (!isDestroyed() && !isFinishing()) rejectControl(e);
-				});
-			}
-		}, "tailnova-service").start();
+		runControl("service", requested, () -> Api.service(action), st -> toast(getString(R.string.done)));
 	}
 
 	void doLogin() {
@@ -1782,32 +1915,18 @@ public class MainActivity extends Activity {
 	}
 
 	void setWirelessAdb(boolean on) {
-		if (status == null || !controlMutation.begin("adb", on)) { syncControls(); return; }
-		syncControls();
-		new Thread(() -> {
-			try {
-				Api.adbWireless(on);
-				JSONObject st = Api.parseObject(Api.statusDocument());
-				ui.post(() -> {
-					if (isDestroyed() || isFinishing()) return;
-					acceptControlStatus(st);
-					String command = null;
-					if (Api.adbWirelessOn(st)) {
-						String ip = tsAddress(st, false);
-						if (!ip.isEmpty()) {
-							String candidate = "adb connect " + ip + ":" + st.optString("adbPort").trim();
-							if (setClipboard(candidate)) command = candidate;
-						}
-					}
-					toast(command != null ? getString(R.string.copied, command)
-							: getString(Api.adbWirelessOn(st) ? R.string.wireless_adb_on_toast : R.string.wireless_adb_off_toast));
-				});
-			} catch (Exception e) {
-				ui.post(() -> {
-					if (!isDestroyed() && !isFinishing()) rejectControl(e);
-				});
+		runControl("adb", on, () -> {
+			Api.adbWireless(on);
+			return Api.status();
+		}, st -> {
+			boolean enabled = Api.adbWirelessOn(st);
+			String ip = tsAddress(st, false);
+			if (enabled && !ip.isEmpty()) {
+				String command = "adb connect " + ip + ":" + st.optString("adbPort").trim();
+				if (setClipboard(command)) { toast(getString(R.string.copied, command)); return; }
 			}
-		}, "tailnova-adb").start();
+			toast(getString(enabled ? R.string.wireless_adb_on_toast : R.string.wireless_adb_off_toast));
+		});
 	}
 
 	String tsAddress(JSONObject st, boolean ipv6) {

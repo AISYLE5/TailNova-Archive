@@ -82,7 +82,11 @@ final class ClipBatch {
 				int receipt = sender.send(target, () -> progress.update(target, index, result.total, confirmed, true));
 				if (receipt == ClipSubmit.WRITTEN) result.written++;
 				else if (receipt == ClipSubmit.ACCEPTED) result.accepted++;
-				else if (receipt == ClipSubmit.CANCELLED) { result.cancelled = true; break; }
+				else if (receipt == ClipSubmit.CANCELLED) {
+					result.cancelled = true;
+					if (cancel.requested()) break;
+					result.problem(target, Reason.NOT_SENT, null);
+				}
 				else if (receipt == ClipSubmit.REJECTED) result.problem(target, Reason.REJECTED, null);
 				// Older native failed receipts do not prove the body never reached
 				// the peer; treat an absent confirmation conservatively.

@@ -91,9 +91,9 @@ private:
 struct ProgressListing {
     static constexpr unsigned autoHideMs=1000;
     vector<SendInfo> rows;
-    size_t active=0,queued=0,hidden=0;
+    size_t active=0,queued=0,hidden=0,offset=0,total=0;
     bool failed=false;
-    bool single()const{return rows.size()==1&&!hidden;}
+    bool single()const{return rows.size()==1&&total<=1;}
     NativeString caption()const;
     bool operator==(const ProgressListing&)const=default;
 };
@@ -110,7 +110,7 @@ class ProgressBook {
 public:
     void onChange(std::function<void(bool,bool)> wake);
     std::shared_ptr<SendProgress> add(const Payload&);
-    ProgressListing listing(size_t limit=4,bool history=true) const;
+    ProgressListing listing(size_t limit=4,bool history=true,size_t offset=0) const;
     void cancel(uint64_t id);
 };
 
@@ -161,33 +161,27 @@ template<class Read> void readOutgoingWatch(Read read,const OutgoingConsumer& co
 struct OutgoingItem {
     NativeString name;
     std::optional<uint64_t> knownSize;
+    string id; // exact private-core transfer identifier when supplied
 };
-// Baseline and transfer IDs prevent completed history from being mistaken for
-// a new send of the same file. Only peer-specific, expected filenames count.
+// Stable random transfer IDs are assigned before the body; only exact
+// peer, ID, name and length matches may contribute progress.
 class OutgoingMatch {
-    struct Item { OutgoingItem item;string id;uint64_t sent=0;bool finished=false; };
-    std::set<string> seen;
+    struct Item { OutgoingItem item;uint64_t sent=0;bool finished=false; };
     vector<Item> batch;
     size_t base=0;
-    int64_t startedAt=0;
     string peer;
     std::shared_ptr<SendProgress> progress;
-    bool initial=true,ambiguous=false;
 public:
     OutgoingMatch(string peer,std::shared_ptr<SendProgress> p):peer(std::move(peer)),progress(std::move(p)){}
     void observe(const std::optional<vector<OutgoingTransfer>>&);
-    void start(size_t first,vector<OutgoingItem> items,int64_t since);
+    void start(size_t first,vector<OutgoingItem> items);
     void finish(size_t confirmed);
     void unavailable();
-    bool initialized() const{return !initial;}
 };
 
 class OutgoingWatch {
-    std::shared_ptr<SendProgress> progress;
     OutgoingMatch match;
     std::mutex lock;
-    std::condition_variable ready;
-    bool started=false;
 #ifdef _WIN32
     Handle cancel{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
     WatchCancel event()const{return cancel.h;}
@@ -201,6 +195,7 @@ class OutgoingWatch {
 public:
     OutgoingWatch(const string& peer,std::shared_ptr<SendProgress>);
     ~OutgoingWatch();
+    void retarget(const string& peer,std::shared_ptr<SendProgress> progress);
     void start(size_t first,vector<OutgoingItem> items);
     void finish(size_t confirmed);
 };

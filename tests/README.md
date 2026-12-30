@@ -1,10 +1,10 @@
 # TailNova 测试指南
 
-所有独立测试、平台夹具及验收脚本集中在 `tests/`。默认测试不安装应用、不登录尾网、不修改真实服务、账户、共享目录或桌面设置。测试使用回环连接、合成数据、临时目录及隔离的系统接口。需要真实安装或网络命名空间的验收测试必须显式运行。
+默认测试使用临时目录、合成数据、回环连接和隔离的系统接口。不安装应用、不登录 Tailnet，也不更改真实服务、账户、网卡或共享目录。实际设备和安装包验收另行执行。
 
 ## 统一入口
 
-在仓库根目录运行（Linux 可用 `python3`）：
+从仓库根目录运行（Linux 可使用 `python3`）：
 
 ```sh
 python tests/run.py --list
@@ -12,79 +12,42 @@ python tests/run.py quick
 python tests/run.py all
 ```
 
-| 测试组 | 覆盖范围及前置条件 |
+| 测试组 | 保留的主要回归 |
 | --- | --- |
-| `quick` | Python 打包/缓存/策略夹具、Android 纯 JVM、Go 主机端 bridge/updater。需 Python 3.9+、JDK、Go，不需要 Android SDK 或桌面编译环境。 |
-| `android` | JVM 与 Android API 34 SDK 测试、Go bridge；Linux 额外运行模块脚本和原生 Guard 夹具。Windows 明确报告 Linux 专属项跳过。 |
-| `android-runtime` | Linux 专属的模块脚本和 Guard 测试，需 C++20 g++；不需要 JDK/SDK。 |
-| `desktop` | 本机 Windows 或 Linux 原生构建、协议、UI、共享、隔离安装/服务夹具与 Go updater；Windows 还运行原生 Go bridge 互操作。 |
-| `desktop-core` | 锁定 Tailscale 核心的精确 overlay 及隔离 Go 测试（PC IPv4 绕行、Windows Taildrive 账号/会话注册）；需要已缓存的 Go 模块和工具链，不操作实际网络。亦包含在 `desktop` 和 `all`。 |
-| `packaging` | Python 离线打包、缓存清理安全性、校验清单、包布局和 Taildrive 教程验证。无需预构建产物。 |
-| `artifacts` | 只读检查 `dist/` 当前版本全部七个安装包、ZIP 内容、Android 模块/独立 APK 一致性、实际 ARM64 ELF 和平台/聚合 SHA256 清单；若存在核心候选归档，一并验证它与完整模块。缺少或不匹配即失败，不触发构建。 |
-| `all`（默认） | 本机所有安全源码测试组（不含 `artifacts` 和真实设备验收），需要相应 JDK、SDK、Go 与桌面构建依赖。 |
+| `quick` | Python 打包与签名夹具、Android JVM、Go bridge/updater |
+| `android` | JVM/SDK、Go bridge/路由；Linux 另测模块安装、Root Guard |
+| `android-runtime` | Linux 模块安装、Guard 和中继，无需 JDK/SDK |
+| `desktop` | 本机原生构建、必要窗口交互、文件/剪贴板互操作、Taildrive、安装事务、updater 和核心 |
+| `desktop-core` | 固定上游 overlay、路由策略、会话、安全收件和核心冲突回归及 CLI 编译 |
+| `packaging` | 签名、哈希、版本/架构、缓存、归档和包布局 |
+| `artifacts` | 只读验证 `dist/` 中实际七件安装制品和可选核心候选包 |
+| `all` | 本机所有默认源码测试，不含真实设备及制品验收 |
 
-`python tests/run.py desktop --no-build` 使用已有的本机原生测试二进制；`all --no-build` 同理。Go 可通过 `GO` 指定执行文件；Java 可用 `JAVA_HOME`，SDK 用 `ANDROID_SDK_ROOT` 或 `ANDROID_HOME`，也会检查仓库的 API 34 本地平台文件。首次构建或 Go 依赖未缓存时，按项目构建工具要求准备依赖。`packaging` 不需要 Go 或 SDK，并使用小型制品验证流式归档、SHA-256、一致版本和生产/测试 overlay 组合顺序。
+`desktop --no-build` 或 `all --no-build` 使用现有原生测试二进制。首次运行桌面核心回归前可执行 `python tools/desktop/warm_core.py` 在线校验并预取固定 Go 模块；核心回归本身离线运行。Go 通过 `GO` 或 PATH 指定，Java 通过 `JAVA_HOME`，Android SDK 通过 `ANDROID_SDK_ROOT` 或 `ANDROID_HOME` 指定。Windows 需要 PowerShell 7，Linux GTK 测试需要 Xvfb 与 D-Bus。
 
-任何必需测试失败会立即停止并返回非零退出码。仅明确缺少可选平台能力时允许跳过，例如没有普通用户 systemd 管理器；不能把编译、断言或测试超时当作跳过。顶层默认清除实机验收、交叉构建及禁用断言/筛选测试的环境变量；需要专用验收请直接调用对应脚本或 Go 包，不将这些选项带入日常测试。
+必需断言或编译失败必须导致测试失败，不以跳过代替修复。入口清理来自外部实机验收、交叉编译和过滤测试的环境变量。GitHub Actions 对 Android、Linux amd64/arm64、Windows amd64/arm64 运行默认回归。
 
-## 目录设计
+## 必要的测试边界
 
-```text
- tests/
- ├─ run.py                    跨平台测试入口
- ├─ android/
- │  ├─ jvm/com/aisyle/tailnova/  纯 Java 测试及 TestSupport
- │  ├─ sdk/com/aisyle/tailnova/  需 android.jar 的测试
- │  ├─ test.py                 Java 编译/运行入口
- │  └─ module.sh, guard.py, install.sh, check_package.py, check_core.py
- ├─ desktop/
- │  ├─ common/               两端 C++ 共享断言、模拟 LocalAPI、传输和数据夹具
- │  ├─ windows/              Windows 原生、安装器及 Shell 测试
- │  ├─ linux/                Linux 原生、GTK、服务切换及共享测试
- │  ├─ taildrive/            公共策略教程及真实上游 WebDAV 夹具
- │  └─ core-bypass/          私有核心绕行与 Taildrive 会话安全测试
- └─ packaging/              发布、校验清单、缓存与核心种子/制品测试
-```
+- 三端账号/会话变更、过期修改拒绝、独立文件/文本能力。
+- 绕行解析、优先级、接口与路由变化、受保护策略，以及规则应用/撤销。
+- 实际原生传输、取消、错误处理、按文件 ID 的收件事务、同名与中断恢复，独立 ZIP 内容校验。
+- 原生账户、发送选择、必要网络设置及共享操作；界面视觉细节不再以截图矩阵进行自动化验证。
+- 安装中断恢复/回滚、核心签名、防篡改、制品和架构一致性。
 
-Android 应用生产目录不再存放 JVM/SDK 测试代码。Go 的 `*_test.go` 保持在对应 Go 包目录（`tools/android/core/bridge`、`desktop/updater`、其内部包），因为它们需验证包内未导出接口，遵循 `go test` 的原生包级组织方式。跨平台套件会调用这些包，而不复制测试实现。Android 增加初始/最终回执丢失后的原 ID 查询、精确目录保存（包含末尾空格）、暂存文件释放及 ZIP 名称安全回归；Guard 夹具检查按需启动后不遗留多余文件描述符。
-
-桌面 `common/fixture.py` 按固定种子生成中文路径、空目录、高熵内容、隐藏文件和 PNG；原生单元与集成测试结束后，由 Python 独立验证 ZIP 精确入口、内容、CRC 和 STORE/DEFLATE 压缩方式。Windows/Linux 共用测试数据与生产 HTTP 解析器夹具，共用唯一的接收者批次构造并验证排队、取消、容量及独立结果，但仍运行各自真实平台 API 和 UI 控件。失败的桌面原生夹具保留诊断路径，成功后清理本次生成的临时目录。原生测试构建使用独立 CMake 目录（Windows `build/windows-tests-<arch>`、Linux `build/linux-tests`），不覆盖发布 GUI 或使其缓存失效。
+Go `*_test.go` 随相应源码包保存；Java、C++、脚本及专用 fixtures 位于 `tests/`。两桌面共用数据与协议夹具，仍运行真实平台 API。失败的原生 fixtures 保留供诊断。
 
 ## 单独运行
 
-- Android：`python tests/android/test.py jvm`（纯 JVM）或 `python tests/android/test.py sdk`（API 34）；默认 `all`。Linux 的 `sh tests/android/module.sh`、`python3 tests/android/guard.py` 可各自运行。
-- Windows：`pwsh -NoProfile -File tests/desktop/windows/test.ps1`；`-SkipBuild` 使用现有二进制，`-FixturesOnly` 只跑安全 PowerShell/Python/Go 夹具。详见 [Windows 专项指南](desktop/windows/README.md)。
-- Linux：`bash tests/desktop/linux/test.sh`；`--no-build` 使用 `build/linux-tests` 中的测试二进制。GTK 夹具统一使用私有 Xvfb、D-Bus（包括系统总线地址）、HOME/XDG 和临时数据；GTK Critical 直接视为失败。失败保留夹具；设置 `TAILNOVA_KEEP_FIXTURE=1` 可保留成功现场。不要在真实会话直接运行 GTK 测试二进制；使用 `bash tests/desktop/linux/gtk-fixture.sh <fixture-dir> <1|2> <binary> [args...]`。
-- Go：`go -C tools/android/core test -race ./bridge`、`go -C desktop/updater test ./...`。常规主机测试不运行需要实际归档、系统服务或 Android 私有网络命名空间的 opt-in 测试。
+- Android：`python tests/android/test.py jvm` 或 `python tests/android/test.py sdk`；默认 `all`。Linux 可单独运行 `sh tests/android/module.sh`、`python3 tests/android/guard.py`。
+- Windows：`pwsh -NoProfile -File tests/desktop/windows/test.ps1`，支持 `-SkipBuild` 和 `-FixturesOnly`。详见 [Windows 说明](desktop/windows/README.md)。
+- Linux：`bash tests/desktop/linux/test.sh`，支持 `--no-build`。GTK 测试通过 `gtk-fixture.sh` 启动私有显示、D-Bus 与 HOME/XDG，不直接在真实桌面运行测试程序。
+- Go：`go -C tools/android/core test ./bridge` 和 `go -C desktop/updater test ./...`。
 
-## 收件与更新回归
+## 制品与真机验收（非默认）
 
-桌面集成测试模拟不可用文件名、后续两项成功、确认响应丢失与同名替换，检查冲突名、ZIP 预算及传输时间边界。Android SDK 测试覆盖声明长度和取消，bridge 测试覆盖复制中断、重名竞争、六小时边界及持续进度。Guard 会话拒绝未指定版本的手动安装。
+- `python tests/run.py artifacts` 验证已有安装制品，不触发打包/安装。参见 [打包测试](packaging/README.md)。
+- Android：真机核对 Root、不同系统版本、Wi-Fi/移动数据、锁屏、进出后台、重启、共享目录及可移动介质。实际内核绕行验证需要显式设置 `TN_NETNS=1` 及私有 `TN_TEST_DIR`，并在隔离网络命名空间执行。
+- Windows/Linux：真机核对系统服务冲突、接收器生命周期、真实策略路由/防火墙、剪贴板、文件、Taildrive。首次发布前验证原生系统安装、升级及卸载，并人工检查中英文、浅深色、窄宽窗、缩放与可访问性。
 
-Linux 上可离线运行完整包和精简包的安装夹具。精简包使用本地候选归档模拟下载，校验解压结果与构建种子一致。小文件基准包含每项 1 KiB 写入、同步、发布和私有确认记录的落盘与清理，不含网络。将 TMPDIR 指向测试文件系统。
-
-```bash
-bash tests/android/install.sh dist/TailNova-1.0.0-full.zip
-bash tests/android/install.sh dist/TailNova-1.0.0.zip dist
-go -C tools/android/core test -run '^$' -bench '^BenchmarkSmallDelivery$' -benchtime=10000x -benchmem ./bridge
-```
-
-Linux 可对本地构建的同架构核心候选 ZIP 运行以下隔离测试，`TAILNOVA_TEST_ARCHIVE` 使用绝对路径。
-
-```bash
-for mask in 022 027 077; do
-  (umask "$mask"; go -C desktop/updater test -count=1 -v -run '^Test(ReleaseArchive|Rollback|Interrupted)$' .) || exit 1
-done
-```
-
-未设置候选包时归档测试会跳过。另需真机验证共享存储的无覆盖发布、移动介质拔出、Root 后台收件与真实账号切换。
-
-## 制品与专用环境验收
-
-下列不属于默认源码测试组，应准备可信的本地产物或专用 VM：
-
-- `python tests/run.py artifacts` 检查当前七件制品；Android 完整包可在 Linux 以 `bash tests/android/install.sh dist/TailNova-<version>-full.zip` 在临时目录模拟安装，不接触真实设备。`python tests/android/check_core.py dist --module dist/TailNova-<version>-full.zip --seed build/seed-bin/tailscaled-arm64` 独立只读复核 Android 核心候选元数据、SHA256、tar 成员安全性、ELF/ABI 与内嵌核心一致性。
-- `python tests/desktop/windows/package-arch.py amd64 dist/TailNova-<version>-amd64.exe`（也支持 `arm64`）深入比对已有 NSIS 载荷、GUI、CLI、daemon、Wintun 和种子；不触发编译或安装。Windows Shell/安装器真实 UI 仅在 [专用 Windows 试验机](desktop/windows/README.md) 显式启用。
-- `python3 tests/packaging/desktop-core-smoke.py dist/TailNova-<version>-amd64.deb` 静态核对 Debian 包和实际 ELF；`arm64` 包也可静态核对。`--vm-daemon` 另行启动包内同架构 daemon 的私有 userspace socket（无登录或修改网卡），只在专用 Linux VM 使用。
-- [Taildrive 专项](desktop/taildrive/README.md) 包含无需联网的上游原生 WebDAV 测试及 WebDAV 地址复制和共享管理回归。
-- Android 绕行内核的实际规则验收须在隔离网络命名空间内，设置 `TN_NETNS=1` 并指定私有 `TN_TEST_DIR`；测试复核命名空间。正式发布前仍应使用专用的已登录测试设备完成锁屏/解锁、重启、核心切换、真实文件/文本传输及授权回归。
+专用环境 tests 不能代替日常隔离回归；日常 CI 也不能代替真实设备验收。

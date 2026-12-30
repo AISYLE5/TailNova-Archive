@@ -85,7 +85,7 @@ NativeString sendStatus(const SendInfo& s){
 NativeString ProgressListing::caption()const{
     if(single())return sendStatus(rows.front());
     if(rows.empty())return tr(TN_TEXT("发送进度"),TN_TEXT("Send progress"));
-    if(!active&&!queued)return tr(TN_TEXT("最近发送"),TN_TEXT("Recent sends"));
+    if(!active&&!queued)return NativeString(tr(TN_TEXT("最近发送"),TN_TEXT("Recent sends")))+(total>rows.size()?TN_TEXT(" · ")+number(offset+1)+TN_TEXT("–")+number(offset+rows.size())+TN_TEXT("/")+number(total):NativeString{});
     NativeString text;
     if(active)text=number(active)+tr(TN_TEXT(" 发送中"),TN_TEXT(" sending"));
     if(queued){
@@ -93,6 +93,7 @@ NativeString ProgressListing::caption()const{
         text+=number(queued)+tr(TN_TEXT(" 等待"),TN_TEXT(" queued"));
     }
     if(hidden)text+=TN_TEXT(" · +")+number(hidden);
+    if(total>rows.size())text+=TN_TEXT(" · ")+number(offset+1)+TN_TEXT("–")+number(offset+rows.size())+TN_TEXT("/")+number(total);
     return text;
 }
 NativeString sendDetail(const SendInfo& s){
@@ -237,7 +238,7 @@ void ProgressBook::cancel(uint64_t id){
     }
     if(entry)entry->requestCancel();
 }
-ProgressListing ProgressBook::listing(size_t limit,bool history) const{
+ProgressListing ProgressBook::listing(size_t limit,bool history,size_t offset) const{
     vector<std::shared_ptr<SendProgress>> entries;
     {std::lock_guard guard(state->lock);entries=state->entries;}
     vector<SendInfo> running,queued,finished;
@@ -249,89 +250,63 @@ ProgressListing ProgressBook::listing(size_t limit,bool history) const{
         else {++v.active;running.push_back(std::move(info));}
     }
     v.failed=!finished.empty()&&finished.back().phase==SendPhase::Failed;
-    auto add=[&](const SendInfo& s){if(v.rows.size()<limit)v.rows.push_back(s);};
-    for(auto& s:running)add(s);
-    for(auto& s:queued)add(s);
-    if(history)for(auto it=finished.rbegin();it!=finished.rend();++it)add(*it);
-    else if(running.empty()&&queued.empty()&&!finished.empty())add(finished.back());
+    vector<SendInfo> ordered;
+    for(auto& s:running)ordered.push_back(std::move(s));
+    for(auto& s:queued)ordered.push_back(std::move(s));
+    if(history)for(auto it=finished.rbegin();it!=finished.rend();++it)ordered.push_back(std::move(*it));
+    else if(ordered.empty()&&!finished.empty())ordered.push_back(std::move(finished.back()));
+    v.total=ordered.size();
+    limit=std::max(size_t(1),limit);
+    v.offset=v.total?std::min(offset,((v.total-1)/limit)*limit):0;
+    for(size_t i=v.offset;i<v.total&&v.rows.size()<limit;++i)v.rows.push_back(std::move(ordered[i]));
     // Omitted completed history is not another active transfer.
     auto shown=std::count_if(v.rows.begin(),v.rows.end(),[](const SendInfo& s){return !s.terminal();});
     v.hidden=v.active+v.queued-size_t(shown);
     return v;
 }
-void OutgoingMatch::start(size_t first,vector<OutgoingItem> items,int64_t since){
-    base=first;startedAt=since;batch.clear();ambiguous=false;
-    for(auto& item:items)batch.push_back({std::move(item),{},0,false});
+void OutgoingMatch::start(size_t first,vector<OutgoingItem> items){
+    base=first;batch.clear();
+    for(auto& item:items){require(validSession(item.id));batch.push_back({std::move(item),0,false});}
     if(!batch.empty())progress->file(base,batch.front().item.name,batch.front().item.knownSize);
 }
-void OutgoingMatch::finish(size_t n){
-    batch.clear();progress->confirmed(n);
-}
+void OutgoingMatch::finish(size_t n){batch.clear();progress->confirmed(n);}
 void OutgoingMatch::unavailable(){if(!batch.empty())progress->uncertain();}
 void OutgoingMatch::observe(const std::optional<vector<OutgoingTransfer>>& snapshot){
-    if(initial){
-        if(snapshot)for(const auto& record:*snapshot)if(record.peer==peer)seen.insert(record.id);
-        initial=false;return;
-    }
-    if(!snapshot)return;
+    if(!snapshot||batch.empty())return;
     size_t selected=0;const OutgoingTransfer* latest=nullptr;
     for(const auto& record:*snapshot){
         if(record.peer!=peer)continue;
-        bool fresh=seen.insert(record.id).second;
-        if(batch.empty()||ambiguous)continue;
-        auto found=std::find_if(batch.begin(),batch.end(),[&](const Item&i){return i.id==record.id;});
-        if(found==batch.end()&&fresh&&!record.finished&&record.started&&*record.started>=startedAt){
-            auto decoded=percentDecode(record.name);
-            auto rawMatches=[&](const Item&i){return utf8(i.item.name)==record.name;};
-            auto decodedMatches=[&](const Item&i){return utf8(i.item.name)==decoded;};
-            bool hasDecoded=std::any_of(batch.begin(),batch.end(),decodedMatches);
-            if(decoded!=record.name&&hasDecoded&&std::any_of(batch.begin(),batch.end(),rawMatches)){
-                ambiguous=true;progress->uncertain();continue;
-            }
-            auto matches=[&](const Item&i){return hasDecoded?decodedMatches(i):rawMatches(i);};
-            // Concurrent same-name external pushes are not distinguishable.
-            // Fail closed on byte estimation if more than one is in progress.
-            if(std::any_of(batch.begin(),batch.end(),[&](const Item&i){return !i.id.empty()&&!i.finished&&matches(i);})){
-                ambiguous=true;progress->uncertain();continue;
-            }
-            found=std::find_if(batch.begin(),batch.end(),[&](const Item&i){return i.id.empty()&&matches(i);});
-            if(found!=batch.end())found->id=record.id;
-        }
+        auto found=std::find_if(batch.begin(),batch.end(),[&](const Item&i){return i.item.id==record.id;});
         if(found==batch.end())continue;
+        if((record.total&&found->item.knownSize&&*record.total!=*found->item.knownSize)||
+            (utf8(found->item.name)!=record.name&&utf8(found->item.name)!=percentDecode(record.name)))continue;
         found->sent=std::max(found->sent,record.sent);found->finished=found->finished||record.finished;
         size_t index=size_t(found-batch.begin());
         if(!latest||index>=selected){selected=index;latest=&record;}
     }
-    if(ambiguous||!latest)return;
-    auto current=progress->snapshot();
-    size_t index=base+selected;
-    if(index<current.current)return; // never redisplay a previous file
-    auto& item=batch[selected];
-    auto size=latest->total?latest->total:item.item.knownSize;
+    if(!latest)return;
+    auto current=progress->snapshot();size_t index=base+selected;
+    if(index<current.current)return;
+    auto& item=batch[selected];auto size=latest->total?latest->total:item.item.knownSize;
     if(index!=current.current)progress->file(index,item.item.name,size);
     progress->bytes(index,item.sent,size,item.finished);
 }
 OutgoingWatch::OutgoingWatch(const string& peer,std::shared_ptr<SendProgress> p)
-    : progress(std::move(p)),match(peer,progress){
+    :match(peer,std::move(p)){
     if(!cancel)return;
+    // Exact random IDs remove the need to block a send waiting for baseline
+    // history: progress is an optional asynchronous observation only.
     try{worker=std::thread([this]{
-        try{watchOutgoing(event(),[this](auto snapshot){
-            std::lock_guard guard(lock);
-            match.observe(snapshot);
-            if(!started){started=true;ready.notify_all();}
-        });}catch(...){}
-        {std::lock_guard guard(lock);started=true;match.unavailable();}
-        ready.notify_all();
-    });}catch(...){return;}
-    std::unique_lock guard(lock);
-    if(!ready.wait_for(guard,std::chrono::milliseconds(750),[&]{return started;})){
-        guard.unlock();stop();worker.join();
-    }
+        try{watchOutgoing(event(),[this](auto snapshot){std::lock_guard guard(lock);match.observe(snapshot);});}catch(...){}
+        std::lock_guard guard(lock);match.unavailable();
+    });}catch(...){}
 }
 OutgoingWatch::~OutgoingWatch(){stop();if(worker.joinable())worker.join();}
+void OutgoingWatch::retarget(const string& peer,std::shared_ptr<SendProgress> progress){
+    std::lock_guard guard(lock);match=OutgoingMatch(peer,std::move(progress));
+}
 void OutgoingWatch::start(size_t first,vector<OutgoingItem> items){
-    auto since=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    std::lock_guard guard(lock);match.start(first,std::move(items),since);
+    std::lock_guard guard(lock);match.start(first,std::move(items));
 }
 void OutgoingWatch::finish(size_t confirmed){std::lock_guard guard(lock);match.finish(confirmed);}
 } // namespace tn

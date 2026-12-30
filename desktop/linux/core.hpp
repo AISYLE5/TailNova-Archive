@@ -7,7 +7,7 @@
 #include "transport.hpp"
 #include "progress-window.hpp"
 #include <gtk/gtk.h>
-#include <future>
+#include <condition_variable>
 #include <map>
 #include <memory>
 #include <thread>
@@ -48,16 +48,18 @@ public:
 
     void setSendMode(SendMode mode);
     void setPeerChecked(const string& key,bool checked);
-    void requestSend(PathList paths = {}, const string& activationToken = {});
-    void queuePayload(Payload payload, const string& destination);
-    void queuePayload(Payload payload, const PeerKeys& destinations);
-    void captureClipboard(const PeerKeys& destinations);
+    void requestSend(PathList paths = {}, const string& activationToken = {},bool displayed=false);
+    void withSendScope(std::function<void(string,string)> ready,bool displayed=false);
+    bool simulatedDelivery=false; // set only with explicitly injected test transport
+    void queuePayload(Payload payload, const PeerKeys& destinations,const string& identity,const string& session);
+    void captureClipboard(const PeerKeys& destinations,const string& identity,const string& session,uint64_t offer=0);
+    void pickerVisibilityChanged(){syncStatusWatch();}
+    void cancelSendRequests(){++sendEpoch;picker.close();cancelClipboardCapture(this);if(fileDialogCancel)g_cancellable_cancel(fileDialogCancel);}
     void setReceiveDir(const string& directory);
-    void selectSendFiles();
+    void selectSendFiles(bool displayed=false);
     void openReceiveFolder();
     void setAutostart(bool enabled);
     void shortcutReady(bool available, const string& description);
-    void rebindClipboardListener();
 
     void toast(const string& body, bool error = false);
     void notify(const string& body, const string& heading = title, bool error = false);
@@ -76,7 +78,8 @@ public:
     vector<std::pair<string,string>> exitChoices;
     bool updatingUi = false;
     std::atomic_bool quitting = false;
-    bool clipboardPending = false, fileDialogPending = false;
+    bool clipboardPending = false, fileDialogPending = false,admissionPending=false;
+    uint64_t sendEpoch=0;GCancellable* fileDialogCancel=nullptr;
 
     GtkWindow* window = nullptr;
     bool compactLayout=false;
@@ -84,8 +87,6 @@ public:
     vector<ActionSize> adaptiveActions;
     GtkWidget* toastOverlay = nullptr;
     GObject* noCheckedToast=nullptr; // weak reference to the transient native notice
-    GtkWidget* heroSubtitle = nullptr;
-    GtkWidget* heroDot = nullptr;
     GtkWidget *refreshButton=nullptr,*refreshLabel=nullptr;
     bool sidebarCollapsed=false;
     guint sidebarTick=0;
@@ -98,7 +99,7 @@ public:
     GtkWidget *homeMode=nullptr,*chooseMode=nullptr,*checkedMode=nullptr;
     GtkWidget *commandActions=nullptr,*copyStop=nullptr,*copyStart=nullptr;
     GtkWidget *homeAccount=nullptr,*homeDevices=nullptr,*modeHint=nullptr,*emptyDevices=nullptr;
-    struct PeerRow {GtkWidget *row,*peerSwitch,*icon;};
+    struct PeerRow {GtkWidget *row{},*peerSwitch{},*icon{};std::optional<ui::Device> shown;};
     std::map<string,PeerRow> homePeerRows;
     vector<GtkWidget*> pageBodies, heroDots, heroSubtitles, heroCounts, heroWarnings, rowIcons;
     bool serviceConflict=false,coreUpdatePending=false;
@@ -140,7 +141,7 @@ private:
     Fd statusCancel;
     Backend watchedStatus=Backend::Unavailable;
     uint64_t watchGeneration=0;
-    std::atomic_bool statusPosted{false},sharePosted{false};
+    std::atomic_bool statusPosted{false},sharePosted{false},statusUiVisible{false};
     std::shared_ptr<int> alive=std::make_shared<int>(0);
 
     SendQueue queue;
@@ -149,12 +150,21 @@ private:
     // deferred write from replacing a newer arrival while validation runs.
     std::optional<ClipboardMessage> deferredClipboard;
     uint64_t clipboardGeneration=0;
+    std::mutex clipboardLeaseMutex;
+    string clipboardIdentity,clipboardSession;
+
     std::unique_ptr<NetlinkWatcher> watcher;
-    std::unique_ptr<FileCollector> collector;
-    std::thread refreshThread;
+    std::thread collectorThread;
+    std::mutex collectorMutex;
+    std::condition_variable collectorWake;
+    bool collectorChanged=false;
+    string collectorDir;
+    std::thread refreshThread,admissionThread;
+    void requestScoped(PathList paths,const string& token,const string& identity,const string& session,SendMode mode,PeerKeys destinations,uint64_t offer=0);
+    void admitPayload(Payload payload,const PeerKeys& destinations,const string& identity,const string& session,ui::Devices now);
     uint64_t statusEpoch=0;
 };
 
 void initUiStyle();
-void buildWindow(Core& core,const char* driveHelper="/usr/lib/tailnova/taildrive.py");
+void buildWindow(Core& core,const char* driveHelper=nullptr);
 } // namespace tn

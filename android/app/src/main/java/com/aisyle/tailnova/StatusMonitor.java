@@ -17,14 +17,33 @@ final class StatusMonitor {
 	private final Handler ui;
 	private final Listener listener;
 	private final Runnable retry = () -> request(false);
-	private boolean active, reading, again;
+	private boolean active, reading, again, againExplicit;
+	private volatile int readEpoch;
+	// One process-wide bootstrap read and one newest pending foreground read.
+	private static final java.util.concurrent.ThreadPoolExecutor reads = new java.util.concurrent.ThreadPoolExecutor(
+			1, 1, 5, java.util.concurrent.TimeUnit.SECONDS,
+			new java.util.concurrent.ArrayBlockingQueue<>(1), task -> {
+				Thread thread = new Thread(task, "tailnova-status"); thread.setDaemon(true); return thread;
+			}, new java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy());
+	static { reads.allowCoreThreadTimeOut(true); }
 	private Runnable refreshCompleted;
-	private volatile String previous;
+	private String previous;
 	private volatile int generation;
 	private Process subscription;
-	private String metadata;
 	private int backoff;
 	private Class<?> reportedFailure;
+	private static final class Frame {
+		final int generation;
+		final String raw;
+		final JSONObject snapshot;
+		Frame(int generation, String raw, JSONObject snapshot) {
+			this.generation = generation; this.raw = raw; this.snapshot = snapshot;
+		}
+	}
+	private Frame latest;
+	private Frame pendingRaw;
+	private boolean framePosted, parsing;
+
 
 	StatusMonitor(Handler ui, Listener listener) {
 		this.ui = ui;
@@ -37,7 +56,8 @@ final class StatusMonitor {
 	}
 
 	void stop() {
-		active = again = false;
+		active = reading = again = againExplicit = false;
+		++readEpoch;
 		refreshCompleted = null;
 		ui.removeCallbacks(retry);
 		disconnect();
@@ -47,8 +67,8 @@ final class StatusMonitor {
 
 	private void disconnect() {
 		++generation;
-		metadata = null;
-		if (subscription != null) subscription.destroy();
+		synchronized (this) { latest = pendingRaw = null; }
+		Root.destroyLater(subscription);
 		subscription = null;
 	}
 
@@ -64,17 +84,18 @@ final class StatusMonitor {
 		refresh();
 	}
 
-	void invalidate() { previous = null; }
-
 	void commandChanged(JSONObject doc) {
 		if (!active) return;
 		ui.removeCallbacks(retry);
 		disconnect();
 		backoff = 2_000;
 		reportedFailure = null;
+		previous = null;
 		listener.updated(doc);
-		if (reading) again = true;
-		else follow(doc);
+		++readEpoch;
+		reading = again = againExplicit = false;
+		follow(doc);
+		completeRefresh();
 	}
 
 	private void follow(JSONObject doc) {
@@ -96,9 +117,6 @@ final class StatusMonitor {
 	private void subscribe(JSONObject doc) {
 		String meta = doc.optString("supervisor") + "\t" + doc.optString("udpPort") + "\t"
 				+ doc.optString("adbPort") + "\t" + doc.optString("module") + "\n";
-		if (meta.equals(metadata)) return;
-		disconnect();
-		metadata = meta;
 		int token = generation;
 		new Thread(() -> {
 			Process process = null;
@@ -107,42 +125,88 @@ final class StatusMonitor {
 				process = channel;
 				ui.post(() -> {
 					if (token == generation) subscription = channel;
-					else channel.destroy();
+					else Root.destroyLater(channel);
 				});
 				if (token != generation) return;
 				channel.getOutputStream().write(meta.getBytes(StandardCharsets.UTF_8));
 				channel.getOutputStream().flush();
 				try (BufferedReader events = new BufferedReader(
 						new InputStreamReader(channel.getInputStream(), StandardCharsets.UTF_8))) {
+					String lastSeen = null;
 					while (generation == token) {
-						String raw = events.readLine();
+						String raw = Root.readFrame(events);
 						if (raw == null) break;
-						if (raw.equals(previous)) continue;
-						JSONObject snapshot = Api.parseObject(raw);
-						ui.post(() -> {
-							if (token != generation || raw.equals(previous)) return;
-							if (reading) {
-								again = true;
-								return;
-							}
-							backoff = 2_000;
-							reportedFailure = null;
-							listener.updated(snapshot);
-							previous = raw;
-						});
+						if (raw.equals(lastSeen)) continue;
+						lastSeen = raw;
+						offerRaw(new Frame(token, raw, null));
 					}
 				}
 			} catch (Exception ignored) {
 				// Recheck the module after EOF, a malformed snapshot or a core restart.
 			} finally {
-				if (process != null) process.destroy();
-				ui.post(() -> {
-					if (token != generation) return;
-					disconnect();
-					reconnect();
-				});
+				Root.destroyLater(process);
+				ui.post(() -> lostWatch(token));
 			}
 		}, "tailnova-watch").start();
+	}
+
+	private void lostWatch(int token) {
+		if (token != generation) return;
+		disconnect();
+		reconnect();
+	}
+
+	// Coalesce raw snapshots before parsing, not just UI delivery. The sole
+	// parser exits when the mailbox empties; old Activity generations drop.
+	private synchronized void offerRaw(Frame frame) {
+		if (frame.generation != generation) return;
+		pendingRaw = frame;
+		if (parsing) return;
+		parsing = true;
+		Thread worker = new Thread(() -> {
+			while (true) {
+				Frame raw;
+				synchronized (this) {
+					raw = pendingRaw;
+					pendingRaw = null;
+					if (raw == null) { parsing = false; return; }
+				}
+				try {
+					JSONObject doc = Api.parseStatus(raw.raw);
+					offer(new Frame(raw.generation, raw.raw, doc));
+				} catch (Exception invalid) {
+					ui.post(() -> lostWatch(raw.generation));
+				}
+			}
+		}, "tailnova-status-parser");
+		worker.setDaemon(true);
+		worker.start();
+	}
+
+	// The wire snapshots are complete. Deliver at most one pending callback,
+	// replacing stale frames in the mailbox rather than accumulating Handler
+	// work on the UI thread. MainActivity still updates each component only if
+	// its corresponding fields changed.
+	private void offer(Frame frame) {
+		synchronized (this) {
+			if (frame.generation != generation) return;
+			latest = frame;
+			if (framePosted) return;
+			framePosted = true;
+		}
+		ui.post(this::drain);
+	}
+	private void drain() {
+		Frame frame;
+		synchronized (this) {
+			frame = latest;
+			latest = null; framePosted = false;
+		}
+		if (frame == null || !active || frame.generation != generation || frame.raw.equals(previous)) return;
+		backoff = 2_000;
+		reportedFailure = null;
+		previous = frame.raw;
+		listener.updated(frame.snapshot);
 	}
 
 	private void request(boolean explicit) {
@@ -150,30 +214,37 @@ final class StatusMonitor {
 		ui.removeCallbacks(retry);
 		if (reading) {
 			again = true;
+			againExplicit |= explicit;
 			return;
 		}
+		// Reopen the watch from this fresh baseline so an older queued frame
+		// cannot overwrite the explicit refresh. No extra polling or parallel
+		// full status requests during foreground transitions.
+		disconnect();
 		reading = true;
-		new Thread(() -> {
+		int token = ++readEpoch;
+		reads.execute(() -> {
+			if (token != readEpoch) return;
 			try {
 				String raw = Api.statusDocument();
-				JSONObject doc = Api.parseObject(raw);
-				ui.post(() -> finish(raw, doc, null, explicit));
+				JSONObject doc = Api.parseStatus(raw);
+				ui.post(() -> finish(token, raw, doc, null, explicit));
 			} catch (Exception error) {
-				ui.post(() -> finish(null, null, error, explicit));
+				ui.post(() -> finish(token, null, null, error, explicit));
 			}
-		}, "tailnova-status").start();
+		});
 	}
 
-	private void finish(String raw, JSONObject doc, Exception error, boolean explicit) {
+	private void finish(int token, String raw, JSONObject doc, Exception error, boolean explicit) {
+		if (token != readEpoch) return;
 		reading = false;
 		if (!active) return;
 		if (again) {
-			again = false;
-			refresh();
+			boolean user = againExplicit || explicit;
+			again = againExplicit = false;
+			request(user);
 			return;
 		}
-		Runnable completed = refreshCompleted;
-		refreshCompleted = null;
 		try {
 			if (doc != null) {
 				reportedFailure = null;
@@ -193,7 +264,13 @@ final class StatusMonitor {
 			disconnect();
 			if (!(error instanceof Root.Denied)) reconnect();
 		} finally {
-			if (completed != null) completed.run();
+			completeRefresh();
 		}
+	}
+
+	private void completeRefresh() {
+		Runnable completed = refreshCompleted;
+		refreshCompleted = null;
+		if (completed != null) completed.run();
 	}
 }

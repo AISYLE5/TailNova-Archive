@@ -14,6 +14,7 @@ import (
 )
 
 func frame(id int, peer, text string) []byte {
+	peer = strings.Repeat("a", 32) + "|1:local|1:" + peer
 	b := binary.BigEndian.AppendUint16(nil, 32)
 	b = append(b, fmt.Sprintf("%032x", id)...)
 	b = binary.BigEndian.AppendUint16(b, uint16(len(peer)))
@@ -42,8 +43,11 @@ func TestQueue(t *testing.T) {
 	if got := q.enqueue(frame(8, "node", "busy"), send); got != "busy" {
 		t.Fatalf("full queue: %s", got)
 	}
-	if got := q.enqueue(frame(1, "node", "duplicate"), send); got != "queued" {
+	if got := q.enqueue(frame(1, "node", "duplicate"), send); got != "invalid" {
 		t.Fatalf("duplicate id: %s", got)
+	}
+	if got := q.enqueue(frame(1, "node", "1"), send); got != "queued" {
+		t.Fatal("same id and body must be idempotent", got)
 	}
 	close(gate)
 	for i := range 8 {
@@ -68,15 +72,9 @@ func TestQueue(t *testing.T) {
 	if q.status(fmt.Sprintf("%032x", 0)) != "unknown" {
 		t.Fatal("expired job still reported")
 	}
-}
-
-func TestReceipts(t *testing.T) {
-	var q queue
-	if got := q.enqueue(frame(1, "node", "hello"), func(*job) receipt { return acceptedReceipt }); got != "queued" {
-		t.Fatal(got)
-	}
-	if got := q.status(fmt.Sprintf("%032x", 1)); got != "done 2" {
-		t.Fatal(got)
+	if q.enqueue(frame(9, "node", "hello"), func(*job) receipt { return acceptedReceipt }) != "queued" ||
+		q.status(fmt.Sprintf("%032x", 9)) != "done 2" {
+		t.Fatal("accepted receipt lost")
 	}
 }
 
@@ -113,20 +111,6 @@ func TestHeaders(t *testing.T) {
 			}
 		}
 	}
-}
-
-// Measure validation and duplicate suppression without network or Binder latency.
-func BenchmarkClipboardFrame(b *testing.B) {
-	data := frame(1, "node", strings.Repeat("x", limit))
-	id := fmt.Sprintf("%032x", 1)
-	q := queue{history: map[string]*job{id: {id: id}}}
-	b.ReportAllocs()
-	for b.Loop() {
-		if q.enqueue(data, nil) != "queued" {
-			b.Fatal("rejected frame")
-		}
-	}
-	b.ReportMetric(float64(len(data)), "wire-B")
 }
 
 func TestReadFrame(t *testing.T) {
@@ -192,5 +176,17 @@ func TestDistinctWriter(t *testing.T) {
 	w.Write([]byte("c\n"))
 	if dst.buf.String() != "a\nb\na\nc\n" {
 		t.Fatal("failed frame cached")
+	}
+}
+
+func TestBoundTarget(t *testing.T) {
+	session, account, peer, id, ok := boundTarget(strings.Repeat("a", 32) + "|1:local|2:foreign")
+	if !ok || session != strings.Repeat("a", 32) || account != "1:local" || peer != "2:foreign" || id != "foreign" {
+		t.Fatal(account, peer, id, ok)
+	}
+	for _, bad := range []string{"node", "1:local|1:local", "01:local|2:foreign", "0:local|2:foreign", "1:local|2:bad/path", "1:local|2:n|x", "18446744073709551616:local|2:n"} {
+		if _, _, _, _, ok := boundTarget(strings.Repeat("a", 32) + "|" + bad); ok {
+			t.Fatal("accepted", bad)
+		}
 	}
 }

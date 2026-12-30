@@ -5,36 +5,51 @@
 #include <atomic>
 #include <cstring>
 #include <filesystem>
+#include <set>
 namespace tn::localFixture {
-struct Upload {string peer,name,data;};
+inline Network network(bool peers,bool switched){
+    Network net;
+    net.pc=switched?"127.0.0.3":"127.0.0.1";
+    net.identity=switched?"456:other":"123:pc";
+    net.session="0123456789abcdef0123456789abcdef";net.protocol=tailnovaProtocol;
+    net.backend="Running";net.online=net.textReady=net.hasAccount=true;
+    if(peers&&!switched)net.peers={{"123:phone","127.0.0.2",TN_TEXT("phone"),true,true,true},
+                                  {"123:desktop","127.0.0.4",TN_TEXT("desktop"),false,true,true}};
+    return net;
+}
+inline bool sendFiles(const Payload& item,const string& key,std::shared_ptr<SendProgress> progress={},const string& pinned={}){
+    auto net=status();require(pinned.empty()||net.identity==pinned);return sendFileBatch(item,net,{{key,std::move(progress)}});
+}
+struct Upload {string peer,name,data,account,target,id;};
 inline Upload upload(string_view request,const LocalProducer& produce){
-    constexpr string_view prefix="PUT /localapi/v0/file-put/";
+    constexpr string_view prefix="POST /localapi/v0/file-put/";
     require(request.starts_with(prefix)&&produce);
     auto end=request.find(' ',prefix.size());require(end!=request.npos);
-    auto target=request.substr(prefix.size(),end-prefix.size());
-    auto slash=target.find('/');require(slash!=target.npos);
-    Upload file{string(target.substr(0,slash)),{},{}};
-    auto name=target.substr(slash+1);
-    while(!name.empty()){
-        if(name.front()=='%'){
-            require(name.size()>=3);file.name+=char(httpNumber(name.substr(1,2),16));name.remove_prefix(3);
-        }else{file.name+=name.front();name.remove_prefix(1);}
-    }
-    string wire;produce([&](string_view p){wire+=p;});
+    Upload file;file.peer=string(request.substr(prefix.size(),end-prefix.size()));
+    auto header=[&](string_view field){auto at=request.find(field);require(at!=request.npos);at+=field.size();auto e=request.find("\r\n",at);require(e!=request.npos);return string(request.substr(at,e-at));};
+    file.account=header("X-TailNova-Account: ");file.target=header("X-TailNova-Target: ");
+    require(validPeerKey(file.account)&&validPeerKey(file.target)&&validSession(header("X-TailNova-Session: "))&&file.target.substr(file.target.find(':')+1)==file.peer);
+    auto boundary=header("Content-Type: multipart/form-data; boundary=");
+    string wire;produce([&](string_view p){wire+=p;});string mime;
     if(request.find("Transfer-Encoding: chunked\r\n")!=request.npos){
         string_view in(wire);
         for(;;){
             auto e=in.find("\r\n");require(e!=in.npos);
             auto n=httpNumber(in.substr(0,e),16);in.remove_prefix(e+2);
             require(n<=in.size()&&in.size()-n>=2&&in.substr(size_t(n),2)=="\r\n");
-            file.data+=in.substr(0,size_t(n));in.remove_prefix(size_t(n)+2);
+            mime+=in.substr(0,size_t(n));in.remove_prefix(size_t(n)+2);
             if(!n){require(in.empty());break;}
         }
-    }else{
-        auto at=request.find("Content-Length: ");require(at!=request.npos);at+=16;
-        auto e=request.find("\r\n",at);require(e!=request.npos&&httpNumber(request.substr(at,e-at))==wire.size());
-        file.data=std::move(wire);
-    }
+    }else{require(httpNumber(header("Content-Length: "))==wire.size());mime=std::move(wire);}
+    auto field=[&](string_view start){auto at=mime.find(start);require(at!=mime.npos);at+=start.size();auto end=mime.find('"',at);require(end!=mime.npos);return mime.substr(at,end-at);};
+    file.id=field("\"ID\":\"");require(validSession(file.id));
+    auto encoded=field("\"Name\":\"");require(field("filename=\"")==encoded);
+    string_view name(encoded);
+    while(!name.empty()){if(name.front()=='%'){require(name.size()>=3);file.name+=char(httpNumber(name.substr(1,2),16));name.remove_prefix(3);}else{file.name+=name.front();name.remove_prefix(1);}}
+    auto marker=mime.find("Content-Type: application/octet-stream\r\n\r\n");require(marker!=mime.npos);
+    marker+=string_view("Content-Type: application/octet-stream\r\n\r\n").size();
+    auto suffix="\r\n--"+boundary+"--\r\n";require(mime.ends_with(suffix)&&marker<=mime.size()-suffix.size());
+    file.data=mime.substr(marker,mime.size()-suffix.size()-marker);
     return file;
 }
 // Shared fragmented wire decoder: exercises production HTTP framing with an
@@ -47,109 +62,90 @@ inline void response(string_view wire,unsigned expected,const LocalSink& sink,
         std::memcpy(data,wire.data()+pos,n);pos+=n;return n;
     },expected,sink,length);
 }
+inline string rejectCommit;
 struct Inbox {
-    std::atomic_bool deleted=false;
-    bool shortBody=false,batch=false,lost=false;
-    bool switchDuringRead=false,failRead=false,failAck=false;
-    std::atomic_bool switched=false;
+    std::atomic_bool deleted=false,switched=false;
+    bool shortBody=false,batch=false,lost=false,failAck=false,switchDuringRead=false;
+    bool checkedFailure=false;
     unsigned reads=0,acks=0;
-    void exercise(const NativeString& dir){
-        ExchangeDeadline transfer{transferTimeoutMs,true};
-        require(transfer.next(0,true)==10000&&transfer.next(3600001)==3900001);
-        require(transfer.next(transferTimeoutMs-1)==transferTimeoutMs);
-        auto name=string(248,'x')+"中.txt";
-        auto conflict=utf8(numberedReceiveName(nativeString(name),999));
-        require(validTaildropName(conflict)&&conflict.ends_with(" (999).txt"));
-        vector<Entry> entries;
-        size_t bytes=32*1024*1024-1;
-        appendEntry(entries,bytes,"","x",false);
-        bool rejected=false;
-        try{appendEntry(entries,bytes,"","x",false);}catch(const Error&){rejected=true;}
-        require(rejected&&entries.size()==1);
-        entries.clear();
-        bytes=0;
-        for(unsigned i=0;i<100000;++i)appendEntry(entries,bytes,"a/",std::to_string(i),false);
-        rejected=false;
-        try{appendEntry(entries,bytes,"a/","extra",false);}catch(const Error&){rejected=true;}
-        require(rejected&&entries.size()==100000&&bytes==688890);
-        printf("ZIP: %zu entries, %zu path bytes, %zu bytes of entry capacity\n",
-               entries.size(),bytes,entries.capacity()*sizeof(Entry));
-        batch=true;
-        require(!collectInbox(dir,noLocalCancel)&&reads==2&&acks==2);
-        // A destination that is a regular file must stop the entire round before GET.
+    std::set<string> gone;
+    static string token(char c){return string(64,c);}
+    static string entry(string_view name,char id,int size){return "{\"Name\":\""+string(name)+"\",\"Size\":"+std::to_string(size)+",\"ID\":\""+token(id)+"\"}";}
+    void exercise(const NativeString& dir,bool collectFinal=true){
         const std::filesystem::path root(dir);
+        size_t bytes=32*1024*1024;vector<Entry> entries;
+        bool rejected=false;try{appendEntry(entries,bytes,"","x",false);}catch(const Error&){rejected=true;}
+        require(rejected&&entries.empty());entries.resize(100000);bytes=0;
+        rejected=false;try{appendEntry(entries,bytes,"","x",false);}catch(const Error&){rejected=true;}
+        require(rejected&&entries.size()==100000);
+        InboxRun run;
+        shortBody=true;require(!collectInbox(dir,noLocalCancel,run)&&!deleted&&acks==0&&!std::filesystem::exists(root/"collected (1).txt"));
+        shortBody=false;reads=0;
+        switchDuringRead=true;bool switchedRejected=false;
+        try{collectInbox(dir,noLocalCancel,run);}catch(const Error&){switchedRejected=true;}
+        require(switchedRejected&&switched&&!std::filesystem::exists(root/"switch-file")&&acks==0);
+        switched=false;switchDuringRead=false;reads=0;
+        batch=true;failAck=true;rejectCommit=token('b');
         bool failed=false;
-        try{collectInbox((root/"B").native(),noLocalCancel);}catch(const Error&){failed=true;}
-        require(failed&&reads==2&&acks==2);
-        switchDuringRead=true;
-        failed=false;
-        try{collectInbox(dir,noLocalCancel);}catch(const Error&){failed=true;}
-        require(failed&&switched&&reads==3&&acks==2&&!std::filesystem::exists(root/"B (1)"));
-        switched=false;
-        switchDuringRead=false;
+        require(!collectInbox(dir,noLocalCancel,run)&&reads==2&&acks==1&&std::filesystem::exists(root/"B")&&std::filesystem::exists(root/"C"));
+        failAck=false;rejectCommit.clear();
+        // B was renamed after publication but before its commit record. Only C can be ACKed.
+        std::filesystem::rename(root/"B",root/"moved");
+        require(!collectInbox(dir,noLocalCancel,run)&&reads==2&&acks==2);
+        require(!std::filesystem::exists(root/"B")&&gone.contains(token('c'))&&!gone.contains(token('b')));
+        require(pendingReceipts("123:pc").size()==1);
+        std::filesystem::rename(root/"moved",root/"B");
+        require(collectInbox(dir,noLocalCancel,run)&&reads==2&&acks==3&&pendingReceipts("123:pc").empty());
+        require(!std::filesystem::exists(root/"B (1)"));
+        batch=false;lost=true;
+        for(int i=0;i<7;++i)require(!collectInbox((root/"B").native(),noLocalCancel,run)&&reads==2&&acks==3);
+        require(!collectInbox(dir,noLocalCancel,run)&&reads==3&&acks==4);
+        lost=false;batch=true;
+        // The old ID has disappeared; a new same-name item must not be deleted.
+        require(collectInbox(dir,noLocalCancel,run)&&reads==4&&acks==6);
         batch=false;
-        lost=true;
-        require(!collectInbox(dir,noLocalCancel)&&reads==4&&acks==3);
-        // A same-name replacement after a lost DELETE response is ambiguous.
-        require(!collectInbox(dir,noLocalCancel)&&reads==4&&acks==3);
-        lost=false;
-        batch=true;
-        failRead=true;
-        require(!collectInbox(dir,noLocalCancel)&&reads==6&&acks==4);
-        failRead=false;
-        failAck=true;
-        require(!collectInbox(dir,noLocalCancel)&&reads==8&&acks==6);
-        failAck=false;
-        require(!collectInbox(dir,noLocalCancel)&&reads==9&&acks==7);
-        batch=false;
+        gone.clear();
+        if(collectFinal)require(collectInbox(dir,noLocalCancel,run)&&deleted);
+        // Crash at each publication boundary, using the actual native writer.
+        Receipt first,staged;first.id=token('7');failed=false;
+        try{receiveFileTransaction(dir,TN_TEXT("prepare-cut"),[](const LocalSink& sink){sink("x");},first,[&](const Receipt& r){if(!r.target.empty())throw Error{};staged=r;});}
+        catch(const Error&){failed=true;}
+        require(failed&&!std::filesystem::exists(root/"prepare-cut")&&recoverReceipt(staged)==Recovery::Retry);
+        first.id=token('8');failed=false;
+        try{receiveFileTransaction(dir,TN_TEXT("commit-cut"),[](const LocalSink& sink){sink("x");},first,[&](const Receipt& r){if(r.committed)throw Error{};staged=r;});}
+        catch(const Error&){failed=true;}
+        require(failed&&std::filesystem::exists(root/"commit-cut")&&recoverReceipt(staged)==Recovery::Published);
+        puts("ok: immutable inbox tokens, lost/failed ACK, account switch, short body, destination and PREPARED/COMMITTED recovery");
         require(!inboxReady(Network{}));
-        for(unsigned i=0;i<1000;++i)
-            require(std::filesystem::create_directory(root/numberedReceiveName(TN_TEXT("occupied"),i)));
-        bool exhausted=false;
-        try{
-            receiveFileAtomically(dir,TN_TEXT("occupied"),[](const LocalSink& sink){sink("x");},[]{});
-        }catch(const ReceiveNameError&){exhausted=true;}
-        require(exhausted&&!std::filesystem::exists(root/"occupied (1000)"));
-        puts("ok: unusable destination, mid-read account change and exhausted conflict names");
-        puts("ok: receive isolation, ambiguous acknowledgement, name, ZIP and timeout limits");
     }
-    // The caller supplies platform-specific cancellable long polling only
-    // after successful DELETE; all file protocol and integrity cases are shared.
-    bool serve(string_view request,unsigned expected,const LocalSink& consume,
+    bool serve(string_view req,unsigned expected,const LocalSink& consume,
                std::optional<uint64_t> length,const std::function<void()>& wait={}){
-        if((batch||lost)&&request.find("/localapi/v0/files/")!=request.npos){
-            if(request.starts_with("GET /localapi/v0/files/?")){
-                consume(batch?R"([{"Name":"A/invalid","Size":1},{"Name":"B","Size":1},{"Name":"C","Size":1}])":
-                              R"([{"Name":"uncertain","Size":1}])");
-            }else if(request.starts_with("GET ")){
-                require(length==1);
-                ++reads;
-                if(failRead&&request.find("/files/B ")!=request.npos)throw Error{};
-                consume("x");
-                if(switchDuringRead)switched=true;
-            }else{
-                require(request.starts_with("DELETE ")&&expected==204);
-                ++acks;
-                if(lost||(failAck&&request.find("/files/B ")!=request.npos))throw Error{};
-            }
-            return true;
-        }
-        if(request.starts_with("GET /localapi/v0/files/?")){
+        if(req.find("/localapi/v0/tailnova-inbox")==req.npos)return false;
+        require(req.find("X-TailNova-Account: 123:pc\r\n")!=req.npos&&req.find("X-TailNova-Session: ")!=req.npos);
+        if(req.starts_with("GET /localapi/v0/tailnova-inbox?")){
             require(expected==200);
-            if(!deleted){consume(R"([{"Name":"collected.txt","Size":9}])");return true;}
-            require(bool(wait));wait();throw Error{};
+            auto page=[&](string items){consume("{\"Revision\":1,\"Items\":"+items+",\"Next\":\"\",\"Incomplete\":false}");};
+            if(batch){string out="[";auto add=[&](char id,string_view name){if(gone.contains(token(id)))return;if(out.size()>1)out+=",";out+=entry(name,id,1);};
+                add('b',"B");add('c',"C");if(gone.contains(token('d')))add('e',"uncertain");page(out+"]");return true;}
+            if(lost){require(req.find("waitsec=0 ")!=req.npos||!checkedFailure);checkedFailure=true;page("["+entry("uncertain",'d',1)+"]");return true;}
+            if(switchDuringRead){page("["+entry("switch-file",'f',1)+"]");return true;}
+            if(!deleted){page("["+entry("collected.txt",'a',9)+"]");return true;}
+            if(wait){wait();throw Error{};}page("[]");return true;
         }
-        if(request.starts_with("GET /localapi/v0/files/collected.txt ")){
-            require(expected==200&&length==9&&!deleted);
-            string wire="HTTP/1.0 200 OK\r\nContent-Length: 9\r\n\r\n";
-            wire+=shortBody?"col":"collected";
-            response(wire,expected,consume,length);return true;
+        auto slash=req.find("/tailnova-inbox/");require(slash!=req.npos);
+        auto id=string(req.substr(slash+16,64));require(id.size()==64);
+        if(req.starts_with("GET ")){
+            ++reads;require(expected==200&&!gone.contains(id));
+            if(id==token('a')){
+                require(length==9&&!deleted);string wire="HTTP/1.0 200 OK\r\nContent-Length: 9\r\n\r\n";wire+=shortBody?"col":"collected";
+                response(wire,expected,consume,length);
+            }else{require(length==1);consume("x");if(switchDuringRead)switched=true;}return true;
         }
-        if(request.starts_with("DELETE /localapi/v0/files/collected.txt ")){
-            require(expected==204&&!deleted);deleted=true;return true;
-        }
-        return false;
+        require(req.starts_with("DELETE ")&&expected==204);++acks;
+        if(gone.contains(id))throw LocalStatusError(404);
+        if(failAck)throw Error{};
+        gone.insert(id);if(id==token('a'))deleted=true;
+        if(lost)throw Error{};return true;
     }
 };
-
 }

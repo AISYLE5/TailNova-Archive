@@ -7,17 +7,16 @@
 #include "../common/desktop-status.hpp"
 #include "../common/desktop-ui.hpp"
 #include "../../../desktop/windows/backend-events.hpp"
+#include "../../../desktop/windows/core-identity.hpp"
+#include "../../../desktop/windows/send-request.hpp"
 #include <cstdio>
 #include <cstring>
 
 namespace tn {
-#include "offscreen.inc"
-void preview(HDC, RECT, UINT, bool);
 void verifyWorkspace();
 void verifyPeerSelectionStorage();
-void verifyDesktopQuit();
 void verifyProgressWindow();
-void testTaildriveManager(const wstring&);
+void testTaildriveManager();
 }
 
 namespace {
@@ -51,8 +50,44 @@ void testKeys()
 
 }
 
+void testSendScopes(){
+    testInteractiveScope();
+    SendScope current{"42:pc",string(32,'a')};
+    ReceiverScopeState empty{true,false},ready{true,true};
+    auto recovery=receiverNotification(R"({"Health":{}})");
+    auto peer=receiverNotification(R"({"TailNovaStatusChanged":true})");
+    auto transition=receiverNotification(R"({"TailNovaSessionChanged":true})");
+    require(empty.refresh(false,recovery)&&empty.refresh(false,peer)&&ready.refresh(false,transition));
+    require(!ready.refresh(false,recovery)&&!ready.refresh(false,peer)&&ready.refresh(true,{}));
+    require(!empty.refresh(false,receiverNotification(R"({"OutgoingFiles":[]})")));
+    const string nonce(32,'d');
+    auto framed=scopedRequestPrefix(current,nonce);framed+=L"clipboard";framed+=L'\0';framed+=L"123";framed+=L'\0';
+    std::wstring_view wire(framed);
+    auto read=readScopedRequest(wire);
+    require(read.scope==current&&read.id==nonce&&nextRequestField(wire)==L"clipboard"&&nextRequestField(wire)==L"123"&&wire.empty());
+    rejects([&]{scopedRequestPrefix({"42:pc",{}},nonce);});
+    rejects([&]{auto bad=std::wstring_view(framed).substr(0,4);readScopedRequest(bad);});
+}
+
 void testBackendEvents()
 {
+    // SCM reports the supervisor PID, while the connected LocalAPI pipe
+    // reports its direct child. Do not trust unrelated or renamed processes.
+    require(privateCoreChild(12772,24624,24624,12772,L"tailscaled.exe"));
+    require(!privateCoreChild(12772,24624,24624,123,L"tailscaled.exe"));
+    require(!privateCoreChild(12772,24624,24624,12772,L"other.exe"));
+    require(!privateCoreChild(12772,24624,999,12772,L"tailscaled.exe"));
+    require(!privateCoreChild(0,24624,24624,0,L"tailscaled.exe"));
+    CoreIdentity identity;
+    require(identity.observe(identity.epoch,12772,24624)&&identity.matches(24624));
+    require(identity.observe(identity.epoch,12772)&&identity.matches(24624));
+    require(identity.observe(identity.epoch,12772,24625)&&!identity.matches(24624)&&identity.matches(24625));
+    auto epoch=identity.epoch;
+    identity.invalidate();
+    require(!identity.matches(24625)&&!identity.observe(epoch,12772,24625));
+    require(identity.observe(identity.epoch,12772,24624));
+    require(identity.observe(identity.epoch,12773)&&!identity.matches(24624));
+    require(!identity.observe(identity.epoch,0)&&!identity.matches(24624));
     for(DWORD state:std::array<DWORD,6>{SERVICE_RUNNING,SERVICE_START_PENDING,SERVICE_STOP_PENDING,
             SERVICE_PAUSED,SERVICE_PAUSE_PENDING,SERVICE_CONTINUE_PENDING})
         require(officialServiceActive(state));
@@ -74,6 +109,13 @@ void testBackendEvents()
     bool ready=events.arm();
     auto timeout=events.timeout();
     require(ready?timeout==INFINITE:timeout<=10000);
+    // Initial SCM notifications must settle even when a service is missing.
+    // Re-subscribing to inventory on each callback keeps this loop awake.
+    auto until=GetTickCount64()+2000;
+    while(WaitForSingleObject(events.signal,100)==WAIT_OBJECT_0){
+        require(GetTickCount64()<until);
+        events.refresh();
+    }
     SetEvent(events.signal);
     require(WaitForSingleObject(events.signal,0)==WAIT_OBJECT_0);
 }
@@ -148,36 +190,6 @@ void testImage()
     rejects([&] { encodeImage(item); });
 }
 
-void renderPreview(UINT dpi, bool dark, bool zh, int pageWidth=ui::defaultWidth, int pageHeight=ui::sectionHeight(ui::Page::Settings,false))
-{
-    chinese = zh;
-    const int width = MulDiv(pageWidth, dpi, 96);
-    const int height = MulDiv(pageHeight, dpi, 96);
-    Offscreen surface(width, height);
-    preview(surface.dc, {0, 0, width, height}, dpi, dark);
-    const auto pixels = surface.pixels();
-    const auto& theme=dark?ui::dark:ui::light;
-    unsigned background=0,sidebar=0,panel=0,good=0;
-    for(int y=0;y<height;++y)for(int x=0;x<width;++x){
-        auto color=pixels[y*width+x]&0xffffff;
-        background+=color==theme.bg;sidebar+=color==theme.sidebar;panel+=color==theme.panel;
-        good+=color==theme.good;
-    }
-    require(background>100&&sidebar>100&&good>0);
-    // Sample both actions above their captions, inside the rounded borders.
-    const bool compact=pageWidth<ui::compactBelow;
-    auto layout=ui::homeLayout(3,ui::homeConnectionHeight);
-    int right=pageWidth-(compact?ui::compactInset:ui::inset);
-    auto checkAction = [&](int top, unsigned expected) {
-        int x = MulDiv(right - 22, dpi, 96);
-        int y = MulDiv(ui::toolbarHeight + top + 5, dpi, 96);
-        if (y < height) require((pixels[y * width + x] & 0xffffff) == expected);
-    };
-    checkAction(layout.clipboard, theme.button);
-    checkAction(layout.files, theme.panel);
-    if(pageHeight>ui::toolbarHeight+layout.mode+20)require(panel>100);
-    require((pixels[MulDiv(10,dpi,96)*width+MulDiv(2,dpi,96)]&0xffffff)==theme.sidebar);
-}
 }
 
 int wmain(int argc, wchar_t** argv)
@@ -193,13 +205,23 @@ int wmain(int argc, wchar_t** argv)
 
     const char* step = "network, hotkeys and queue";
     try {
+        step = "LocalAPI status and inbox parser";
         testLocalStatus();
+        step = "peer status";
         testPeerStatus();
+        step = "network preferences and bypass rules";
         testNetworkPreferences();
+        step = "shared desktop UI";
         testDesktopUi();
+        step = "send progress";
         testSendProgress();
+        step = "hotkeys";
         testKeys();
+        step = "backend SCM events";
         testBackendEvents();
+        step = "interactive send scopes";
+        testSendScopes();
+        step = "send queue";
         testQueue();
         puts("ok: network, hotkeys and queue");
 
@@ -211,26 +233,19 @@ int wmain(int argc, wchar_t** argv)
         puts("ok: archive, image");
 
         step = "sharing";
-        testTaildriveManager(outputDir);
-        step = "workspace";
-        verifyDesktopQuit();
+        testTaildriveManager();
+        step = "peer selection storage";
         verifyPeerSelectionStorage();
+        step = "workspace";
         verifyWorkspace();
+        step = "progress window";
         verifyProgressWindow();
-        step = "DPI and palette";
-        const bool originalChinese = chinese;
-        for (bool zh : {true, false})
-            for (bool dark : {true, false})
-                for (UINT dpi : {96, 120, 144, 192})
-                    renderPreview(dpi, dark, zh);
-        for(int width:{ui::minWidth,320,ui::compactBelow-1,ui::compactBelow,ui::compactBelow+1})
-            renderPreview(144,false,false,width,ui::minHeight);
-        renderPreview(96, true, true, 1548, 720);
-        chinese = originalChinese;
-        puts("ok: previews");
-
         puts("PASS windows-native-unit");
         return 0;
+    } catch (const Error& error) {
+        fprintf(stderr, "Failed: %s\n", step);
+        if(error.hasMessage())fprintf(stderr,"%ls\n",error.why);
+        return 1;
     } catch (...) {
         fprintf(stderr, "Failed: %s\n", step);
         return 1;

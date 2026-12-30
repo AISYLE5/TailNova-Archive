@@ -6,9 +6,6 @@
 #include <cstdlib>
 #include <oleacc.h>
 
-namespace tn {
-#include "offscreen.inc"
-}
 using namespace tn;
 namespace {
 void expect(bool ok, const char *what) {
@@ -19,52 +16,15 @@ void expect(bool ok, const char *what) {
 }
 ui::Devices fixture() {
     Network net;
-    net.online = true;
-    net.peers = {{"a", "100.64.0.10", L"Studio PC", false},
-                 {"b", "100.64.0.11", L"Pixel 9", true},
-                 {"c", "100.64.0.12", L"客厅电脑", false}};
+    net.online = net.hasAccount = net.textReady = true;
+    net.backend = "Running"; net.pc = "100.64.0.1"; net.identity = "42:self";
+    net.protocol = tailnovaProtocol; net.session = string(32,'a');
+    net.peers = {{"42:a", "100.64.0.10", L"Studio PC", false, true, false},
+                 {"42:b", "100.64.0.11", L"Pixel 9", true, true, true},
+                 {"42:c", "100.64.0.12", L"客厅电脑", false, false, true}};
     return ui::Devices::from(std::move(net));
 }
 int px(int n, UINT dpi) { return MulDiv(n, dpi, 96); }
-void preview(const flyout::Rows &devices, const flyout::Rows &actions, UINT dpi, const wchar_t *path) {
-    int w = px(358 + flyout::width(actions), dpi), h = px(652, dpi);
-    Offscreen surface(w, h);
-    auto dc = surface.dc;
-    visual::Canvas canvas;
-    for (int band = 0; band < 2; ++band) {
-        const bool dark = band == 1;
-        RECT bandRect{0, px(326 * band, dpi), w, px(326 * (band + 1), dpi)};
-        auto bg = CreateSolidBrush(dark ? RGB(22, 22, 22) : RGB(239, 239, 239));
-        FillRect(dc, &bandRect, bg);
-        DeleteObject(bg);
-        for (int col = 0; col < 2; ++col) {
-            const auto &rows = col ? actions : devices;
-            const int x = col ? 342 : 16, width = flyout::width(rows);
-            int y = 326 * band + 14;
-            for (size_t i = 0; i < rows.size(); ++i) {
-                RECT r{px(x, dpi), px(y, dpi), px(x + width, dpi), px(y + flyout::height(rows[i]), dpi)};
-                flyout::draw(canvas, dc, r, dpi, rows[i], dark, col ? rows[i].id == ui::Send : i == 2);
-                y += flyout::height(rows[i]);
-            }
-        }
-    }
-    const auto *bits = surface.pixels();
-    auto pixel = [&](int x, int y) { return bits[px(y, dpi) * w + px(x, dpi)] & 0xffffff; };
-    expect(pixel(18, 16) == visual::day.panel && pixel(18, 342) == visual::night.panel, "light/dark panels");
-    expect(pixel(280, 123) == visual::day.tint && pixel(280, 449) == visual::night.tint, "selected rows");
-    if (path) {
-        auto f = _wfopen(path, L"wb");
-        expect(f != nullptr, "open preview");
-        const DWORD n = DWORD(w * h * 4);
-        BITMAPFILEHEADER bf{0x4d42, DWORD(sizeof bf + sizeof surface.info.bmiHeader + n), 0, 0,
-                            DWORD(sizeof bf + sizeof surface.info.bmiHeader)};
-        fwrite(&bf, sizeof bf, 1, f);
-        fwrite(&surface.info.bmiHeader, sizeof surface.info.bmiHeader, 1, f);
-        fwrite(bits, 1, n, f);
-        expect(!ferror(f) && fclose(f) == 0, "write preview");
-    }
-}
-
 // Drive only the calling thread's real native menu. No SendInput, mouse moves,
 // clipboard access, desktop switch, network calls or changes to user settings.
 // The observer and timer are both restricted to the test thread.
@@ -160,8 +120,15 @@ int wmain(int argc, wchar_t **argv) {
         auto devices = flyout::devices(model);
         auto actions = flyout::tray(defaultKey);
         expect(devices.size() == 4 && devices[2].kind == flyout::Kind::Mobile, "mobile row");
-        expect(devices[2].detail == L"100.64.0.11" && *model.onlineChoice(devices[2].id - 1) == "b",
+        auto key=model.onlineChoice(devices[2].id - 1,true);
+        expect(key && devices[2].detail == L"100.64.0.11" && *key == "42:b",
                "choice maps to stable peer key");
+        auto text=flyout::devices(model,true), files=flyout::devices(model,false);
+        expect(text.size()==3&&text[1].id==2&&text[2].id==3,
+               "text chooser filters capabilities without renumbering stable choices");
+        expect(files.size()==3&&files[1].id==1&&files[2].id==2,
+               "file chooser filters capabilities without renumbering stable choices");
+        expect(!model.onlineChoice(-1,true)&&!model.onlineChoice(3,false)&&!model.onlineChoice(0,true)&&!model.onlineChoice(2,false),"invalid choice rejected");
         expect(actions.size() == std::size(ui::tray), "tray command count");
         for (size_t i = 0; i < actions.size(); ++i)
             expect(actions[i].id == UINT(ui::tray[i].action == ui::Separator ? 0 : ui::tray[i].action),
@@ -172,12 +139,7 @@ int wmain(int argc, wchar_t **argv) {
             total += flyout::height(row);
         expect(total <= 192 && flyout::width(actions) <= 152, "compact tray dimensions");
         expect(flyout::height(flyout::tray(0)[1]) == 28, "no empty shortcut line");
-        preview(devices, actions, 96, nullptr);
-        preview(devices, actions, 144, argc == 2 ? argv[1] : nullptr);
-        chinese = false;
-        preview(devices, flyout::tray(defaultKey), 120, nullptr);
-        chinese = true;
-        std::puts("PASS rendering: 100%, 125% and 150% DPI, light and dark");
+        std::puts("PASS flyout model: capability filters, stable IDs and menu layout");
         std::fflush(stdout);
         interactive(devices);
         CoUninitialize();

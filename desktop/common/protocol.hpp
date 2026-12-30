@@ -19,6 +19,8 @@ inline bool connecting() { return errno == EINPROGRESS; }
 #endif
 constexpr unsigned listenerRetryMs = 30000;
 constexpr int listenerBacklog = 8;
+constexpr size_t clipboardClientLimit=4;
+constexpr Deadline clipHandshakeMs=2000;
 constexpr Deadline clipTimeoutMs = 12000;
 inline constexpr char readyReply[] = "HTTP/1.1 100 Continue\r\n\r\n";
 inline constexpr char acceptedReply[] = "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -43,17 +45,17 @@ struct Stream {
     void sendAll(string_view data,bool measure=false);
     void fill();
     string header();
-    ClipReceipt sendClipboard(const Peer& peer, const string& text);
+    ClipReceipt sendClipboard(const Peer& peer, const string& text,const string& identity,const string& session);
 };
 
 sockaddr_in address(const string& ip, unsigned short port);
 void bindSocket(SocketId fd, const Adapter& local, unsigned short port);
-ClipReceipt sendConnected(const Adapter& local, const Peer& peer, const string& text, Deadline until,SendProgress* progress=nullptr);
+ClipReceipt sendConnected(const Adapter& local, const Peer& peer, const string& text, Deadline until,SendProgress* progress,const string& identity,const string& session);
 
 // The peer is authorized before accepting its bytes. Retain the receiving
 // account identity so a pending clipboard cannot cross an account switch.
 struct ClipboardMessage {
-    string text,identity;
+    string text,identity,session;
 };
 bool ownsClipboard(const ClipboardMessage& message);
 using ClipboardCommit=std::function<ClipReceipt(ClipboardMessage)>;
@@ -67,6 +69,7 @@ class DeferredClipboard {
 public:
     void put(ClipboardMessage value){std::lock_guard guard(lock);message=std::move(value);}
     void clear(){std::lock_guard guard(lock);message.reset();}
+    bool has(){std::lock_guard guard(lock);return message.has_value();}
     std::optional<ClipboardMessage> take(){std::lock_guard guard(lock);return std::exchange(message,{});}
 };
 

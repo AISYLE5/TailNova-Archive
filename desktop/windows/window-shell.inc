@@ -75,6 +75,7 @@
         labelX=pad+(showRowIcons?(compact?48:54):10);
         dc->SetTransform(D2D1::Matrix3x2F::Translation(origin,float(bar-scroll)));
         if(page==ui::Page::Home)home();
+        else if(bypassOpen)drawBypass();
         else if(page==ui::Page::Network||page==ui::Page::Settings)ui::section(*this,ui::groups(page),compact);
         dc->SetTransform(D2D1::Matrix3x2F::Identity());
         dc->FillRectangle({0,0,float(side),height},paint(c.sidebar));
@@ -87,7 +88,7 @@
         }
         const bool narrow=MulDiv(r.right-r.left,96,dpi)<ui::navCompactBelow;
         const float titleX=narrow?origin+pad:float(side)+56;
-        text(ui::sections[(int)page].get(),{titleX,0,width-(narrow?90:250),float(bar)},c.ink,compact?Heading:Title);
+        text(bypassOpen?tr(L"绕行规则",L"Bypass rules"):ui::sections[(int)page].get(),{titleX,0,width-(narrow?90:250),float(bar)},c.ink,compact?Heading:Title);
         if(FAILED(dc->EndDraw())){dc.Reset();return;}
         int pixels=MulDiv(28,dpi,96);
         if(brandPixels!=pixels){

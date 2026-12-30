@@ -29,7 +29,7 @@ constexpr Icon controlIcon(Control control){
     case Control::AdvertiseRoutes:return Icon::Publish;
     case Control::AdvertiseExit:return Icon::Gateway;
     case Control::AcceptRoutes:return Icon::Accept;
-    case Control::ShieldsUp:return Icon::Shield;
+    case Control::ShieldsUp:case Control::SSH:case Control::WebClient:return Icon::Shield;
     case Control::AdminConsole:return Icon::Admin;
     case Control::DNSConsole:return Icon::DnsConsole;
     case Control::IPv4:return Icon::IPv4;

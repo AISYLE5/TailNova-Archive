@@ -8,8 +8,8 @@
         if(fixture)return;
         netEdit=std::make_shared<EditResult>();
         auto change=ui::setting(control);networkFeedback.begin(change,scope);
-        try{worker([q=netEdit,w=hwnd,change,value,scope]{
-            try{q->model=ui::Devices::from(editNetwork(scope,change,value));}
+        try{worker([q=netEdit,w=hwnd,change,value,scope,session=model.session,expected=model.prefs->bypassRoutes]{
+            try{q->model=ui::Devices::from(editNetwork(scope,change,value,expected,session));}
             catch(const Error& e){q->error=e.why?e.why:tr(L"网络设置未完成。",L"Network setting not completed.");}
             catch(...){q->error=tr(L"网络设置未完成。",L"Network setting not completed.");}
             q->ready=true;PostMessageW(w,WM_APP+6,0,0);
@@ -30,6 +30,7 @@
                     }
                 }
             }
+            if(bypassOpen&&bypassEditor!=-2)finishBypassEdit();
             acceptModel(std::move(result->model));
         }else{
             reload(true,true);notify(result->error.c_str());
@@ -72,14 +73,14 @@
                 if((id.empty()&&prefs.usingExit())||(!id.empty()&&(prefs.exitID!=id||!prefs.autoExit.empty())))
                     startNetworkEdit(control,id,scope);
             }
-        }else if(control==ui::Control::AdvertiseRoutes||control==ui::Control::BypassRoutes){
-            const bool bypass=control==ui::Control::BypassRoutes;
-            auto previous=bypass?*prefs.bypassRoutes:prefs.routes;
-            if(auto edited=editRoutePrompt(hwnd,wide(previous),bypass)){
-                // The editor already normalized the value; revalidation here
-                // preserves the actual network operation's existing contract.
-                auto value=bypass?normalizeBypassRoutes(utf8(*edited)):normalizeSubnetRoutes(utf8(*edited));
-                if(value!=previous)startNetworkEdit(control,value,scope);
+        }else if(control==ui::Control::BypassRoutes){
+            if(model.bypassEditable()){
+                bypassOpen=true;networkScroll=scroll;scroll=0;focus=0;syncBypass();layoutPage(true);
+            }
+        }else if(control==ui::Control::AdvertiseRoutes){
+            if(auto edited=editRoutePrompt(hwnd,wide(prefs.routes))){
+                auto value=normalizeSubnetRoutes(utf8(*edited));
+                if(value!=prefs.routes)startNetworkEdit(control,value,scope);
             }
         }
     }
@@ -107,7 +108,7 @@
         switch(control){
         case ui::Control::ExitNode:exitBounds=action;sub=model.exitLabel();caption=ui::select.get();break;
         case ui::Control::AdvertiseRoutes:sub=model.routeLabel();caption=ui::change.get();break;
-        case ui::Control::BypassRoutes:sub=model.bypassLabel();caption=ui::change.get();enabled=enabled&&model.bypassEditable();break;
+        case ui::Control::BypassRoutes:sub=bypassSummary;caption=tr(L"管理",L"Manage");enabled=enabled&&model.bypassEditable();break;
         case ui::Control::AdminConsole:sub=tr(L"管理 Tailnet 设备与路由",L"Manage tailnet devices and routes");caption=tr(L"打开",L"Open");enabled=true;break;
         case ui::Control::DNSConsole:sub=tr(L"管理 Tailnet DNS",L"Manage tailnet DNS");caption=tr(L"打开",L"Open");enabled=true;break;
         case ui::Control::IPv4:case ui::Control::IPv6:{
@@ -117,7 +118,7 @@
         default:return;
         }
         rowIcon(control,y,spec.height,enabled);
-        if(control<=ui::Control::ShieldsUp)sub=networkFeedback.detail(model,control);
+        if(control<=ui::Control::WebClient&&(control!=ui::Control::BypassRoutes||feedback))sub=networkFeedback.detail(model,control);
         text(spec.label.get(),{labelX,y+4,end,y+27},c.ink,Medium);
         detail({labelX,y+26,end,y+48},sub);
         text(sub,{labelX,y+26,end,y+48},detailColor,Small);

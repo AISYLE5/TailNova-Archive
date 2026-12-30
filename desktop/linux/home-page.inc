@@ -34,7 +34,7 @@ GtkWidget* makeHome(Core& core,GtkWidget* page){
     core.copyStop=copyCommand(ui::copyStopCommand,ui::stopOfficialCommand);
     core.copyStart=copyCommand(ui::copyStartCommand,ui::startCoreCommand);
     gtk_widget_set_visible(core.commandActions,FALSE);gtk_box_append(GTK_BOX(card),core.commandActions);
-    core.heroDot=dot;core.heroSubtitle=subtitle;core.heroDots.push_back(dot);core.heroSubtitles.push_back(subtitle);core.heroWarnings.push_back(warning);
+    core.heroDots.push_back(dot);core.heroSubtitles.push_back(subtitle);core.heroWarnings.push_back(warning);
     gtk_box_append(GTK_BOX(page),card);
     auto* actions=core.homeActions=gtk_box_new(GTK_ORIENTATION_VERTICAL,8);
     gtk_widget_set_margin_top(actions,6);
@@ -45,7 +45,7 @@ GtkWidget* makeHome(Core& core,GtkWidget* page){
     gtk_box_append(GTK_BOX(summary),count);
     gtk_box_append(GTK_BOX(actions),summary);
     auto* send=core.homeSend=button(ui::send.get(),G_CALLBACK(+[](GtkButton*,gpointer p){
-        static_cast<Core*>(p)->requestSend();
+        static_cast<Core*>(p)->requestSend({}, {},true);
     }),&core,"suggested-action");
     buttonIcon(send,ui::Icon::Clipboard);
     gtk_widget_add_css_class(send,"tn-send");
@@ -53,7 +53,7 @@ GtkWidget* makeHome(Core& core,GtkWidget* page){
     gtk_widget_set_valign(send,GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(actions),send);
     auto* files=core.homeFiles=button(ui::sendFilesLabel.get(),G_CALLBACK(+[](GtkButton*,gpointer p){
-        static_cast<Core*>(p)->selectSendFiles();
+        static_cast<Core*>(p)->selectSendFiles(true);
     }),&core,"tn-files");
     buttonIcon(files,ui::Icon::File);
     gtk_widget_set_size_request(files,-1,ui::homeQuickHeight);
@@ -158,7 +158,7 @@ void updateHome(Core& c){
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(checked?c.checkedMode:c.chooseMode),TRUE);
     bool canSend=checked?c.model.state==ui::State::Connected:c.model.available();
     gtk_widget_set_sensitive(c.homeSend,canSend);
-    gtk_widget_set_sensitive(c.homeFiles,canSend);
+    gtk_widget_set_sensitive(c.homeFiles,checked?c.model.state==ui::State::Connected:c.model.available(false));
     gtk_label_set_text(GTK_LABEL(c.modeHint),ui::modeHint(checked,c.compactLayout));
     auto totals=c.model.onlineSummary();
     gtk_label_set_text(GTK_LABEL(c.heroCounts.front()),totals.c_str());
@@ -175,23 +175,23 @@ void updateHome(Core& c){
         const auto& d=*c.model.device(i);
         auto [it,created]=c.homePeerRows.try_emplace(d.key);
         if(created)it->second=makePeer(c,d.key);
-        auto [row,peerSwitch,icon]=it->second;
-        setIcon(icon,ui::deviceIcon(d.mobile));
-        if(d.online)gtk_widget_remove_css_class(icon,"offline");
-        else gtk_widget_add_css_class(icon,"offline");
+        auto& widget=it->second;auto row=widget.row,peerSwitch=widget.peerSwitch,icon=widget.icon;
         if(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row),"tn-order"))!=i+1){
             g_object_set_data(G_OBJECT(row),"tn-order",GINT_TO_POINTER(i+1));
             reordered|=!created;
         }
         if(created)gtk_list_box_append(list,row);
-        const char* state=d.online?ui::onlineLabel.get():ui::offlineLabel.get();
-        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row),d.name.empty()?d.label.c_str():d.name.c_str());
-        const auto subtitle=string(state)+"    "+d.address;
-        adw_action_row_set_subtitle(ADW_ACTION_ROW(row),subtitle.c_str());
-        const auto desc=d.label+" · "+state;
-        if(g_strcmp0(gtk_widget_get_tooltip_text(row),desc.c_str())){
+        if(!widget.shown||*widget.shown!=d){
+            if(!widget.shown||widget.shown->mobile!=d.mobile)setIcon(icon,ui::deviceIcon(d.mobile));
+            if(d.online)gtk_widget_remove_css_class(icon,"offline");else gtk_widget_add_css_class(icon,"offline");
+            adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row),d.label.c_str());
+            const auto state=d.capabilityLabel();
+            adw_action_row_set_subtitle(ADW_ACTION_ROW(row),state.c_str());
+            const auto desc=d.fullLabel();
             gtk_widget_set_tooltip_text(row,desc.c_str());
+            gtk_accessible_update_property(GTK_ACCESSIBLE(row),GTK_ACCESSIBLE_PROPERTY_DESCRIPTION,state.c_str(),-1);
             gtk_accessible_update_property(GTK_ACCESSIBLE(peerSwitch),GTK_ACCESSIBLE_PROPERTY_LABEL,desc.c_str(),-1);
+            widget.shown=d;
         }
         if(created||gtk_widget_get_visible(peerSwitch)!=checked){
             if(!checked&&gtk_widget_has_focus(peerSwitch))gtk_widget_grab_focus(c.chooseMode);
@@ -200,7 +200,8 @@ void updateHome(Core& c){
             gtk_widget_set_focusable(row,checked);
             gtk_widget_set_visible(peerSwitch,checked);
         }
-        gtk_switch_set_active(GTK_SWITCH(peerSwitch),containsPeerKey(c.settings.selectedPeers,d.key));
+        bool selected=containsPeerKey(c.settings.selectedPeers,d.key);
+        if(gtk_switch_get_active(GTK_SWITCH(peerSwitch))!=selected)gtk_switch_set_active(GTK_SWITCH(peerSwitch),selected);
     }
     if(c.homePeerRows.size()>size_t(c.model.totalCount())){
         std::erase_if(c.homePeerRows,[&](const auto& entry){

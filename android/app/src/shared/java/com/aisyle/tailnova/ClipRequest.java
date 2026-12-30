@@ -12,15 +12,36 @@ final class ClipRequest {
 	final String id, target, text;
 
 	ClipRequest(String id, String target, String text) throws IOException {
-		if (!id.matches("[0-9a-f]{32}") || !target.matches("[A-Za-z0-9_-]{1,96}")
+		if (!id.matches("[0-9a-f]{32}") || !validTarget(target)
 				|| !validText(text)) throw new IOException();
 		this.id = id;
 		this.target = target;
 		this.text = text;
 	}
 
-	static boolean clipboardPeer(String os) {
-		return "windows".equalsIgnoreCase(os) || "linux".equalsIgnoreCase(os) || "android".equalsIgnoreCase(os);
+	/** Canonical owner:node identities; no address/hostname fallback. */
+	static boolean validKey(String key) {
+		if (key == null || !key.matches("[1-9][0-9]{0,19}:[A-Za-z0-9_-]{1,96}")) return false;
+		int colon = key.indexOf(':');
+		if (colon < 20) return true;
+		return key.substring(0, colon).compareTo("18446744073709551615") <= 0;
+	}
+
+	static boolean validSession(String session) {
+		return session != null && session.matches("[0-9a-f]{32}");
+	}
+
+	static boolean validTarget(String target) {
+		if (target == null || target.length() > 268) return false;
+		int first = target.indexOf('|'), second = target.indexOf('|', first + 1);
+		return first == 32 && second > first && validSession(target.substring(0, first))
+				&& validKey(target.substring(first + 1, second)) && validKey(target.substring(second + 1));
+	}
+
+	static String target(String session, String account, String peer) {
+		if (!validSession(session) || !validKey(account) || !validKey(peer))
+			throw new IllegalArgumentException("invalid session or peer identity");
+		return session + "|" + account + "|" + peer;
 	}
 
 	static String newId() { return UUID.randomUUID().toString().replace("-", ""); }

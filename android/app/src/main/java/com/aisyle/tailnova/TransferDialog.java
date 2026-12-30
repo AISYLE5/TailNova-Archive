@@ -16,11 +16,12 @@ import android.widget.TextView;
 final class TransferDialog {
 	private final Activity a;
 	private final Sheet sheet;
-	private final TextView title, sub, detail, bytes, cancel;
+	private final TextView title, sub, detail, bytes, cancel, minimize, recipientCancel;
+	private final SendService.Job job;
 	private final ProgressBar bar;
 
 	TransferDialog(Activity a, SendService.Job job, Runnable background) {
-		this.a = a;
+		this.a = a; this.job = job;
 		sheet = Sheet.card(a);
 		LinearLayout column = new LinearLayout(a);
 		column.setOrientation(LinearLayout.VERTICAL);
@@ -48,12 +49,25 @@ final class TransferDialog {
 		cancel = button(R.string.send_cancel);
 		cancel.setOnClickListener(v -> job.requestCancel());
 		buttons.addView(cancel, new LinearLayout.LayoutParams(0, -1, 1));
-		TextView minimize = button(R.string.send_background);
+		minimize = button(R.string.send_background);
 		minimize.setOnClickListener(v -> background.run());
 		LinearLayout.LayoutParams secondary = new LinearLayout.LayoutParams(0, -1, 1);
 		secondary.setMarginStart(dp(8));
 		buttons.addView(minimize, secondary);
 		column.addView(buttons, buttonParams());
+		recipientCancel = button(R.string.send_cancel_recipient);
+		recipientCancel.setOnClickListener(v -> {
+			java.util.List<SendService.Recipient> recipients = job.cancellableRecipients();
+			if (recipients.isEmpty()) return;
+			String[] labels = new String[recipients.size()];
+			for (int i = 0; i < labels.length; i++) {
+				SendService.Recipient target = recipients.get(i);
+				labels[i] = target.label + " · " + target.token.substring(target.token.lastIndexOf('|') + 1);
+			}
+			Sheet.choice(a, a.getString(R.string.send_cancel_recipient), labels, -1,
+					i -> job.cancelRecipient(recipients.get(i)));
+		});
+		column.addView(recipientCancel, buttonParams());
 		sheet.add(column);
 		sheet.locked().show();
 	}
@@ -97,12 +111,17 @@ final class TransferDialog {
 		MainActivity.setText(title, a.getString(state.heading));
 		MainActivity.setText(sub, state.label);
 		MainActivity.setText(detail, state.detail == null ? "" : state.detail);
-		bar.setIndeterminate(state.total < 0);
-		if (state.total >= 0) bar.setProgress(state.percent());
+		bar.setIndeterminate(!state.finished && state.total < 0);
+		if (state.finished) bar.setProgress(state.success ? 100 : 0);
+		else if (state.total >= 0) bar.setProgress(state.percent());
+		sub.setSingleLine(!state.finished);
+		if (state.finished) sub.setMaxLines(3);
 		bytes.setVisibility(state.recipients ? View.GONE : View.VISIBLE);
 		MainActivity.setText(bytes, state.byteLine(a));
-		cancel.setEnabled(state.heading != R.string.send_cancelling);
+		cancel.setEnabled(!state.finished && state.heading != R.string.send_cancelling);
+		minimize.setText(state.finished ? R.string.done : R.string.send_background);
 		cancel.setAlpha(cancel.isEnabled() ? 1f : 0.55f);
+		recipientCancel.setVisibility(!state.finished && job.recipients > 1 && !job.cancellableRecipients().isEmpty() ? View.VISIBLE : View.GONE);
 	}
 
 	void dismiss() {

@@ -34,7 +34,7 @@ struct GtkView {
                 }else{
                     bool routes=control==ui::Control::AdvertiseRoutes||control==ui::Control::BypassRoutes;
                     bool copy=control==ui::Control::IPv4||control==ui::Control::IPv6;
-                    auto caption=routes?ui::change.get():copy?tr("复制","Copy"):tr("打开","Open");
+                    auto caption=control==ui::Control::BypassRoutes?tr("管理","Manage"):routes?ui::change.get():copy?tr("复制","Copy"):tr("打开","Open");
                     action=button(caption,G_CALLBACK(onNetworkAction),&core);
                     if(copy)gtk_widget_add_css_class(action,"tn-quiet");
                     g_object_set_data(G_OBJECT(action),"tn-network-control",GINT_TO_POINTER(int(control)));

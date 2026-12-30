@@ -53,10 +53,10 @@ final class Api {
 	}
 
 	private static JSONObject call(long timeoutMs, String... args) throws Exception {
-		return parseObject(callRaw(timeoutMs, args));
+		return parseObject(callRaw(timeoutMs, args), false);
 	}
 
-	static JSONObject parseObject(String out) throws Exception {
+	private static JSONObject parseObject(String out, boolean status) throws Exception {
 		int i = out.indexOf('{');
 		if (i < 0) {
 			// The command ran, so root works. Something else is wrong, and
@@ -72,49 +72,74 @@ final class Api {
 		if (!o.optBoolean("ok", false)) {
 			throw new IllegalStateException(o.optString("error", "unknown error"));
 		}
-		if (o.has("bridge") && !"TailNova-ABI-1".equals(o.optString("abi")))
+		if ((status || o.has("bridge")) && !validStatusProtocol(o.opt("bridge"), o.opt("abi"), o.opt("protocol")))
 			throw new ApiBroken("incompatible TailNova core");
 		return o;
 	}
 
-	static void setReceiveDir(String path) throws Exception {
-		call("receive-dir", path);
+	static JSONObject parseStatus(String out) throws Exception {
+		return parseObject(out, true);
+	}
+
+	static boolean validStatusProtocol(Object bridge, Object abi, Object protocol) {
+		return bridge instanceof Boolean && "TailNova-ABI-1".equals(abi) && Integer.valueOf(1).equals(protocol);
+	}
+
+	static boolean supportsNetworkCapability(JSONObject status, String capability) {
+		if (capability == null) return true;
+		JSONObject capabilities = status == null ? null : status.optJSONObject("networkCapabilities");
+		return capabilities != null && Boolean.TRUE.equals(capabilities.opt(capability));
+	}
+
+	static String receiveDir() throws Exception {
+		return call("receive-dir").getString("receiveDir");
+	}
+
+	static String setReceiveDir(String path) throws Exception {
+		return call("receive-dir", path).getString("receiveDir");
 	}
 
 	static JSONObject bypass() throws Exception {
-		return parseObject(callRaw(DEFAULT_TIMEOUT_MS, "bypass"));
+		return call("bypass");
 	}
 
-	static JSONObject saveBypass(String config, String expected) throws Exception {
-		return parseObject(callRaw(DEFAULT_TIMEOUT_MS, "bypass", config, expected));
+	static JSONObject bypassInterfaces() throws Exception {
+		return call("bypass", "interfaces");
+	}
+
+	static JSONObject saveBypass(String config, String expected, String scope, String session) throws Exception {
+		return call("bypass", config, expected, scope, session);
 	}
 
 	static final class Peer {
-		final String id;
-		final String name;
-		final String ip;
-		final String os;
-		final boolean online;
-		final String lastSeen, link, relay;
+		final String id, key, name, ip, os;
+		final boolean online, file, text;
+		final int fileReason;
+		final String textReason, lastSeen;
 
 		boolean sameAs(Peer p) {
-			return p != null && id.equals(p.id) && name.equals(p.name) && ip.equals(p.ip)
-					&& os.equals(p.os) && online == p.online && lastSeen.equals(p.lastSeen)
-					&& link.equals(p.link) && relay.equals(p.relay);
+			return p != null && id.equals(p.id) && key.equals(p.key) && name.equals(p.name) && ip.equals(p.ip)
+					&& os.equals(p.os) && online == p.online && file == p.file && text == p.text
+					&& fileReason == p.fileReason && textReason.equals(p.textReason) && lastSeen.equals(p.lastSeen);
 		}
 
-		Peer(String id, String name, String ip, String os, boolean online,
-				String lastSeen, String relay, String link) {
+		Peer(String id, String key, String name, String ip, String os, boolean online,
+				boolean file, boolean text, int fileReason, String textReason, String lastSeen) {
 			this.id = id;
+			this.key = ClipRequest.validKey(key) && key.endsWith(":" + id) ? key : "";
 			this.name = name;
 			this.ip = ip;
 			this.os = os;
 			this.online = online;
+			this.file = file && online && !this.key.isEmpty();
+			this.text = text && online && !this.key.isEmpty();
+			this.fileReason = fileReason;
+			this.textReason = textReason;
 			this.lastSeen = lastSeen;
-			this.relay = relay;
-			this.link = link;
 		}
 	}
+
+	static JSONObject status() throws Exception { return parseStatus(statusDocument()); }
 
 	static String statusDocument() throws Exception {
 		return callRaw(DEFAULT_TIMEOUT_MS, "status");
@@ -134,23 +159,23 @@ final class Api {
 			JSONArray ips = p.optJSONArray("ips");
 			String ip = ips != null && ips.length() > 0 ? ips.optString(0) : "";
 			out.add(new Peer(
-					p.isNull("id") ? "" : p.optString("id"),
+					p.isNull("id") ? "" : p.optString("id"), p.optString("key"),
 					p.optString("host", ip.isEmpty() ? "peer" : ip),
 					ip,
 					p.optString("os", ""),
-					p.optBoolean("online", false),
-					p.optString("lastSeen", ""),
-					p.optString("relay", ""), p.optString("link", "unknown")));
+					p.optBoolean("online", false), p.optBoolean("file"), p.optBoolean("text"),
+					p.optInt("fileReason", -1), p.optString("textReason"), p.optString("lastSeen", "")));
 		}
 		return out;
 	}
 
-	static Peer resolve(List<Peer> peers, String id) {
-		if (!id.isEmpty()) {
-			for (Peer p : peers)
-				if (id.equals(p.id) && p.online && !p.ip.isEmpty()) return p;
-		}
-		throw new IllegalStateException("invalid peer: " + id);
+	/** Shared UI/send lookup: ambiguous or invalid identities are not selectable. */
+	static java.util.Map<String, Peer> peerIndex(List<Peer> peers) {
+		java.util.Map<String, Peer> index = new java.util.HashMap<>();
+		for (Peer p : peers)
+			if (!p.key.isEmpty()) index.put(p.key, index.containsKey(p.key) ? null : p);
+		index.values().removeIf(java.util.Objects::isNull);
+		return index;
 	}
 
 	static void adbWireless(boolean on) throws Exception {
@@ -176,13 +201,14 @@ final class Api {
 	static final long SEND_LIMIT_MS = 86_430_000L;
 
 	/** Apply a preference. Returns the refreshed status document. */
-	static JSONObject set(String key, String value) throws Exception {
-		return call("set", key, value);
+	static JSONObject set(String key, String value, String account, String session) throws Exception {
+		if (!ClipRequest.validKey(account) || !ClipRequest.validSession(session)) throw new IllegalArgumentException("invalid account or session");
+		return parseStatus(callRaw(DEFAULT_TIMEOUT_MS, "set", key, value, account, session));
 	}
 
 	/** start | stop | restart | status */
 	static JSONObject service(String action) throws Exception {
-		return call(120_000, "service", action);
+		return parseStatus(callRaw(120_000, "service", action));
 	}
 
 	/**
@@ -200,8 +226,9 @@ final class Api {
 		return call("login");
 	}
 
-	static JSONObject logout() throws Exception {
-		return call("logout");
+	static JSONObject logout(String account, String session) throws Exception {
+		if (!ClipRequest.validKey(account) || !ClipRequest.validSession(session)) throw new IllegalArgumentException("invalid account or session");
+		return parseStatus(callRaw(DEFAULT_TIMEOUT_MS, "logout", account, session));
 	}
 
 }

@@ -12,29 +12,49 @@
 #include "process.hpp"
 #include "transport.hpp"
 #include "../common/ui.hpp"
+#include "../common/status-events.hpp"
 #include <wtsapi32.h>
 #include <shobjidl.h>
 #include <optional>
+#include <deque>
+#include <algorithm>
+#include <charconv>
 
 namespace tn {
-static void enqueue(Payload item,HWND owner,SendMode mode,const PeerKeys& selection);
+static void enqueue(Payload item,HWND owner,SendMode mode,const PeerKeys& selection,const string& identity,const string& session,const ui::Devices& model,uint64_t epoch);
 namespace {
 SendQueue& queue() {static SendQueue pending;return pending;}
 Handle reading;
 std::optional<Payload> captured;
 HWND readingOwner=nullptr;
 PeerKeys readingSelection;
+string readingIdentity,readingSession;
+ui::Devices readingModel;
+enum class ReadAction { Clipboard,Files,Enqueued };
+ReadAction readingAction=ReadAction::Clipboard;
+std::atomic_uint64_t desktopEpoch{0};uint64_t readingEpoch=0;
+struct ExternalFiles {Payload payload;string identity,session;SendMode mode;PeerKeys selection;uint64_t epoch=0;};
+std::deque<string> recentRequests;
+std::deque<uint64_t> recentClipRequests;
+std::optional<ExternalFiles> externalFiles;
+constexpr ULONG_PTR externalFilesTag=0x544e4630+tailnovaProtocol; // TNF1
+constexpr ULONG_PTR interactiveSendTag=0x544e4930+tailnovaProtocol; // TNI1
+HANDLE coreRebind=nullptr,fileRebind=nullptr,driveChanged=nullptr;
+bool chooseFilesInteractive(const SendScope& expected={});
 SendMode readingMode=SendMode::ChooseEachTime;
-bool choosingFiles=false;
-IFileOpenDialog* activeFileDialog=nullptr;
-void cancelFileDialog(){if(activeFileDialog)activeFileDialog->Close(HRESULT_FROM_WIN32(ERROR_CANCELLED));}
+std::atomic<HWND> activeFileWindow=nullptr,activeRecipientWindow=nullptr;
+void cancelFileDialog(){
+    if(auto hwnd=activeFileWindow.load())PostMessageW(hwnd,WM_CLOSE,0,0);
+    if(auto hwnd=activeRecipientWindow.load())PostMessageW(hwnd,flyout::refreshMessage,0,0);
+}
 ProgressWindow* receiverProgress=nullptr;
 bool send(Job& job) {
     try{
         if(job.allCancelled())return false;
         auto& item=job.item;
         require(unlocked());
-        if(!item.png.empty()||item.bitmap)encodeImage(item); // one captured image for every recipient
+        require(validPeerKey(job.identity)&&([&]{auto n=identityStatus();return n.identity==job.identity&&n.session==job.session&&n.protocol==tailnovaProtocol;})(), tr(L"账号已切换，任务未发送。",L"Account changed. Job was not sent."));
+        if(!item.validatedImage&&(!item.png.empty()||item.bitmap))encodeImage(item); // one captured image for every recipient
         return job.deliver();
     }catch(const Error& e){
         job.failAll(e.hasMessage()?e.why:ui::transferFailed.get());
@@ -65,22 +85,58 @@ bool hasRecipientSelection(SendMode mode,const PeerKeys& selection,const std::fu
     if(missing)missing();else notify(ui::noCheckedRecipients.get());
     return false;
 }
+// Pin the scope cached at the actual trigger (and, for the GUI, the scope
+// displayed at that click). Only an explicitly unbound trigger may discover
+// the current authenticated session when the lease has not populated it.
+void confirmInteractiveScope(const SendScope& cached,const SendScope& expected){
+    auto lockedSession=tr(L"桌面会话已锁定或切换，请解锁后重试。",L"Desktop session locked or changed. Unlock and try again.");
+    require(unlocked()&&readingEpoch==desktopEpoch.load(),lockedSession);
+    Network now;
+    try{now=identityStatus();}
+    catch(const Error& e){
+        if(e.hasMessage())throw;
+        throw Error{tr(L"无法读取 TailNova 核心状态，请重试。",L"Unable to read TailNova core status. Try again.")};
+    }
+    auto scope=sendScope(now,cached,expected);
+    auto current=accountScope(now);
+    if(!scope&&validScope(current)&&!emptyScope(cached)&&cached!=current&&coreRebind)SetEvent(coreRebind);
+    require(scope.has_value(),tr(L"连接、账号或会话已变化，请重试。",L"Connection, account or session changed. Try again."));
+    require(unlocked()&&readingEpoch==desktopEpoch.load(),lockedSession);
+    readingIdentity=std::move(scope->first);readingSession=std::move(scope->second);
+}
 // Start reading on the hotkey, not after the device picker closes. Only the
 // worker writes captured, and the receiver reads it after the thread signals.
 bool beginClipboardCapture(HWND owner,DWORD sequence,SendMode mode,PeerKeys selection,
-                           std::function<Payload()> capture,const std::function<void()>& missing={}){
-    if(reading||choosingFiles)return false;
-    if(!hasRecipientSelection(mode,selection,missing))return true;
+                           std::function<Payload()> capture,const std::function<void()>& missing={},
+                           bool resolveScope=false,const SendScope& expected={}){
+    if(reading||externalFiles)return false;
+    if(!resolveScope&&!hasRecipientSelection(mode,selection,missing))return true;
     try {
         readingOwner=owner;
-        readingMode=mode;readingSelection=std::move(selection);
-        reading=worker([sequence,capture=std::move(capture)]{
+        readingMode=mode;readingSelection=std::move(selection);readingIdentity.clear();readingSession.clear();
+        readingAction=ReadAction::Clipboard;readingEpoch=desktopEpoch.load();
+        auto cached=resolveScope?receiverScope():SendScope{};
+        reading=worker([sequence,capture=std::move(capture),resolveScope,cached=std::move(cached),expected]{
             try {
                 check(OleInitialize(nullptr));
                 Finally ole{[]{OleUninitialize();}};
-                if (sequence && sequence!=GetClipboardSequenceNumber())
-                    throw Error{tr(L"剪贴板已更改，本次未发送。请重新复制后再试。",L"Clipboard changed. Nothing was sent. Copy the item again.")};
-                captured.emplace(capture());
+                auto clipboardChanged=tr(L"剪贴板已更改，本次未发送。请重新复制后再试。",L"Clipboard changed. Nothing was sent. Copy the item again.");
+                require(!sequence||sequence==GetClipboardSequenceNumber(),clipboardChanged);
+                if(resolveScope){
+                    require(sequence!=0,clipboardChanged);
+                    confirmInteractiveScope(cached,expected);
+                    readingSelection=selectedPeers(readingIdentity);
+                    if(!hasRecipientSelection(readingMode,readingSelection))return;
+                    require(sequence==GetClipboardSequenceNumber(),clipboardChanged);
+                    require(unlocked()&&readingEpoch==desktopEpoch.load());
+                }
+                auto payload=capture();
+                if(resolveScope){
+                    require(sequence==GetClipboardSequenceNumber(),clipboardChanged);
+                    require(unlocked()&&readingEpoch==desktopEpoch.load());
+                    readingModel=ui::Devices::load();require(readingModel.protocol==tailnovaProtocol&&readingModel.identity==readingIdentity&&readingModel.session==readingSession);
+                }
+                captured.emplace(std::move(payload));
             } catch (Error& e) {
                 if (!stopped()) notify(e.why?e.why:tr(L"无法读取剪贴板。",L"Cannot read the clipboard."));
             } catch (...) { if (!stopped()) notify(nullptr); }
@@ -96,40 +152,99 @@ bool readyToSend(){
     locked=!sessionAvailable();
     return unlocked();
 }
-bool sendClipboardInteractive(HWND owner,DWORD requestedSequence=0) {
+bool sendClipboardInteractive(HWND owner,std::optional<DWORD> requestedSequence={},const SendScope& expected={}) {
     if(!readyToSend())return false;
-    try{return beginClipboardCapture(owner,requestedSequence?requestedSequence:GetClipboardSequenceNumber(),
-        sendMode(),selectedPeers(),[]{return captureClipboardPayload();});}
+    try{
+        auto sequence=requestedSequence.value_or(0);
+        if(!requestedSequence)sequence=GetClipboardSequenceNumber();
+        if(!sequence)return false;
+        return beginClipboardCapture(owner,sequence,sendMode(),{},[]{return captureClipboardBounded();},{},true,expected);
+    }
     catch(...){return false;}
 }
-string chooseRecipient(HWND owner){
-    auto model=ui::Devices::load();
-    if(!model.available()){notify(model.unavailableReason());return {};}
+string chooseRecipient(HWND owner,const ui::Devices& model,bool isText){
+    if(!model.available(isText)){notify(model.unavailableReason());return {};}
+    struct Feed {
+        Handle cancel{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
+        std::mutex lock;HWND host=nullptr;bool invalid=false;
+    };
+    auto feed=std::make_shared<Feed>();
+    // USER32 popup rows stay immutable while mouse/keyboard selection is
+    // underway. Session changes close the menu; peer changes are checked
+    // against the clicked stable ID before creating any transfer.
+    if(feed->cancel)try{worker([feed,id=model.identity,session=model.session]{
+        watchStatusEvents(feed->cancel,[&](StatusEvent event,bool){
+            if(event==StatusEvent::Changed||WaitForSingleObject(feed->cancel,0)!=WAIT_TIMEOUT)return;
+            bool same=false;
+            if(event!=StatusEvent::Disconnected)try{
+                auto n=identityStatus();same=n.protocol==tailnovaProtocol&&n.online&&n.identity==id&&n.session==session;
+            }catch(...){}
+            if(same)return;
+            std::lock_guard guard(feed->lock);feed->invalid=true;
+            if(feed->host)PostMessageW(feed->host,flyout::refreshMessage,0,0);
+        });
+    });}catch(...){}
+    Finally cancel{[&]{if(feed->cancel)SetEvent(feed->cancel);}};
     POINT pt{};GetCursorPos(&pt);
-    int choice=flyout::show(owner,pt,flyout::devices(model));
-    if(auto key=model.onlineChoice(choice-1))return *key;
+    int choice=flyout::show(owner,pt,flyout::devices(model,isText),[feed](HWND hwnd){
+        std::lock_guard guard(feed->lock);feed->host=hwnd;activeRecipientWindow=hwnd;
+        if(hwnd&&(feed->invalid||!unlocked()||stopped()))PostMessageW(hwnd,flyout::refreshMessage,0,0);
+    });
+    if(!choice||!unlocked())return {};
+    {std::lock_guard guard(feed->lock);if(feed->invalid)return {};}
+    if(auto key=model.onlineChoice(choice-1,isText))try{
+        auto n=peerStatus(*key,false,nowMs()+5000);
+        if(n.protocol==tailnovaProtocol&&n.identity==model.identity&&n.session==model.session&&
+            (isText?n.find(*key):n.findFile(*key)))return *key;
+    }catch(...){}
+    notify(tr(L"该设备或账号已改变，请重新选择。",L"That device or account changed. Choose again."));
     return {};
 }
-// Each action snapshots its mode and remembered keys. ChooseEachTime ignores
-// every remembered recipient and uses one explicitly chosen temporary key;
-// Checked mode never opens a chooser or substitutes another recipient.
+
 std::optional<Job> recipientJob(Payload item,HWND owner,SendMode mode,PeerKeys selected,
                                 ProgressWindow* progress,const std::function<string()>& choose={},
-                                const std::function<void()>& missing={}){
+                                const std::function<void()>& missing={},const string& identity={},const string& session={},const ui::Devices* snapshot=nullptr){
     if(!hasRecipientSelection(mode,selected,missing))return {};
-    return selectRecipientJob(std::move(item),mode,std::move(selected),
-        [&]{return choose?choose():chooseRecipient(owner);},
+    // The injected chooser is used by the native isolated fixture, not by any
+    // production caller. Live sends always use the authoritative peer model.
+    auto model=snapshot?*snapshot:ui::Devices{};
+    if(!choose){
+        require(model.protocol==tailnovaProtocol&&validSession(session)&&model.session==session&&!model.identity.empty()&&model.identity==identity,tr(L"账号已切换，任务未发送。",L"Account changed. Job was not sent."));
+        if(mode==SendMode::Checked){auto count=selected.size();selected=model.onlineSelection(selected,item.isText());
+            if(!selected.empty()&&selected.size()!=count)notify(tr(L"部分勾选设备离线或不支持此内容，已跳过。",L"Some selected devices are offline or do not support this content and were skipped."));}
+        if(mode==SendMode::Checked&&selected.empty()){
+            notify(tr(L"勾选的设备均无法接收此内容。",L"No selected device can receive this payload."));return {};
+        }
+    }
+    bool isText=item.isText();
+    auto job=selectRecipientJob(std::move(item),mode,std::move(selected),
+        [&]{return choose?choose():chooseRecipient(owner,model,isText);},
         [&](const Payload& payload,Recipient& recipient){
             if(progress){
                 recipient.progress=progress->add(payload);
                 recipient.progress->target(wide(recipient.key));
             }
         });
+    if(job){job->identity=identity;job->session=session;}
+    return job;
+}
+bool prepareFiles(ExternalFiles request,HWND owner){
+    if(reading||!unlocked()||request.epoch!=desktopEpoch.load())return false;
+    readingIdentity=request.identity;readingSession=request.session;readingMode=request.mode;readingOwner=owner;
+    readingSelection=std::move(request.selection);readingAction=ReadAction::Files;readingEpoch=request.epoch;
+    try{
+        auto item=std::make_shared<Payload>(std::move(request.payload));
+        reading=worker([item]{
+            try{readingModel=ui::Devices::load();
+                require(readingModel.protocol==tailnovaProtocol&&readingModel.identity==readingIdentity&&readingModel.session==readingSession&&validSession(readingSession));
+                captured.emplace(std::move(*item));
+            }catch(...){if(!stopped())notify(tr(L"账号或会话已切换，任务未发送。",L"Account or session changed. Job was not sent."));}
+        });return true;
+    }catch(...){return false;}
 }
 constexpr UINT trayMessage=WM_APP+6;
 constexpr UINT_PTR sessionRetryTimer=72;
 std::atomic_bool sessionNotifications=false;
-HANDLE coreRebind=nullptr,fileRebind=nullptr,driveChanged=nullptr;
 std::atomic_bool coreAttached=false;
 Backend lastBackend=Backend::Unavailable;
 std::optional<bool> lastConflict;
@@ -178,11 +293,10 @@ public:
         }catch(...){fail();}
     }
 };
-void backendChanged(HWND hwnd){
-    Backend current=Backend::Unavailable;
-    try{current=activeBackend();}catch(...){}
-    bool conflict=false;
-    try{conflict=officialServiceConflict();}catch(...){}
+struct BackendSnapshot{Backend current=Backend::Unavailable;bool conflict=false;};
+bool backendReading=false,backendAgain=false;
+void applyBackendSnapshot(HWND hwnd,const BackendSnapshot& snapshot){
+    auto current=snapshot.current;bool conflict=snapshot.conflict;
     if(!lastConflict.has_value()||*lastConflict!=conflict){
         lastConflict=conflict;
         if(auto gui=FindWindowW(L"TailNova.UI",nullptr))PostMessageW(gui,conflictChangedMessage,conflict,0);
@@ -195,11 +309,24 @@ void backendChanged(HWND hwnd){
         if(coreRebind)SetEvent(coreRebind);
         if(fileRebind)SetEvent(fileRebind);
         if(driveChanged)SetEvent(driveChanged);
-        auto changed=reinterpret_cast<HANDLE>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
-        if(changed)SetEvent(changed);
         if(auto gui=FindWindowW(L"TailNova.UI",nullptr))PostMessageW(gui,backendChangedMessage,0,0);
     }else if(current!=Backend::Unavailable&&!coreAttached.load()&&coreRebind)SetEvent(coreRebind);
+    // A same-state SCM notification still invalidates its verified PID until
+    // this snapshot finishes; allow the listener to rebind that gap.
+    auto changed=reinterpret_cast<HANDLE>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
+    if(changed)SetEvent(changed);
 }
+void backendChanged(HWND hwnd){
+    if(backendReading){backendAgain=true;return;}
+    backendReading=true;
+    try{worker([hwnd]{
+        auto result=std::make_unique<BackendSnapshot>();
+        try{result->current=activeBackend();}catch(...){}
+        try{result->conflict=officialServiceConflict();}catch(...){}
+        if(PostMessageW(hwnd,WM_APP+12,0,reinterpret_cast<LPARAM>(result.get())))result.release();
+    });}catch(...){backendReading=false;}
+}
+
 void registerSession(HWND hwnd){
     if(WTSRegisterSessionNotification(hwnd,NOTIFY_FOR_THIS_SESSION)){
         sessionNotifications=true;locked=!sessionAvailable();KillTimer(hwnd,sessionRetryTimer);
@@ -237,15 +364,25 @@ LRESULT CALLBACK messages(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     case setupQuitMessage: cancelFileDialog();if(stopping)SetEvent(stopping); return 1;
     case WM_WTSSESSION_CHANGE:
-        if (wp==WTS_SESSION_LOCK || wp==WTS_CONSOLE_DISCONNECT || wp==WTS_REMOTE_DISCONNECT)
-            {locked=true;cancelFileDialog();}
-        else if (wp==WTS_SESSION_UNLOCK || wp==WTS_CONSOLE_CONNECT || wp==WTS_REMOTE_CONNECT)
+        if (wp==WTS_SESSION_LOCK || wp==WTS_CONSOLE_DISCONNECT || wp==WTS_REMOTE_DISCONNECT || wp==WTS_SESSION_LOGOFF)
+            {locked=true;++desktopEpoch;cancelFileDialog();}
+        // WTS_SESSION_DESKTOP_READY (0xF) is absent from older SDK headers.
+        else if (wp==WTS_SESSION_UNLOCK || wp==WTS_CONSOLE_CONNECT || wp==WTS_REMOTE_CONNECT || wp==WTS_SESSION_LOGON || wp==0xF){
             locked=!sessionAvailable();
+            if(!locked&&coreRebind&&emptyScope(receiverScope()))SetEvent(coreRebind);
+        }
         else return 0;
         SetEvent(reinterpret_cast<HANDLE>(GetWindowLongPtrW(hwnd,GWLP_USERDATA)));
         if(driveChanged)SetEvent(driveChanged);
         return 0;
     case backendChangedMessage: backendChanged(hwnd);return 0;
+    case WM_APP+12:{
+        std::unique_ptr<BackendSnapshot> snapshot(reinterpret_cast<BackendSnapshot*>(lp));
+        backendReading=false;
+        if(backendAgain){backendAgain=false;backendChanged(hwnd);}
+        else if(snapshot)applyBackendSnapshot(hwnd,*snapshot);
+        return 0;
+    }
     case receiveDirChangedMessage: if(fileRebind)SetEvent(fileRebind);return 0;
     case WM_APP+1: return binding.apply(hwnd,hotkey());
     case trayMessage: {
@@ -254,10 +391,52 @@ LRESULT CALLBACK messages(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         else if (event==WM_RBUTTONUP || event==WM_CONTEXTMENU) trayMenu(hwnd);
         return 0;
     }
-    case WM_APP+8: return sendClipboardInteractive(hwnd,DWORD(wp));
+    case WM_APP+8:{
+        uint64_t id=uint64_t(lp);
+        if(!id||std::find(recentClipRequests.begin(),recentClipRequests.end(),id)!=recentClipRequests.end())return 0;
+        auto accepted=sendClipboardInteractive(hwnd,DWORD(wp));
+        if(accepted){recentClipRequests.push_back(id);if(recentClipRequests.size()>64)recentClipRequests.pop_front();}
+        return accepted;
+    }
     case WM_APP+9: if(receiverProgress)receiverProgress->toggle();return 0;
-    case WM_APP+10:
-        try{chooseFilesAndSend(nullptr);}catch(const Error& e){notify(e.why);}catch(...){notify(nullptr);}
+    case WM_COPYDATA:{
+        auto data=reinterpret_cast<const COPYDATASTRUCT*>(lp);
+        if(!data||(data->dwData!=externalFilesTag&&data->dwData!=interactiveSendTag)||!data->lpData||data->cbData<2*sizeof(wchar_t)||
+           data->cbData>maxPathBytes||data->cbData%sizeof(wchar_t)||externalFiles||reading)return 0;
+        if(data->dwData==interactiveSendTag&&data->cbData>1024)return 0;
+        if(data->dwData==externalFilesTag&&!readyToSend())return 0;
+        try{
+            std::wstring_view wire(static_cast<const wchar_t*>(data->lpData),data->cbData/sizeof(wchar_t));
+            if(wire.back()!=L'\0')return 0;
+            auto request=readScopedRequest(wire);
+            require(std::find(recentRequests.begin(),recentRequests.end(),request.id)==recentRequests.end());
+            if(data->dwData==interactiveSendTag){
+                auto action=nextRequestField(wire);
+                bool accepted=false;
+                if(action==L"clipboard"){
+                    auto value=utf8(nextRequestField(wire));DWORD sequence=0;
+                    auto parsed=std::from_chars(value.data(),value.data()+value.size(),sequence);
+                    require(sequence&&parsed.ec==std::errc{}&&parsed.ptr==value.data()+value.size()&&wire.empty());
+                    accepted=sendClipboardInteractive(hwnd,sequence,request.scope);
+                }else if(action==L"files"){
+                    require(wire.empty());accepted=chooseFilesInteractive(request.scope);
+                }
+                if(!accepted)return 0;
+            }else{
+                ExternalFiles files;files.identity=std::move(request.scope.first);files.session=std::move(request.scope.second);
+                files.epoch=desktopEpoch.load();files.mode=sendMode();files.selection=selectedPeers(files.identity);
+                while(!wire.empty()){require(files.payload.paths.size()<maxFileItems);files.payload.paths.push_back(nextRequestField(wire));}
+                require(!files.payload.paths.empty());
+                externalFiles=std::move(files);
+                if(!PostMessageW(hwnd,WM_APP+11,0,0)){externalFiles.reset();return 0;}
+            }
+            recentRequests.push_back(std::move(request.id));if(recentRequests.size()>64)recentRequests.pop_front();return 1;
+        }catch(...){return 0;}
+    }
+    case WM_APP+11:
+        if(externalFiles&&!reading){auto request=std::move(*externalFiles);externalFiles.reset();
+            try{if(readyToSend())require(prepareFiles(std::move(request),hwnd));}
+            catch(const Error& e){notify(e.why);}catch(...){notify(nullptr);}}
         return 0;
     case WM_HOTKEY:
         if (!binding.key || int(wp)!=binding.id || DWORD(lp)!=binding.key ||
@@ -289,12 +468,34 @@ static void requestClipboardCapture(HWND receiver,DWORD sequence){
     // Require the receiver to acknowledge capture; merely posting a message
     // was falsely reported as success when the receiver refused it.
     DWORD_PTR accepted=0;
-    require(SendMessageTimeoutW(receiver,WM_APP+8,sequence,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,2000,&accepted)&&accepted,
+    GUID guid{};check(CoCreateGuid(&guid));uint64_t id=0;memcpy(&id,&guid,sizeof id);if(!id)id=1;
+    require(SendMessageTimeoutW(receiver,WM_APP+8,sequence,LPARAM(id),SMTO_ABORTIFHUNG|SMTO_BLOCK,2000,&accepted)&&accepted,
         tr(L"无法开始发送剪贴板；请确认会话已解锁且没有其他剪贴板或文件选择操作。",L"Could not start clipboard sending. Unlock your session and close any pending selection."));
 }
-void requestClipboardSend(){
+static string scopedNonce(){
+    GUID guid{};check(CoCreateGuid(&guid));string id;constexpr char digits[]="0123456789abcdef";
+    for(auto c:std::span<const unsigned char>(reinterpret_cast<const unsigned char*>(&guid),sizeof guid)){id+=digits[c>>4];id+=digits[c&15];}
+    return id;
+}
+static void requestScopedAction(ULONG_PTR tag,const SendScope& scope,const PathList& fields,const wchar_t* denied,DWORD timeout){
+    auto wire=scopedRequestPrefix(scope,scopedNonce());
+    for(const auto& field:fields){
+        require(!field.empty()&&field.find(L'\0')==wstring::npos);
+        wire+=field;wire+=L'\0';require(wire.size()*sizeof(wchar_t)<=maxPathBytes);
+    }
+    COPYDATASTRUCT request{tag,DWORD(wire.size()*sizeof(wchar_t)),wire.data()};
+    DWORD_PTR accepted=0;
+    require(SendMessageTimeoutW(receiverForAction(),WM_COPYDATA,0,reinterpret_cast<LPARAM>(&request),SMTO_ABORTIFHUNG|SMTO_BLOCK,timeout,&accepted)&&accepted,denied);
+}
+void requestClipboardSend(bool waitAck,const SendScope& expected){
     auto sequence=GetClipboardSequenceNumber();
-    requestClipboardCapture(receiverForAction(),sequence);
+    require(sequence,tr(L"无法确认剪贴板内容，请重新复制后再试。",L"Cannot confirm the clipboard. Copy the item again."));
+    if(waitAck&&emptyScope(expected)){requestClipboardCapture(receiverForAction(),sequence);return;}
+    require(validScope(expected),tr(L"账号或会话不可用。",L"Account or session unavailable."));
+    auto request=[sequence,expected]{requestScopedAction(interactiveSendTag,expected,{L"clipboard",std::to_wstring(sequence)},
+        tr(L"无法开始发送剪贴板，请稍后重试。",L"Could not start clipboard sending. Try again."),2000);};
+    if(waitAck){request();return;}
+    worker([request]{try{request();}catch(const Error& e){notify(e.why);}catch(...){notify(nullptr);}});
 }
 #ifdef TN_RESIZE_TEST
 namespace {
@@ -368,72 +569,125 @@ void verifyClipboardBatchDispatch(SendMode mode,const PeerKeys& selected){
     }
 }
 #endif
-void requestSendProgress(){postReceiverAction(WM_APP+9);}
+void requestSendProgress(){worker([]{try{postReceiverAction(WM_APP+9);}catch(const Error& e){notify(e.why);}catch(...){notify(nullptr);}});}
 void openReceiveFolder(HWND owner){
     auto path=wide(receiveDir());
     int ec=SHCreateDirectoryExW(nullptr,path.c_str(),nullptr);
     require(ec==ERROR_SUCCESS||ec==ERROR_ALREADY_EXISTS||ec==ERROR_FILE_EXISTS);
     require(reinterpret_cast<INT_PTR>(ShellExecuteW(owner,L"open",path.c_str(),nullptr,nullptr,SW_SHOWNORMAL))>32);
 }
-void chooseFilesAndSend(HWND owner){
-    // The visible workspace delegates to the already-running receiver. Both
-    // Home and tray file sends use its existing queue and progress window.
-    if(owner){postReceiverAction(WM_APP+10);return;}
-    if(!readyToSend()||choosingFiles||reading)return;
-    auto mode=sendMode();auto selection=selectedPeers();
-    if(!hasRecipientSelection(mode,selection))return;
-    choosingFiles=true;Finally reset{[]{choosingFiles=false;}};
+namespace {
+struct FilePickerEvents final:IFileDialogEvents{
+    std::atomic<ULONG> references{1};
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void** result)override{
+        if(!result)return E_POINTER;*result=nullptr;
+        if(id!=IID_IUnknown&&id!=IID_IFileDialogEvents)return E_NOINTERFACE;
+        *result=static_cast<IFileDialogEvents*>(this);AddRef();return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef()override{return ++references;}
+    ULONG STDMETHODCALLTYPE Release()override{auto n=--references;if(!n)delete this;return n;}
+    void update(IFileDialog* dialog){
+        ComPtr<IOleWindow> window;
+        if(SUCCEEDED(dialog->QueryInterface(IID_PPV_ARGS(&window)))){HWND hwnd{};if(SUCCEEDED(window->GetWindow(&hwnd)))activeFileWindow=hwnd;}
+        if(!unlocked()||stopped())dialog->Close(HRESULT_FROM_WIN32(ERROR_CANCELLED));
+    }
+    HRESULT STDMETHODCALLTYPE OnFileOk(IFileDialog*)override{return unlocked()?S_OK:S_FALSE;}
+    HRESULT STDMETHODCALLTYPE OnFolderChanging(IFileDialog*,IShellItem*)override{return unlocked()?S_OK:S_FALSE;}
+    HRESULT STDMETHODCALLTYPE OnFolderChange(IFileDialog* d)override{update(d);return S_OK;}
+    HRESULT STDMETHODCALLTYPE OnSelectionChange(IFileDialog* d)override{update(d);return S_OK;}
+    HRESULT STDMETHODCALLTYPE OnShareViolation(IFileDialog*,IShellItem*,FDE_SHAREVIOLATION_RESPONSE* result)override{if(result)*result=FDESVR_DEFAULT;return S_OK;}
+    HRESULT STDMETHODCALLTYPE OnTypeChange(IFileDialog* d)override{update(d);return S_OK;}
+    HRESULT STDMETHODCALLTYPE OnOverwrite(IFileDialog*,IShellItem*,FDE_OVERWRITE_RESPONSE* result)override{if(result)*result=FDEOR_DEFAULT;return S_OK;}
+};
+struct PickerFailure {HRESULT code;const wchar_t* stage;};
+void checkPicker(HRESULT code,const wchar_t* stage){if(FAILED(code))throw PickerFailure{code,stage};}
+std::optional<Payload> pickNativeFiles(){
+    if(!unlocked())return {};
+    auto setup=tr(L"无法初始化 Windows 文件选择器。",L"Cannot initialize the Windows file picker.");
     ComPtr<IFileOpenDialog> dialog;
-    check(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog)));
-    DWORD options=0;check(dialog->GetOptions(&options));
-    check(dialog->SetOptions(options|FOS_FORCEFILESYSTEM|FOS_FILEMUSTEXIST|FOS_ALLOWMULTISELECT));
-    dialog->SetTitle(ui::sendFilesLabel.get());
-    activeFileDialog=dialog.Get();Finally clearDialog{[]{activeFileDialog=nullptr;}};
-    auto result=dialog->Show(owner);activeFileDialog=nullptr;
-    if(result==HRESULT_FROM_WIN32(ERROR_CANCELLED))return;
-    check(result);ComPtr<IShellItemArray> items;check(dialog->GetResults(&items));
-    DWORD count=0;check(items->GetCount(&count));if(!count)return;
+    checkPicker(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog)),setup);
+    DWORD options=0;checkPicker(dialog->GetOptions(&options),setup);
+    checkPicker(dialog->SetOptions(options|FOS_FORCEFILESYSTEM|FOS_FILEMUSTEXIST|FOS_ALLOWMULTISELECT),setup);
+    checkPicker(dialog->SetTitle(ui::sendFilesLabel.get()),setup);
+    ComPtr<IFileDialogEvents> events;events.Attach(new FilePickerEvents);
+    DWORD cookie=0;checkPicker(dialog->Advise(events.Get(),&cookie),setup);
+    Finally clear{[&]{activeFileWindow=nullptr;dialog->Unadvise(cookie);}};
+    auto result=dialog->Show(nullptr);
+    if(result==HRESULT_FROM_WIN32(ERROR_CANCELLED)||!unlocked())return {};
+    checkPicker(result,tr(L"Windows 未能显示文件选择器。",L"Windows could not show the file picker."));
+    auto selected=tr(L"无法读取选中的文件。",L"Cannot read the selected files.");
+    ComPtr<IShellItemArray> items;checkPicker(dialog->GetResults(&items),selected);
+    DWORD count=0;checkPicker(items->GetCount(&count),selected);if(!count)return {};require(count<=maxFileItems,selected);
     Payload payload;payload.paths.reserve(count);
     for(DWORD i=0;i<count;++i){
-        ComPtr<IShellItem> item;check(items->GetItemAt(i,&item));PWSTR path=nullptr;
-        check(item->GetDisplayName(SIGDN_FILESYSPATH,&path));
+        ComPtr<IShellItem> item;checkPicker(items->GetItemAt(i,&item),selected);PWSTR path=nullptr;
+        checkPicker(item->GetDisplayName(SIGDN_FILESYSPATH,&path),selected);
         Finally free{[&]{CoTaskMemFree(path);}};
         payload.paths.emplace_back(path);
     }
-    if(unlocked())enqueue(std::move(payload),nullptr,mode,selection);
+    return payload;
 }
-int sendFiles(wchar_t** first,wchar_t** last) {
-    auto mode=sendMode();auto selection=selectedPeers();
-    if(!hasRecipientSelection(mode,selection))return 1;
-    ensureReceiver();
-    Payload item;item.paths.assign(first,last);
-    ProgressWindow progress(true);
-    auto job=recipientJob(std::move(item),nullptr,mode,std::move(selection),&progress);
-    if(!job)return 1;
-    Handle sending=worker([job=std::move(*job)]() mutable {
-        try{check(OleInitialize(nullptr));Finally ole{[]{OleUninitialize();}};require(send(job));}
-        catch(...){job.failAll(ui::transferFailed.get());throw;}
+}
+namespace {
+bool chooseFilesInteractive(const SendScope& expected){
+    if(!readyToSend()||reading||externalFiles)return false;
+    readingAction=ReadAction::Files;readingOwner=nullptr;readingMode=sendMode();readingEpoch=desktopEpoch.load();
+    auto cached=receiverScope();readingIdentity.clear();readingSession.clear();
+    // The native COM picker can run a modal STA message pump without blocking
+    // the receiver's service/network/file/clipboard event loop.
+    reading=worker([cached=std::move(cached),expected]{
+        try{
+            // LocalAPI's SCM cold-path uses shell known folders; initialize STA
+            // before any account query, just like the clipboard worker.
+            checkPicker(OleInitialize(nullptr),tr(L"无法初始化 Windows COM。",L"Cannot initialize Windows COM."));
+            Finally ole{[]{OleUninitialize();}};
+            confirmInteractiveScope(cached,expected);
+            readingSelection=selectedPeers(readingIdentity);
+            if(!hasRecipientSelection(readingMode,readingSelection))return;
+            if(!unlocked()||readingEpoch!=desktopEpoch.load())return;
+            auto payload=pickNativeFiles();if(!payload||!unlocked()||readingEpoch!=desktopEpoch.load())return;
+            readingModel=ui::Devices::load();
+            require(readingModel.protocol==tailnovaProtocol&&readingModel.identity==readingIdentity&&readingModel.session==readingSession);
+            captured.emplace(std::move(*payload));
+        }catch(const PickerFailure& e){
+            if(!stopped()){
+                wchar_t code[16];swprintf(code,std::size(code),L"0x%08lX",static_cast<unsigned long>(e.code));
+                notify((wstring(e.stage)+L" ("+code+L")").c_str());
+            }
+        }catch(const Error& e){if(!stopped())notify(e.why?e.why:tr(L"无法准备发送文件。",L"Cannot prepare file sending."));}
+        catch(...){if(!stopped())notify(tr(L"无法准备发送文件。",L"Cannot prepare file sending."));}
     });
-    DWORD code=1;bool done=false;
-    do {
-        HANDLE wait[]={sending.h};
-        DWORD result=MsgWaitForMultipleObjectsEx(done?0:1,done?nullptr:wait,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
-        require(result!=WAIT_FAILED);
-        if(!done&&result==WAIT_OBJECT_0){
-            require(GetExitCodeThread(sending,&code));done=true;sending.close();
-        }
-        MSG msg{};
-        while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}
-    }while(!done||progress.visible());
-    return code?1:0;
+    return true;
+}
+}
+void chooseFilesAndSend(HWND owner,const SendScope& expected){
+    if(!owner){(void)chooseFilesInteractive(expected);return;}
+    require(validScope(expected),tr(L"账号或会话不可用。",L"Account or session unavailable."));
+    worker([expected]{try{requestScopedAction(interactiveSendTag,expected,{L"files"},
+        tr(L"无法打开文件选择器，请稍后重试。",L"Could not open the file picker. Try again."),2000);}
+        catch(const Error& e){notify(e.why);}catch(...){notify(nullptr);}});
 }
 
-static void enqueue(Payload item,HWND owner,SendMode mode,const PeerKeys& selection) {
-    require(unlocked());
-    auto job=recipientJob(std::move(item),owner,mode,selection,receiverProgress);
+int sendFiles(wchar_t** first,wchar_t** last) {
+    ensureReceiver();
+    auto current=identityStatus();require(current.protocol==tailnovaProtocol&&current.online&&validPeerKey(current.identity)&&validSession(current.session));
+    require(last>first&&size_t(last-first)<=maxFileItems);
+    PathList paths;size_t bytes=0;
+    for(auto p=first;p!=last;++p){
+        require(*p&&**p);
+        auto length=wcslen(*p);require(length<(maxPathBytes-bytes)/sizeof(wchar_t));
+        bytes+=(length+1)*sizeof(wchar_t);paths.emplace_back(*p,length);
+    }
+    requestScopedAction(externalFilesTag,{current.identity,current.session},paths,
+        tr(L"后台发送器未接受文件，请稍后重试。",L"The background sender did not accept the files. Try again."),8000);
+    return 0;
+}
+
+static void enqueue(Payload item,HWND owner,SendMode mode,const PeerKeys& selection,const string& identity,const string& session,const ui::Devices& model,uint64_t epoch) {
+    require(unlocked()&&epoch==desktopEpoch.load());
+    auto job=recipientJob(std::move(item),owner,mode,selection,receiverProgress,{},{},identity,session,&model);
     if(!job)return;
-    if(!unlocked()){job->failAll(tr(L"会话已锁定，未发送。",L"Session locked; not sent."));return;}
-    // Keep progress references before moving the single shared snapshot.
+    if(!unlocked()||epoch!=desktopEpoch.load()){job->failAll(tr(L"会话已锁定，未发送。",L"Session locked; not sent."));return;}
     vector<std::shared_ptr<SendProgress>> tasks;
     for(const auto& r:job->recipients)tasks.push_back(r.progress);
     try{queue().push(std::move(*job));}
@@ -473,15 +727,17 @@ int receive() {
     coreRebind=rebind;fileRebind=inbox;
     // Subscribe before the first read; an initial signal also handles races.
     serviceEvents.arm();backendChanged(hwnd);
-    Handle lease=worker([h=rebind.h,f=inbox.h,&drive]{
-        maintainCoreSession(h,coreAttached,f,[&drive](bool publish){drive.request(publish);});
+    Handle lease=worker([h=rebind.h,f=inbox.h,c=listener.changes.h,&drive]{
+        maintainCoreSession(h,coreAttached,f,c,[&drive](bool publish){drive.request(publish);});
     });
     Handle texts,outgoing,files=worker([h=inbox.h]{collectFiles(h);});
     while (!stopped()) {
         // Each lane waits for work or its existing sender, never both.
-        HANDLE events[9]={stopping,listener.changes,outgoing?outgoing.h:queue().ready(false),
-            texts?texts.h:queue().ready(true),listener.ready(),serviceEvents.signal,drive.signal};
-        DWORD count=7,readIndex=MAXDWORD,driveIndex=MAXDWORD;
+        HANDLE events[11]={stopping,listener.changes,outgoing?outgoing.h:queue().ready(false),
+            texts?texts.h:queue().ready(true),listener.ready()?listener.ready():listener.completion(),serviceEvents.signal,drive.signal};
+        DWORD count=7,readIndex=MAXDWORD,driveIndex=MAXDWORD,clientIndex=MAXDWORD,deferredIndex=MAXDWORD;
+        if(listener.ready()){clientIndex=count;events[count++]=listener.completion();}
+        if(listener.client){deferredIndex=count;events[count++]=listener.client.h;}
         if(reading){readIndex=count;events[count++]=reading.h;}
         if(auto active=drive.process()){driveIndex=count;events[count++]=active;}
         DWORD result=MsgWaitForMultipleObjectsEx(count,events,
@@ -500,23 +756,33 @@ int receive() {
             }
         } else if(result==5 || (result==WAIT_TIMEOUT&&serviceEvents.timeout()==0)){
             serviceEvents.refresh();backendChanged(hwnd);
+        } else if(result==clientIndex||result==deferredIndex||(result==4&&!listener.ready())){
+            listener.reap();if(result==deferredIndex)listener.dispatch(true,hwnd,putClipboard);
         } else if (result==1 || result==4 || (result==WAIT_TIMEOUT&&listener.timeout()==0)) {
+            if(result==WAIT_TIMEOUT&&cachedBackend()==Backend::Unavailable)backendChanged(hwnd);
             listener.dispatch(result!=4,hwnd,putClipboard);
         } else if(result==6 || result==driveIndex || (result==WAIT_TIMEOUT&&drive.timeout()==0)){
             drive.dispatch(result==driveIndex);
         } else if (result==readIndex && reading) {
-            // Keep reading set during the modal picker to guard against reentry.
-            Finally clear{[&]{captured.reset();readingSelection.clear();readingMode=SendMode::ChooseEachTime;reading.close();}};
-            try { if (captured && unlocked()) enqueue(std::move(*captured),readingOwner,readingMode,readingSelection); }
-            catch (Error& e) { if (!stopped()) notify(e.why); }
-            catch (...) { if (!stopped()) notify(nullptr); }
+            auto action=readingAction;auto item=std::exchange(captured,{});
+            auto selection=std::move(readingSelection);
+            auto account=std::move(readingIdentity),session=std::move(readingSession);
+            auto mode=readingMode;auto owner=readingOwner;auto model=std::move(readingModel);auto epoch=readingEpoch;
+            reading.close();readingMode=SendMode::ChooseEachTime;
+            if(action!=ReadAction::Enqueued&&item&&unlocked()&&epoch==desktopEpoch.load()){
+                readingAction=ReadAction::Enqueued;
+                try{reading=worker([item=std::move(*item),owner,mode,selection=std::move(selection),account=std::move(account),session=std::move(session),model=std::move(model),epoch]()mutable{
+                    try{if(unlocked()&&epoch==desktopEpoch.load())enqueue(std::move(item),owner,mode,selection,account,session,model,epoch);}
+                    catch(const Error& e){if(!stopped())notify(e.why);}catch(...){if(!stopped())notify(nullptr);}
+                });}catch(...){if(!stopped())notify(nullptr);}
+            }
         }
         MSG msg;
         while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
             TranslateMessage(&msg); DispatchMessageW(&msg);
         }
     }
-    SetEvent(stop);
+    SetEvent(stop);cancelFileDialog();
     drive.stop();
     if (sessionNotifications) WTSUnRegisterSessionNotification(hwnd);
     icon.close();

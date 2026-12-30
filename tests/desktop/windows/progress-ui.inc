@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: BSD-3-Clause
-#include "capture.inc"
 void verifyProgressWindow(){
     ProgressWindow progress;
     Payload item;item.paths={L"安装包.apk",L"照片.zip"};
@@ -15,10 +14,6 @@ void verifyProgressWindow(){
     require((GetWindowLongPtrW(w,GWL_STYLE)&WS_POPUP)&&(GetWindowLongPtrW(w,GWL_EXSTYLE)&WS_EX_TOPMOST));
     require(task->snapshot().speed==8*1024*1024);
     RedrawWindow(w,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW|RDW_ALLCHILDREN);
-    wchar_t preview[32768]{};
-    if(GetEnvironmentVariableW(L"TN_TEST_WORKSPACE_PREVIEW",preview,32768)){
-        captureClient(w,wstring(preview)+L"\\Windows-send-progress.png");
-    }
     SendMessageW(progress.view->dismiss,WM_KEYDOWN,VK_ESCAPE,0);require(!progress.visible()&&task->snapshot().phase==SendPhase::Sending);
     progress.toggle();require(progress.visible()&&task->snapshot().fraction()==0.375);
     auto cancel=progress.view->buttons.at(task->snapshot().id);

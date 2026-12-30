@@ -46,7 +46,8 @@ void waitFd(int fd, short events, int64_t until,int cancel) {
             if (errno == EINTR) continue;
             throw Error{failure};
         }
-        require(result > 0 && !stopped() && !fds[1].revents && !fds[2].revents, failure);
+        if(result==0)continue; // Recheck the absolute deadline after a capped poll.
+        require(!stopped() && !fds[1].revents && !fds[2].revents, failure);
         if (fds[0].revents & (events | POLLERR | POLLHUP | POLLNVAL)) return;
     }
 }

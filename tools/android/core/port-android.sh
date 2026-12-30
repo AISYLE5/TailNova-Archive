@@ -193,4 +193,5 @@ fi
 
 echo "==> Embedding TailNova in tailscaled"
 python3 "$HERE/embed.py" .
+cp "$HERE/overlay/tailnova_bypass.go" ipn/ipnlocal/tailnova_bypass_android.go
 echo "==> Android port complete"

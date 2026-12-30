@@ -52,6 +52,7 @@ def run_suite(kind, java, javac, jar=None):
         sources += sorted(SHARED.rglob("*.java"))
         sources.append(SRC / "module/java" / PACKAGE / "ClipRefresh.java")
     else:
+        sources += sorted(SHARED.rglob("*.java"))
         sources += [MAIN / "Root.java", MAIN / "Api.java", JVM / PACKAGE / "TestSupport.java"]
 
     with tempfile.TemporaryDirectory(prefix=f"tailnova-android-{kind}-") as temp:

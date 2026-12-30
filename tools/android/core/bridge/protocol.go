@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"io"
 	"strconv"
@@ -14,16 +15,23 @@ import (
 	"unicode/utf8"
 )
 
-func nodeID(id string) bool {
-	if len(id) == 0 || len(id) > 96 {
-		return false
+const maxBoundTarget = 268
+
+func boundTarget(raw string) (session, account, peer, id string, ok bool) {
+	if len(raw) > maxBoundTarget {
+		return "", "", "", "", false
 	}
-	for _, ch := range id {
-		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-') {
-			return false
-		}
+	var rest string
+	session, rest, ok = strings.Cut(raw, "|")
+	if !ok || !transferID(session) {
+		return "", "", "", "", false
 	}
-	return true
+	account, peer, ok = strings.Cut(rest, "|")
+	if !ok || !validExpectedAccount(account) || !validExpectedAccount(peer) || account == peer {
+		return "", "", "", "", false
+	}
+	_, id, _ = strings.Cut(peer, ":")
+	return session, account, peer, id, true
 }
 
 // Clipboard peers supported by TailNova on all three platforms.
@@ -74,13 +82,14 @@ const (
 )
 
 type job struct {
-	id, target string
-	text       []byte
-	done       chan struct{}
-	result     receipt
-	finished   time.Time
-	ctx        context.Context
-	cancel     context.CancelFunc
+	id, target, account, peerKey, session string
+	fingerprint                           [32]byte
+	text                                  []byte
+	done                                  chan struct{}
+	result                                receipt
+	finished                              time.Time
+	ctx                                   context.Context
+	cancel                                context.CancelFunc
 }
 type queue struct {
 	sync.Mutex
@@ -120,7 +129,7 @@ func readFrame(r *bufio.Reader) []byte {
 		return nil
 	}
 	n := int(binary.BigEndian.Uint16(p[34:]))
-	if n < 1 || n > 96 {
+	if n < 1 || n > maxBoundTarget {
 		return nil
 	}
 	p, err = r.Peek(40 + n)
@@ -149,10 +158,11 @@ func (q *queue) enqueue(data []byte, send func(*job) receipt) string {
 		return "invalid"
 	}
 	n := int(binary.BigEndian.Uint16(data[34:]))
-	if n < 1 || n > 96 || len(data) < 40+n || int(binary.BigEndian.Uint32(data[36+n:])) != len(data)-40-n || !valid(data[40+n:]) {
+	if n < 1 || n > maxBoundTarget || len(data) < 40+n || int(binary.BigEndian.Uint32(data[36+n:])) != len(data)-40-n || !valid(data[40+n:]) {
 		return "invalid"
 	}
-	if !nodeID(string(data[36 : 36+n])) {
+	session, account, peer, id, ok := boundTarget(string(data[36 : 36+n]))
+	if !ok {
 		return "invalid"
 	}
 	q.Lock()
@@ -160,17 +170,22 @@ func (q *queue) enqueue(data []byte, send func(*job) receipt) string {
 	if q.history == nil {
 		q.history = make(map[string]*job)
 	}
+	fingerprint := sha256.Sum256(data[34:])
 	if existing := q.history[string(data[2:34])]; existing != nil && (existing.finished.IsZero() || time.Since(existing.finished) < 10*time.Minute) {
+		// An early cancellation is a tombstone with no admitted body.
+		if existing.fingerprint != ([32]byte{}) && existing.fingerprint != fingerprint {
+			return "invalid"
+		}
 		return "queued"
 	}
 	if len(q.pending) >= 8 {
 		return "busy"
 	}
 	q.trim()
-	id := string(data[2:34])
+	jobID := string(data[2:34])
 	ctx, cancel := context.WithCancel(context.Background())
-	j := &job{id: id, target: string(data[36 : 36+n]), text: data[40+n:], done: make(chan struct{}), ctx: ctx, cancel: cancel}
-	q.history[id] = j
+	j := &job{id: jobID, fingerprint: fingerprint, target: id, account: account, peerKey: peer, session: session, text: data[40+n:], done: make(chan struct{}), ctx: ctx, cancel: cancel}
+	q.history[jobID] = j
 	q.pending = append(q.pending, j)
 	if len(q.pending) == 1 {
 		go q.deliver(j, send)
@@ -290,11 +305,8 @@ func sendText(ctx context.Context, c io.ReadWriter, id, ip string, text []byte, 
 		header(r) != ready || !authorized() || ctx.Err() != nil {
 		return beforeBody()
 	}
-	if _, e := c.Write(text); e != nil {
-		if ctx.Err() == context.Canceled {
-			return unconfirmedReceipt
-		}
-		return failedReceipt
+	if n, e := c.Write(text); e != nil || n != len(text) {
+		return unconfirmedReceipt
 	}
 	switch header(r) {
 	case written:
@@ -302,10 +314,7 @@ func sendText(ctx context.Context, c io.ReadWriter, id, ip string, text []byte, 
 	case accepted:
 		return acceptedReceipt
 	default:
-		if ctx.Err() == context.Canceled {
-			return unconfirmedReceipt
-		}
-		return failedReceipt
+		return unconfirmedReceipt
 	}
 }
 

@@ -43,6 +43,7 @@
         int step=std::clamp((logicalH-navTop-4)/ui::pageCount,29,46);
         for(int i=0;i<ui::pageCount;++i)
             movePane(tabs[i],MulDiv(6,dpi,96),MulDiv(navTop+step*i,dpi,96),sx-MulDiv(12,dpi,96),MulDiv(step-4,dpi,96));
+        if(ruleForm)placeRuleForm(bounds.navPx,top,bounds.columnWidthPx,h);
         if(page!=ui::Page::Shares)return;
         int head=guideOnly?0:ui::sectionTop;
         int header=std::max(0,MulDiv(head-scroll,dpi,96));
@@ -106,6 +107,7 @@
         return std::max(ui::homeConnectionHeight,warningTop()+int(std::ceil(m.height))+16+commandButtonsHeight(conflictAvailableWidth()));
     }
     int bodyHeight() const {
+        if(bypassOpen)return bypassHeight();
         if(page==ui::Page::Home)return ui::homeLayout(model.totalCount(),connectionHeight()).bottom;
         return ui::sectionHeight(page,compact);
     }
@@ -126,7 +128,7 @@
         hover=0;
         hits.clear();
         syncRail();
-        if(page==ui::Page::Shares)place();
+        if(page==ui::Page::Shares||ruleForm)place();
         else updateTip(-1,-1);
         InvalidateRect(hwnd,nullptr,FALSE);
     }

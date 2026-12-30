@@ -5,6 +5,8 @@
 
 namespace tn {
 Payload captureClipboardPayload(ClipboardObject getClipboard=OleGetClipboard);
+Payload captureClipboardBounded();
+int clipboardCaptureChild();
 // Capture precedes the temporary selector; selecting a device does not
 // reopen the clipboard. Checked mode uses only the saved keys.
 template<class Choose,class Create>

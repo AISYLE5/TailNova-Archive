@@ -52,7 +52,7 @@
                 auto d=owner->model.device(a->id-firstId);
                 if(!d)return E_FAIL;
                 try{
-                    auto label=d->label+L" · "+(d->online?ui::onlineLabel.get():ui::offlineLabel.get());
+                    auto label=d->fullLabel();
                     *out=SysAllocString(label.c_str());
                 }catch(...){return E_OUTOFMEMORY;}
             }else *out=SysAllocString(a->label.c_str());

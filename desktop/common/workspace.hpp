@@ -24,7 +24,7 @@ constexpr int homeHeight(int count){
 }
 inline Text modeHint(bool checked,bool compact){
     if(checked)return compact?tr(TN_TEXT("仅发给勾选的设备"),TN_TEXT("Only checked devices")):
-        tr(TN_TEXT("仅发给勾选的设备，向离线设备发送会失败。"),TN_TEXT("Send to checked devices only. Transfers to offline devices will fail."));
+        tr(TN_TEXT("仅发送给勾选且可接收此内容的设备。"),TN_TEXT("Send only to checked devices that can receive this content."));
     return compact?tr(TN_TEXT("发送时另选在线设备"),TN_TEXT("Pick when sending")):
         tr(TN_TEXT("每次发送时选择在线设备。"),TN_TEXT("Choose online devices each time you send."));
 }
@@ -41,7 +41,7 @@ struct NetworkFeedback {
         if(success)*this={};else {failed=true;reason=error;}
     }
     bool matches(const Devices& model,Control control)const{
-        return target&&scope==model.identity&&networkControl(control)&&control<=Control::ShieldsUp&&setting(control)==*target;
+        return target&&scope==model.identity&&networkControl(control)&&control<=Control::WebClient&&setting(control)==*target;
     }
     NativeString detail(const Devices& model,Control control)const{
         if(matches(model,control)&&failed&&!reason.empty())return reason;
@@ -117,7 +117,7 @@ inline constexpr Control transferGroup[]={Control::Folder,Control::Shortcut};
 inline constexpr Control updateGroup[]={Control::AppUpdate,Control::CoreUpdate};
 inline constexpr Control exitGroup[]={Control::ExitNode,Control::ExitLAN,Control::BypassRoutes,Control::AdvertiseExit};
 inline constexpr Control subnetGroup[]={Control::AcceptRoutes,Control::AdvertiseRoutes};
-inline constexpr Control securityGroup[]={Control::AcceptDNS,Control::ShieldsUp};
+inline constexpr Control securityGroup[]={Control::AcceptDNS,Control::ShieldsUp,Control::SSH,Control::WebClient};
 inline constexpr Control addressGroup[]={Control::IPv4,Control::IPv6};
 inline constexpr Control managementGroup[]={Control::AdminConsole,Control::DNSConsole};
 inline constexpr Group settingsGroups[]={

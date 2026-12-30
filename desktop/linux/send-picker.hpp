@@ -12,7 +12,7 @@ class Core;
 class SendPicker {
 public:
     explicit SendPicker(Core& core) : core(core) {}
-    bool open(PathList paths, const string& activationToken, PeerKeys fixedTargets = {});
+    bool open(PathList paths, const string& activationToken, PeerKeys fixedTargets = {},const string& identity={},const string& session={},uint64_t offer=0);
     void devicesUpdated(const ui::Devices& model);
     void close();
     GtkWindow* window() const;

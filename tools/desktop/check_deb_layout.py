@@ -9,12 +9,15 @@ REQUIRED = {".", "usr", "usr/bin", "usr/lib/tailnova", "usr/lib/tailnova/core",
             "usr/share/applications", "usr/lib/systemd/system"}
 REMOVED_EXTENSION_DIR = "usr/share/nautilus-python"
 RETIRED_SELECTOR = "usr/lib/tailnova/tailnova-backend"
+RETIRED_DRIVE = "usr/lib/tailnova/taildrive.py"
 
 def check_stream(stream):
     seen = set()
     with tarfile.open(fileobj=stream, mode="r|") as tar:
         for member in tar:
             name = member.name.removeprefix("./").rstrip("/") or "."
+            if name == RETIRED_DRIVE:
+                raise ValueError("Retired Python Taildrive helper remains in DEB: " + name)
             if name == RETIRED_SELECTOR:
                 raise ValueError("Retired backend selector remains in DEB: " + name)
             if name == REMOVED_EXTENSION_DIR or name.startswith(REMOVED_EXTENSION_DIR + "/"):

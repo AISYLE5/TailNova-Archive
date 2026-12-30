@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
     void switchPage(ui::Page next){
+        if(bypassOpen){if(!discardBypass())return;closeBypass();}
         if(next==page)return;
         if(next==ui::Page::Shares && !drive){
             drive=createDrivePage(clip,driveState,fixture,fixtureResources);if(!drive)return;

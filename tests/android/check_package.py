@@ -12,7 +12,7 @@ MANIFEST = set((ROOT / "tools/android/module-files.txt").read_text("utf-8").spli
 COMMON = MANIFEST | {
     "customize.sh", "service.sh", "uninstall.sh", "LICENSE",
     "app/TailNova.apk", "tailscale/clipboard/bridge.dex",
-    "tailscale/bin/tn-guard-arm64",
+    "tailscale/bin/tn-guard-arm64", "tailscale/bin/tn-verify-arm64",
 }
 FULL = COMMON | {"tailscale/bin/tailscaled-arm64"}
 
@@ -52,15 +52,14 @@ def check(path, expected):
     if CORE_FEED_PATH not in files["customize.sh"] or CORE_RELEASE_PATH.rstrip(b"/") not in files["customize.sh"]:
         raise ValueError("Module does not use the current Android core update feed")
 
-    if b"TailNova-ABI-1 " not in files["customize.sh"] or any(
-            b"_arm64.tgz" not in files[name]
-            for name in ("customize.sh", "tailscale/scripts/release.sh")):
+    if b"TailNova-ABI-1 " not in files["customize.sh"] or b"_abi1_r" not in files["customize.sh"] or b"tn-verify" not in files["customize.sh"]:
         raise ValueError("Installer ABI does not match the release channel")
     with ZipFile(BytesIO(files["app/TailNova.apk"])) as apk:
         if not any(b"TailNova-ABI-1\0" in apk.read(name)
                    for name in apk.namelist() if re.fullmatch(r"classes\d*\.dex", name)):
             raise ValueError("APK targets a different core ABI")
 
+    check_android_elf(files["tailscale/bin/tn-verify-arm64"], "tn-verify")
     guard = files["tailscale/bin/tn-guard-arm64"]
     check_android_elf(guard, "tn-guard")
     if b"TN1 policy-sync" not in guard or b"TN1 admin" not in guard:

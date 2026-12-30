@@ -37,7 +37,7 @@ final class NetworkPage {
 		host.bind(MainActivity.TAB_NETWORK, st, snapshot -> {
 			JSONObject network = snapshot.optJSONObject("network");
 			MainActivity.setSubtitle(exit, exitNodeLabel(network));
-			host.setActionAvailable(exit, MainActivity.daemonUp(snapshot) && network != null);
+			host.setActionAvailable(exit, networkAvailable(snapshot));
 		});
 		host.addToggle(MainActivity.TAB_NETWORK, use, R.drawable.ic_wifi, "exit-node-allow-lan-access", host.getString(R.string.network_exit_lan),
 				host.getString(R.string.network_exit_lan_sub), st);
@@ -56,13 +56,18 @@ final class NetworkPage {
 			JSONObject network = snapshot.optJSONObject("network");
 			String routes = advertisedRoutes(network);
 			MainActivity.setSubtitle(subnets, routes.isEmpty() ? host.getString(R.string.network_no_routes) : routes);
-			host.setActionAvailable(subnets, MainActivity.daemonUp(snapshot) && network != null);
+			host.setActionAvailable(subnets, networkAvailable(snapshot));
 		});
 		host.addToggle(MainActivity.TAB_NETWORK, publish, R.drawable.ic_globe, "advertise-exit-node", host.getString(R.string.network_advertise_exit),
 				host.getString(R.string.network_advertise_exit_sub), st);
 		TextView notice = host.note(host.pNetwork, "");
 		host.bind(MainActivity.TAB_NETWORK, st, snapshot -> MainActivity.setText(notice, host.getString(MainActivity.daemonUp(snapshot)
 				&& snapshot.optJSONObject("network") != null ? R.string.network_approval : R.string.network_unavailable)));
+	}
+
+	private static boolean networkAvailable(JSONObject st) {
+		return MainActivity.daemonUp(st) && st.optJSONObject("network") != null
+				&& ClipRequest.validKey(st.optString("account")) && ClipRequest.validSession(st.optString("session"));
 	}
 
 	private static String advertisedRoutes(JSONObject network) {
@@ -103,10 +108,14 @@ final class NetworkPage {
 		if (nodes == null || (id.isEmpty() && ip.isEmpty())) return null;
 		for (int i = 0; i < nodes.length(); i++) {
 			JSONObject p = nodes.optJSONObject(i);
-			if (p != null && ((!id.isEmpty() && id.equals(p.optString("id")))
-					|| (!ip.isEmpty() && ip.equals(p.optString("ip"))))) return p;
+			if (matchesExit(p, id, ip)) return p;
 		}
 		return null;
+	}
+
+	private static boolean matchesExit(JSONObject peer, String id, String ip) {
+		return peer != null && ((!id.isEmpty() && id.equals(peer.optString("id")))
+				|| (!ip.isEmpty() && ip.equals(peer.optString("ip"))));
 	}
 
 	String systemExitLabel(JSONObject snapshot) {
@@ -128,6 +137,8 @@ final class NetworkPage {
 
 	private void chooseExitNode() {
 		if (host.controlMutation.active() || host.status == null) return;
+		String account = host.account(), session = host.session();
+		if (account.isEmpty() || session.isEmpty()) return;
 		JSONObject network = host.status.optJSONObject("network");
 		if (network == null) return;
 		String id = network.optString("exitNodeID");
@@ -143,8 +154,7 @@ final class NetworkPage {
 			for (int i = 0; i < nodes.length(); i++) {
 				JSONObject p = nodes.optJSONObject(i);
 				if (p == null || p.optString("id").isEmpty()) continue;
-				if (!automatic && (id.equals(p.optString("id"))
-						|| (!ip.isEmpty() && ip.equals(p.optString("ip"))))) selected = ids.size();
+				if (!automatic && matchesExit(p, id, ip)) selected = ids.size();
 				ids.add(p.optString("id"));
 				labels.add(exitPeerLabel(p));
 			}
@@ -152,12 +162,14 @@ final class NetworkPage {
 		final int current = selected;
 		Sheet.choice(host, host.getString(R.string.network_choose_exit), labels.toArray(new String[0]), selected, which -> {
 			if (which != current && !host.isFinishing() && !host.isDestroyed())
-				host.applyPref("exit-node", ids.get(which), host.getString(R.string.network_choose_exit));
+				host.applyPref("exit-node", ids.get(which), host.getString(R.string.network_choose_exit), account, session);
 		});
 	}
 
 	private void editSubnetRoutes() {
 		if (host.controlMutation.active() || host.status == null) return;
+		String account = host.account(), session = host.session();
+		if (account.isEmpty() || session.isEmpty()) return;
 		JSONObject network = host.status.optJSONObject("network");
 		if (network == null) return;
 		android.widget.EditText input = new android.widget.EditText(host);
@@ -176,7 +188,7 @@ final class NetworkPage {
 				.subtitle(host.getString(R.string.network_routes_help))
 				.add(input).primary(host.getString(R.string.bypass_save), () ->
 						host.applyPref("advertise-routes", input.getText().toString().trim(),
-								host.getString(R.string.network_advertise_routes)))
+								host.getString(R.string.network_advertise_routes), account, session))
 				.secondary(host.getString(android.R.string.cancel)).show();
 	}
 }

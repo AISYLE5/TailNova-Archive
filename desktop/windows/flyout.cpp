@@ -7,11 +7,13 @@
 namespace tn::flyout {
 using namespace visual;
 
-Rows devices(const ui::Devices& model) {
+Rows devices(const ui::Devices& model,std::optional<bool> isText) {
     Rows rows{{0,Kind::Heading,tr(L"发送到设备",L"Send to device"),
                std::to_wstring(model.count())+tr(L" 台在线",L" online")}};
-    for(const auto& d:model.devices)
-        rows.push_back({UINT(rows.size()),d.mobile?Kind::Mobile:Kind::Desktop,d.name.empty()?d.label:d.name,d.address});
+    for(size_t i=0;i<model.devices.size();++i){
+        auto& d=model.devices[i];if(isText&&!d.canSend(*isText))continue;
+        rows.push_back({UINT(i+1),d.mobile?Kind::Mobile:Kind::Desktop,d.name.empty()?d.label:d.name,d.address});
+    }
     return rows;
 }
 Rows tray(DWORD shortcut) {
@@ -152,6 +154,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
             }
         }
     }
+    if(s&&msg==refreshMessage){EndMenu();return 0;}
     if(s&&msg==WM_MEASUREITEM){
         auto* m=reinterpret_cast<MEASUREITEMSTRUCT*>(lp);
         if(m->CtlType==ODT_MENU && m->itemData){
@@ -201,7 +204,7 @@ wstring nativeLabel(const Row& row) {
     return label;
 }
 }
-int show(HWND owner,POINT pt,const Rows& rows){
+int show(HWND owner,POINT pt,const Rows& rows,const std::function<void(HWND)>& track){
     if(rows.empty())return 0;
     const HINSTANCE instance=GetModuleHandleW(nullptr);
     static const bool registered=[&]{WNDCLASSW c{};c.lpfnWndProc=proc;c.hInstance=instance;
@@ -251,6 +254,8 @@ int show(HWND owner,POINT pt,const Rows& rows){
     SetForegroundWindow(host);
     UINT flags=TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_NONOTIFY;
     if(!animationsEnabled())flags|=TPM_NOANIMATION;
+    if(track)track(host);
+    Finally untrack{[&]{if(track)track(nullptr);}};
     int choice=TrackPopupMenuEx(menu,flags,pt.x,pt.y,host,nullptr);
     PostMessageW(host,WM_NULL,0,0);
     if(previous&&previous!=host&&IsWindow(previous)&&GetForegroundWindow()==host)SetForegroundWindow(previous);

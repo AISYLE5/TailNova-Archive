@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: bash gtk-fixture.sh FIXTURE_DIR SCALE TEST [ARGS...]
-# Used for clipboard, account/UI and optional preview runs. Never use a real bus,
+# Used for clipboard and account/UI tests. Never use a real bus,
 # settings directory or clipboard; each call owns a separate display and session.
 set -euo pipefail
 [[ $# -ge 3 && -d $1 && ( $2 == 1 || $2 == 2 ) ]] || {
@@ -30,7 +30,7 @@ env -u DBUS_SESSION_BUS_ADDRESS -u DBUS_SYSTEM_BUS_ADDRESS -u DBUS_STARTER_ADDRE
     -u WAYLAND_DISPLAY -u GTK_MODULES -u GTK_PATH -u GIO_EXTRA_MODULES \
     HOME="$session/home" XDG_CONFIG_HOME="$session/home/.config" XDG_DATA_HOME="$session/home/.local/share" \
     XDG_RUNTIME_DIR="$session/runtime" XDG_CACHE_HOME="$session/cache" XDG_STATE_HOME="$session/state" \
-    GSETTINGS_BACKEND=memory LC_ALL=C.UTF-8 TN_TEST_DRIVE_HELPER="$suite/workspace-fixture.py" \
+    GSETTINGS_BACKEND=memory LC_ALL=C.UTF-8 TN_TEST_DRIVE_HELPER=fixture \
     TN_TEST_ISOLATED_GTK=1 G_DEBUG=fatal-criticals GDK_BACKEND=x11 GDK_SCALE="$scale" GTK_A11Y=none GSK_RENDERER=cairo \
     xvfb-run -a -s "-screen 0 $screen" dbus-run-session --config-file="$session/session.conf" -- \
     bash -c 'export DBUS_SYSTEM_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:?}"; exec "$@"' gtk-fixture "$@"

@@ -2,7 +2,6 @@
 package com.aisyle.tailnova;
 
 import android.view.View;
-import android.widget.TextView;
 import org.json.JSONObject;
 import java.text.DateFormat;
 import java.util.Date;
@@ -32,7 +31,7 @@ final class CoreUpdate {
 		else if (result != null && result.optBoolean("available"))
 			hint = result.optBoolean("installable")
 					? host.getString(R.string.update_available, result.optString("latest")) : waiting(result);
-		((TextView) row.findViewById(R.id.rowSub)).setText(hint);
+		MainActivity.setSubtitle(row, hint);
 	}
 
 	private void request(String version) {

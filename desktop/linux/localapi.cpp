@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "../common/protocol.hpp"
 #include <sys/un.h>
+#include <sys/stat.h>
 #include "process.hpp"
 #include "../common/progress.hpp"
 #include "../common/local_http.hpp"
@@ -9,14 +10,19 @@
 namespace tn {
 
 namespace {
-Fd openLocal(Deadline until,WatchCancel cancel=noLocalCancel,bool verified=false){
+Fd openLocal(Deadline until,WatchCancel cancel=noLocalCancel){
     require(!stopped() && nowMs() < until, "Tailscale 请求超时。");
     Fd fd(::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
     require(bool(fd), "无法连接 Tailscale 服务，请确认TailNova 核心服务已启动并登录。");
     sockaddr_un address{};
     address.sun_family = AF_UNIX;
-    if(!verified)require(activeBackend()==Backend::Private, "Tailscale service is transitioning or unavailable.");
-    string path = "/run/tailnova-core/tailscaled.sock";
+    // The root-owned non-writable runtime directory and kernel peer credentials
+    // authenticate each actual LocalAPI connection; no systemd RPC per read.
+    struct stat dir{},endpoint{};
+    string path="/run/tailnova-core/tailscaled.sock";
+    require(!lstat("/run/tailnova-core",&dir)&&S_ISDIR(dir.st_mode)&&dir.st_uid==0&&!(dir.st_mode&0022)&&
+            !lstat(path.c_str(),&endpoint)&&S_ISSOCK(endpoint.st_mode)&&endpoint.st_uid==0);
+
     require(path.size() < sizeof address.sun_path, "Tailscale 套接字路径过长。");
     memcpy(address.sun_path, path.data(), path.size());
     if(::connect(fd.get(),reinterpret_cast<const sockaddr*>(&address),sizeof address)!=0){
@@ -24,15 +30,16 @@ Fd openLocal(Deadline until,WatchCancel cancel=noLocalCancel,bool verified=false
         int error=0;socklen_t size=sizeof error;
         require(!getsockopt(fd.get(),SOL_SOCKET,SO_ERROR,&error,&size)&&!error);
     }
+    struct ucred credentials{};socklen_t credentialSize=sizeof credentials;
+    require(!getsockopt(fd.get(),SOL_SOCKET,SO_PEERCRED,&credentials,&credentialSize)&&credentialSize==sizeof credentials&&credentials.uid==0&&credentials.pid>0);
     return fd;
 }
 }
-namespace {
-void exchangeLocal(string_view request,Deadline until,WatchCancel cancel,
+void localExchange(string_view request,Deadline until,WatchCancel cancel,
                    unsigned expected,const LocalProducer& produce,const LocalSink& consume,
-                   std::optional<uint64_t> length,bool verified){
+                   std::optional<uint64_t> length){
     ExchangeDeadline clock{until,bool(produce)||length.has_value()};
-    auto fd=openLocal(clock.next(nowMs(),true),cancel,verified);
+    auto fd=openLocal(clock.next(nowMs(),true),cancel);
     auto write=[&](string_view data){
         while(!data.empty()){
             waitFd(fd.get(),POLLOUT,clock.next(nowMs()),cancel);
@@ -50,23 +57,6 @@ void exchangeLocal(string_view request,Deadline until,WatchCancel cancel,
             require(n>=0);return size_t(n);
         }
     },expected,consume,length);
-    require(activeBackend()==Backend::Private);
-}
-string requestLocal(string_view request,Deadline until,unsigned expected,bool verified){
-    string body;exchangeLocal(request,until,noLocalCancel,expected,{},
-        [&](string_view part){body.append(part);},{},verified);return body;
-}
-}
-void localExchange(string_view request,Deadline until,WatchCancel cancel,
-                   unsigned expected,const LocalProducer& produce,const LocalSink& consume,
-                   std::optional<uint64_t> length){
-    exchangeLocal(request,until,cancel,expected,produce,consume,length,false);
-}
-string localRequest(string_view request,Deadline until,unsigned expected){
-    return requestLocal(request,until,expected,false);
-}
-string localRequest(string_view request,Deadline until){
-    return localRequest(request,until,200);
 }
 void watchOutgoing(WatchCancel cancel,const OutgoingConsumer& consume){
     auto until=nowMs()+2000;
@@ -106,16 +96,37 @@ void watchStatus(int cancel,const std::function<void(StatusEvent,bool)>& changed
             }
         },[&](string_view raw){
             if(!connected){connected=true;changed(StatusEvent::Current,true);}
-            else if(statusNotification(raw))changed(StatusEvent::Changed,shareNotification(raw));
+            else {
+                auto notice=receiverNotification(raw);
+                if(notice.status)changed(notice.session?StatusEvent::Session:StatusEvent::Changed,notice.shares);
+            }
         });
     }
 }
-Network localStatus(int64_t until) {
-    const auto mode=activeBackend();require(mode!=Backend::Unavailable);
-    return parseStatus(requestLocal(statusRequest,until,200,true));
+#include "../common/local-status.inc"
+namespace {
+void boundMutation(string request,const string& account,const string& session,vector<string> args){
+    try{(void)localRequest(request,nowMs()+10000);return;}
+    catch(const LocalStatusError& e){if(e.status!=403)throw;}
+    auto current=identityStatus();
+    require(current.protocol==tailnovaProtocol&&current.identity==account&&current.session==session);
+    args.insert(args.begin(),{"--disable-internal-agent",cli()});
+    auto child=spawn("/usr/bin/pkexec",args,false,false);
+    require(child.wait(-1,nowMs()+120000,[](string_view){})==0,tr("操作未完成。","Operation not completed."));
+}
+}
+void runBoundLogout(const string& account,const string& session){
+    require(validPeerKey(account)&&validSession(session));
+    auto body="{\"account\":\""+account+"\",\"session\":\""+session+"\"}";
+    boundMutation(localHttpRequest("POST","/localapi/v0/tailnova-logout",body),account,session,
+        {"tailnova-logout",account,session});
+}
+void runBoundPreference(const string& account,const string& session,const string& key,const string& value){
+    boundMutation(localHttpRequest("POST","/localapi/v0/tailnova-prefs",preferenceBody(account,session,key,value)),account,session,
+        {"tailnova-pref",account,session,key,value});
 }
 void runNetworkSet(const string& identity,const string& flag){
-    auto check=[&]{auto net=status();require(net.identity==identity&&net.hasAccount,
+    auto check=[&]{auto net=identityStatus();require(net.identity==identity&&net.hasAccount,
         tr("内核或账号已切换，请刷新重试。","Backend or account changed. Refresh and try again."));};
     const string exe=cli();
     auto run=[&](bool elevated,string& output){
@@ -134,7 +145,7 @@ void runNetworkSet(const string& identity,const string& flag){
               output.find("checkprefs access denied")!=string::npos)){
         check();output.clear();code=run(true,output);
     }
-    require(code==0,tr("Tailscale 未应用设置，请检查系统授权和设置冲突。","Tailscale did not apply the setting. Check authorization and conflicting settings."));
+    require(code==0,!output.empty()&&validUtf8(output)?output:tr("Tailscale 未应用设置，请检查系统授权和设置冲突。","Tailscale did not apply the setting. Check authorization and conflicting settings."));
     require(activeBackend()==Backend::Private);
 }
 

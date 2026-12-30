@@ -2,6 +2,7 @@
 #include "receiver.hpp"
 #include "../common/protocol.hpp"
 #include <cstring>
+#include <algorithm>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <net/if.h>
@@ -31,7 +32,7 @@ void ClipboardListener::closeServer() {
 }
 
 void ClipboardListener::start() { rebind(); }
-void ClipboardListener::pause() { cancelRetry();closeServer(); }
+void ClipboardListener::pause() { cancelRetry();closeServer();interruptClients(); }
 
 void ClipboardListener::rebind() {
     if(stopped_flag||stopped()){rebind({});return;}
@@ -40,6 +41,7 @@ void ClipboardListener::rebind() {
 
 void ClipboardListener::rebind(const Adapter& current) {
     cancelRetry();
+    if(current!=binding)interruptClients();
     closeServer();
     if (stopped_flag || stopped()) return;
     if (!current.index) return;
@@ -58,7 +60,7 @@ void ClipboardListener::rebind(const Adapter& current) {
 }
 
 void ClipboardListener::watchServer() {
-    if (stopped_flag || !server || watch || serving) return;
+    if (stopped_flag || !server || watch || clients.size()>=clipboardClientLimit) return;
     watch = g_unix_fd_add(server.get(), static_cast<GIOCondition>(G_IO_IN | G_IO_ERR | G_IO_HUP),
                           [](gint fd, GIOCondition condition, gpointer data) -> gboolean {
                               return static_cast<ClipboardListener*>(data)->onAccept(fd, condition);
@@ -100,59 +102,56 @@ gboolean ClipboardListener::onAccept(gint, GIOCondition condition) {
     Fd connection(fd);
     char ip[INET_ADDRSTRLEN]{};
     if (!inet_ntop(AF_INET, &remoteAddress.sin_addr, ip, sizeof ip)) return G_SOURCE_CONTINUE;
-    watch = 0;
-    try {
-        worker = std::thread([this, connection = std::move(connection), adapter = binding, remote = string(ip)]() mutable {
-            serve(std::move(connection), std::move(adapter), std::move(remote));
-        });
-        serving = true;
-    } catch (...) {
-        retryLater();
-    }
-    return G_SOURCE_REMOVE;
+    in_addr parsed{},localIP{};
+    if(!parseIp(ip,parsed)||!parseIp(binding.ip,localIP)||(tailnetAddress(ntohl(localIP.s_addr))&&!tailnetAddress(ntohl(parsed.s_addr)))||string_view(ip)==binding.ip)
+        return G_SOURCE_CONTINUE;
+    if(std::any_of(clients.begin(),clients.end(),[&](const auto& pair){return pair.second->remote==ip;}))
+        return G_SOURCE_CONTINUE;
+    auto client=std::make_shared<Client>();client->socket=std::move(connection);client->remote=ip;
+    auto id=++nextClient;
+    clients.emplace(id,client);
+    try{client->worker=std::thread([this,id,client,adapter=binding]{serve(id,client,adapter);});}
+    catch(...){clients.erase(id);return G_SOURCE_CONTINUE;}
+    if(clients.size()>=clipboardClientLimit){watch=0;return G_SOURCE_REMOVE;}
+    return G_SOURCE_CONTINUE;
 }
 
-void ClipboardListener::serve(Fd connection, Adapter adapter, string remote) {
+void ClipboardListener::serve(uint64_t id,const std::shared_ptr<Client>& client,Adapter adapter) {
     try {
-        receiveText(connection.get(),adapter,remote,commit,[]{return !stopped();});
+        receiveText(client->socket.get(),adapter,client->remote,commit,[]{return !stopped();});
     } catch (const Error& exc) {
-        if (!exc.why.empty()) g_debug("TailNova: rejected clipboard from %s: %s", remote.c_str(), exc.why.c_str());
+        if (!exc.why.empty()) g_debug("TailNova: rejected clipboard from %s: %s",client->remote.c_str(),exc.why.c_str());
     } catch (...) {
-        g_debug("TailNova: clipboard receive from %s failed", remote.c_str());
+        g_debug("TailNova: clipboard receive from %s failed",client->remote.c_str());
     }
-    connection.close();
-    {
-        std::lock_guard guard(stateLock);
-        if (!stopped_flag)
-            afterId = g_idle_add([](gpointer data) -> gboolean {
-                return static_cast<ClipboardListener*>(data)->afterClient();
-            }, this);
-    }
+    struct Done{ClipboardListener* owner;uint64_t id;};
+    std::lock_guard guard(stateLock);
+    if(!stopped_flag)client->after=g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,[](gpointer data)->gboolean{
+        auto done=static_cast<Done*>(data);return done->owner->afterClient(done->id);
+    },new Done{this,id},[](gpointer data){delete static_cast<Done*>(data);});
 }
 
-gboolean ClipboardListener::afterClient() {
-    afterId = 0;
-    serving = false;
-    if (worker.joinable()) worker.join();
-    watchServer();
-    return G_SOURCE_REMOVE;
+gboolean ClipboardListener::afterClient(uint64_t id){
+    auto it=clients.find(id);if(it==clients.end())return G_SOURCE_REMOVE;
+    auto client=it->second;
+    {std::lock_guard guard(stateLock);client->after=0;}
+    if(client->worker.joinable())client->worker.join();
+    clients.erase(it);watchServer();return G_SOURCE_REMOVE;
+}
+
+void ClipboardListener::interruptClients(){
+    for(const auto& [id,client]:clients)if(client->socket)::shutdown(client->socket.get(),SHUT_RDWR);
 }
 
 void ClipboardListener::stop() {
     {
         std::lock_guard guard(stateLock);
         stopped_flag = true;
-        if (afterId) {
-            g_source_remove(afterId);
-            afterId = 0;
-        }
+        for(const auto& [id,client]:clients)if(client->after){g_source_remove(client->after);client->after=0;}
     }
-    cancelRetry();
-    closeServer();
-    if (worker.joinable()) {
-        if (worker.get_id() == std::this_thread::get_id()) worker.detach();
-        else worker.join();
-    }
+    cancelRetry();closeServer();interruptClients();
+    for(const auto& [id,client]:clients)if(client->worker.joinable())client->worker.join();
+    clients.clear();
 }
 
 NetlinkWatcher::NetlinkWatcher(std::function<void()> onChanged) : onChanged(std::move(onChanged)) {

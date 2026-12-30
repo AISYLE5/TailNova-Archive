@@ -4,6 +4,8 @@
 #include <glib-unix.h>
 #include <mutex>
 #include <thread>
+#include <map>
+#include <memory>
 
 namespace tn {
 class ClipboardListener {
@@ -25,17 +27,18 @@ private:
     void watchServer();
     void cancelRetry();
     gboolean onAccept(gint fd, GIOCondition condition);
-    void serve(Fd connection, Adapter adapter, string remote);
-    gboolean afterClient();
+    struct Client { Fd socket;string remote;std::thread worker;guint after=0; };
+    void serve(uint64_t id,const std::shared_ptr<Client>& client,Adapter adapter);
+    gboolean afterClient(uint64_t id);
+    void interruptClients();
 
     ClipboardCommit commit;
     std::function<void(const string&)> onError;
     Fd server;
     guint watch = 0, retryId = 0;
-    guint afterId = 0;
-    bool serving = false;
     std::mutex stateLock;
-    std::thread worker;
+    std::map<uint64_t,std::shared_ptr<Client>> clients;
+    uint64_t nextClient=0;
 };
 
 class NetlinkWatcher {

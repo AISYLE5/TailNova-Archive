@@ -7,7 +7,7 @@
 ## 版本与接口
 
 - 应用与 Android 模块共用 [module.prop](../android/module/module.prop) 的 version（当前为 1.0.0）和 Android versionCode。版本为规范稳定 x.y.z、每段不超过 65535；versionCode 为正十进制整数且不超过 2100000000。Python 打包时注入 APK 版本；桌面 CMake 同步生成 GUI 与 Windows PE 版本，Debian 包内部版本为 `<应用版本>+ts<核心版本>`。
-- Android 包名为 `com.aisyle.tailnova`，Root 模块 ID 为 `tailnova`；minSdk 26、targetSdk 34、Java 源级别 11。TN1 和 `TailNova-ABI-1` 是独立的本地协议/兼容标识，不是应用版本。修改跨组件接口时同步构建并验证配套 APK、模块及核心。
+- Android 包名为 `com.aisyle.tailnova`，Root 模块 ID 为 `tailnova`；minSdk 26、targetSdk 34、Java 源级别 11。TN1、`TailNova-ABI-1` 和桌面私有协议 1 是当前一致的协议标识，不是应用版本或打包修订。修改跨组件接口时同步构建并验证配套 APK、模块及核心。
 - 桌面核心和 Wintun 版本见 [core-lock.json](../desktop/core-lock.json)；Android 上游版本由构建标签指定。公开清单和打包修订见[版本和更新通道](CORE-UPDATES.md#版本和更新通道)。
 
 ## 构建
@@ -81,7 +81,7 @@ python tools/desktop/update_core.py 1.106.6 --write
 
 ### 签名与缓存
 
-APK 默认使用 `android/app/keystore/tailnova.jks`（不存在时生成），可通过 `TAILNOVA_KEYSTORE` 指定已有密钥、通过 `TAILNOVA_KS_PASS` 提供密码。应用升级须沿用签名；密钥、SDK、Go 模块缓存、本地工具、生成制品均不作为源码提交。
+开发 APK 默认使用 `android/app/keystore/tailnova.jks`（不存在时生成），可通过 `TAILNOVA_KEYSTORE` 指定已有密钥、通过 `TAILNOVA_KS_PASS` 提供密码。发布构建设置 `TAILNOVA_RELEASE_BUILD=1`，必须显式指定已有 keystore、密码和 `TAILNOVA_APK_CERT_SHA256` 固定证书 SHA-256，禁止自动生成发布密钥。应用升级须沿用签名；密钥、SDK、Go 模块缓存、本地工具、生成制品均不作为源码提交。
 
 `python tools/clean_build_cache.py` 仅预览过期桌面核心及更新器缓存。确认无其他构建任务后可附加 `--apply`，保留当前及每目标最近上一版本和不完整缓存，不触及发布成品及历史备份。
 
@@ -102,10 +102,10 @@ bin/tn-guard api bypass
 | 结果 | 排查方向 |
 | --- | --- |
 | `guard OK` | 监督进程可达；失败时检查模块启用状态、Root 权限和安装版本 |
-| `TailNova-ABI-1 <版本>` | 本地核心文件版本/ABI；不代表进程正在运行 |
+| `TailNova-ABI-1 <版本> <修订>` | 本地核心文件版本/ABI；不代表进程正在运行 |
 | `backend=Running`、本机 `online=true` | 核心报告在线，不能据此判断所有目标设备可达 |
 | `NoState`、`NeedsLogin` 或 `online=false` | 检查核心启动状态、账号、网络、DNS 及控制服务器连接 |
-| 绕行 `active` 小于 `total` | 检查暂停、单条禁用、接口及本机地址条件 |
+| 绕行 `active` 小于 `total` | 检查逐条禁用、核心/出口节点状态、受保护路由、接口及本机网络条件 |
 
 KernelSU 可能将模块暂存在 modules_update；安装后若服务已启动，重启后仍应复核新开机脚本与挂载。监督日志与核心日志位于 `/data/adb/tailscale/run/`，可用 `tailscaled.service status` 和 `tailscaled.service log service` 辅助诊断。节点状态、备份、原始日志可能包含密钥和设备信息，不应公开上传。
 
@@ -137,7 +137,8 @@ Android Root 配置目录为 `/data/adb/tailscale/`，优先使用界面或控�
 | --- | --- |
 | `udp.port` | 十进制 0–65535，默认请求 41641，0 为自动分配；守护进程重启后生效 |
 | `runtime.conf` | UTF-8 文本，每行 `键=值`、无空格与引号；监督进程启动时读取，建议权限 0600 |
-| `bypass.conf` | 每行一个 IPv4 绕行规则，格式见下方；支持暂停、单条禁用 |
+| `bypass-<sha256(profileID)>.json` | 当前档案的 UTF-8 JSON 规则数组；逐条启停 |
+| `bypass-profile` | 上次明确确认的档案 ID；停机时仅供只读展示，必须启动并取得当前会话才能提交修改 |
 | `taildrop.dir` | 规范的 `/storage/` 下绝对路径，默认 `/storage/emulated/0/Download/TailNova`；保留路径中的空格 |
 
 | runtime.conf 变量 | 默认 | 有效值 |
@@ -145,14 +146,18 @@ Android Root 配置目录为 `/data/adb/tailscale/`，优先使用界面或控�
 | `TS_UPDATE_AUTO` | true | true / false |
 | `TS_UPDATE_INTERVAL_HOURS` | 24 | 1–168 小时 |
 
-绕行规则样例：
+绕行规则使用统一 JSON 模型（Android 当前 profile 对应的 `bypass-<sha256(profileID)>.json`，桌面端当前 profile 的 `TailNovaBypassRules`）：
 
-```text
-192.168.1.0/24 wlan0@192.168.1.0/24 tcp 443
-off 192.168.2.1 wlan0 udp 123
+```json
+[
+  {"name":"校园网","enabled":true,"destination":"100.100.100.100/32","interface":"wlan0","localNetwork":"10.252.0.0/15","protocol":"tcp","ports":"80,443,8000-8100","when":"core"},
+  {"name":"IPv6 局域网","enabled":false,"destination":"fd00:1234::/64","interface":"system","localNetwork":"","protocol":"all","ports":"*","when":"exit"}
+]
 ```
 
-第二字段的 `@本机IPv4网段` 可省略，首行可用 `paused` 暂停全部，`off ` 禁用该行。目的及本机网段须为合法 IPv4/CIDR（非默认路由），端口为 1–65535，可用逗号列出多个。限制为 4096 字节、32 个协议/端口条件（含禁用项）；启用的同协议、同端口目的网段不能重叠，Quad100 TCP/UDP 53 保留给 DNS。实现见 [config.go](../tools/android/core/bridge/config.go)。
+`interface` 写实际接口名或显式 `system`（当前系统实际默认出口，不确定时等待）；`localNetwork` 留空或指定所选出口的本机网络条件；`when` 为 `core` 或 `exit`。协议为 `all`、`tcp`、`udp`、`both` 或 `icmp`（根据目的地址族选择 ICMP/ICMPv6），全部端口为 `*`，TCP/UDP 支持逗号和起止端口。Windows 只接受 `all`。最多 32 条规则、64 个匹配选择器、7800 UTF-8 字节；目的默认路由和保留地址不可用于普通绕行。Android/Linux 的窄 CGNAT 例外要求具体接口、明确本机网络和有限 TCP/UDP 端口，MagicDNS 53 始终保留。超过限制、无效 CIDR 或同优先级交叠会返回具体规则错误。核心正在使用的策略、接口或网络条件变化时重新协调；缺少可用接口、网络或本机路由的规则单独等待，不影响其他已满足条件的规则。
+
+Linux 使用有所有权标记的策略路由及目的限定专属表，Android 使用 netd 的接口路由表；Windows 使用隧道路由排除、IP Helper 指定接口及 WFP 确认。测试不登录 Tailnet。真实网络换网、休眠恢复、接口消失、各类内核及 WFP 应用/撤销必须在隔离设备或虚拟机验收。Android UI 提交 `config`、预期旧配置、`scope` 和 session；桌面 UI 使用 `{"expectedAccount":"owner:node","expectedSession":"32hex","expected":[...],"rules":[...]}`，拒绝过期档案的修改。旧 `bypass.conf` 不迁移。
 
 ## 运行测试
 
@@ -193,11 +198,10 @@ Linux GTK 测试由 [gtk-fixture.sh](../tests/desktop/linux/gtk-fixture.sh) 隔�
 
 ### Android 收件核对
 
-若发布后确认结果不明，先核对收件目录和源文件，确认当前账号。完整列表不再包含该名称时会自动解除暂停。仍有源文件且需要重新导出时，可在 Android Root 终端按来源执行其中一条命令。命令只解除指定文件名的暂停并请求重新收件，可能产生带编号的副本，不覆盖已有文件。收件忙时待当前批次完成再操作。
+收件事务按本机档案及稳定 item ID 保存。已确认持久化的本地目标仅重试 ACK；如果此前发布结果确实未知，保留源项并提示先核对。本机收件诊断命令使用当前账号、会话和 item ID（不再接受名称或旧全局 incoming 目录）：
 
 ```sh
-/data/adb/tailscale/bin/tn-guard api receive-retry account 'video.mp4'
-/data/adb/tailscale/bin/tn-guard api receive-retry local 'video.mp4'
+/data/adb/tailscale/bin/tn-guard api receive-retry <itemID> <account> <session>
 ```
 
-`account` 对应当前账号的 LocalAPI 等待列表，`local` 对应模块私有 incoming 目录。
+此命令重新验证、恢复同一事务，仅在相同账号和当前会话下运行，不会清空旧事务以盲目发送。准备结果失效时保留源、按同一 ID 重新复制到当前经授权目录；发布结果仍未知时继续保留源。

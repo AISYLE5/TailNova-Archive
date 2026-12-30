@@ -16,8 +16,8 @@ from tools.build_support import digest
 
 def fixture_scripts():
     desktop = HERE.parent / "desktop"
-    return [HERE / name for name in ("desktop-core.py", "package-cli.py", "cache-clean.py", "artifact-fixture.py")] + [
-        HERE.parent / "android/artifact-fixture.py", desktop / "linux/deb-layout.py", desktop / "taildrive/tutorial.py"]
+    return [HERE / name for name in ("desktop-core.py", "package-cli.py", "cache-clean.py", "artifact-fixture.py", "core-sign.py")] + [
+        HERE.parent / "android/artifact-fixture.py", desktop / "linux/deb-layout.py"]
 
 
 def offline():

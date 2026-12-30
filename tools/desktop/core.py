@@ -15,9 +15,12 @@ import zipfile
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.build_support import BUILD, ROOT, digest, go_tool, version_tuple
+from tools.core_overlay import overlay_files as exact_overlays
 
 LOCK = ROOT / "desktop/core-lock.json"
 CACHE = BUILD / "seed-bin/desktop"
+CORE_PROTOCOL = 1
+CORE_REVISION = 2
 
 
 def names(system):
@@ -40,12 +43,16 @@ def verify_windows_pe(path, arch):
 def verify(seed, system, arch, lock):
     meta = json.loads((seed / "seed.json").read_text("utf-8"))
     expected = names(system)
-    if (meta.get("lock") != lock or meta.get("target") != [system, arch]
+    if (type(meta.get("protocol")) is not int or meta["protocol"] != CORE_PROTOCOL or meta.get("revision") != CORE_REVISION or meta.get("lock") != lock or meta.get("target") != [system, arch]
             or set(meta.get("sha256", {})) != set(expected)
             or any(digest(seed / name) != meta["sha256"][name] for name in expected)):
         raise ValueError(f"Invalid desktop seed: {seed}")
+    verify_architecture(seed, system, arch)
+
+
+def verify_architecture(seed, system, arch):
     # Reject wrong-architecture executables, even if a local seed was mislabeled.
-    for name in expected[:2] + (["wintun.dll"] if system == "windows" else []):
+    for name in names(system)[:2] + (["wintun.dll"] if system == "windows" else []):
         if system == "windows":
             verify_windows_pe(seed / name, arch)
         else:
@@ -76,16 +83,52 @@ def core_inputs(system):
     profiles = [
         (system + "OverlaySHA256", desktop / system / "core-overlay.json"),
         ("cliOverlaySHA256", ROOT / "desktop/common/core-cli-overlay.json"),
+        ("stateOverlaySHA256", ROOT / "tools/common/core/state-overlay.json"),
+        ("routeEventsOverlaySHA256", ROOT / "tools/common/core/route-events-overlay.json"),
+        ("driveOverlaySHA256", ROOT / "tools/common/core/drive-overlay.json"),
         ("bypassOverlaySHA256", ROOT / "desktop/common/core-bypass-overlay.json"),
+        ("bypassPlatformOverlaySHA256", desktop / system / "core-bypass-platform.json"),
+        ("sessionOverlaySHA256", ROOT / "tools/common/core/session-overlay.json"),
     ]
     sources = [
+        ("stateModelSHA256", ROOT / "tools/common/core/state.go", "tnstate/state.go"),
+        ("stateTestsSHA256", ROOT / "tools/common/core/state_test.go", "tnstate/state_test.go"),
+        ("sessionSHA256", ROOT / "tools/common/core/session.go", "ipn/ipnlocal/tailnova_session.go"),
+        ("sessionTestSHA256", ROOT / "tools/common/core/session_test.go", "ipn/ipnlocal/tailnova_session_test.go"),
+        ("sessionPlatformSHA256", desktop / "common/core-session-platform.go", "ipn/ipnlocal/tailnova_session_platform.go"),
+        ("prefCoreSHA256", ROOT / "tools/common/core/preferences.go", "ipn/ipnlocal/tailnova_preferences.go"),
+        ("prefAPISHA256", ROOT / "tools/common/core/preferences-api.go", "ipn/localapi/tailnova_preferences.go"),
+        ("prefCLISHA256", desktop / "common/core-pref-cli.go", "cmd/tailscale/cli/tailnova_pref.go"),
+        ("hostinfoAppSHA256", ROOT / "tools/common/core/app.go", "hostinfo/tailnova_app.go"),
+        ("inboxCoreSHA256", ROOT / "tools/common/core/inbox.go", "feature/taildrop/tailnova_inbox.go"),
+        ("inboxUnixSHA256", ROOT / "tools/common/core/inbox-unix.go", "feature/taildrop/tailnova_inbox_unix.go"),
+        ("inboxWindowsSHA256", ROOT / "tools/common/core/inbox-windows.go", "feature/taildrop/tailnova_inbox_windows.go"),
+        ("inboxFixtureSHA256", ROOT / "tools/common/core/inbox-test.go", "feature/taildrop/tailnova_inbox_test.go"),
+        ("driveApiSHA256", ROOT / "tools/common/core/drive-api.go", "ipn/localapi/tailnova_drive.go"),
+        ("driveApiTestSHA256", ROOT / "tools/common/core/drive-api_test.go", "ipn/localapi/tailnova_drive_test.go"),
+        ("driveTestsSHA256", ROOT / "tools/common/core/drive-account_test.go", "ipn/ipnlocal/tailnova_drive_account_test.go"),
+        ("stateEndpointSHA256", desktop / "common/core-status.go", "ipn/localapi/tailnova_status.go"),
+        ("stateEndpointTestSHA256", desktop / "common/core-status_test.go", "ipn/localapi/tailnova_status_test.go"),
+        ("inboxBindingSHA256", ROOT / "tools/common/core/taildrop-binding.go", "feature/taildrop/tailnova_binding.go"),
+        ("inboxBindingTestSHA256", ROOT / "tools/common/core/taildrop-binding_test.go", "feature/taildrop/tailnova_binding_test.go"),
+        ("driveAccountSHA256", ROOT / "tools/common/core/drive-account.go", "ipn/ipnlocal/tailnova_drive_account.go"),
         ("accountFlowSHA256", desktop / "common/accountflow.go", "cmd/tailscale/cli/tailnova_account.go"),
+        ("accountFlowTestSHA256", desktop / "common/accountflow_test.go", "cmd/tailscale/cli/tailnova_account_test.go"),
+        ("bypassParserSHA256", ROOT / "tools/android/core/bridge/config.go", "tnpolicy/config.go"),
+        ("bypassPolicySHA256", desktop / "common/core-policy.go", "tnpolicy/desktop.go"),
         ("bypassSHA256", desktop / "common/core-bypass.go", "ipn/ipnlocal/tailnova_bypass.go"),
         ("bypassRouterSHA256", desktop / "common/core-bypass-router.go", "wgengine/router/tailnova_bypass.go"),
         ("conflictGuardSHA256", desktop / system / "core-conflict.go", f"cmd/tailscaled/tailnova_conflict_{system}.go"),
     ]
     if system == "windows":
+        sources.extend([("bypassWindowsSHA256", desktop / "windows/core-policy.go", "tnpolicy/desktop_windows.go"), ("bypassWindowsFirewallSHA256", desktop / "windows/firewall-bypass.go", "wf/tailnova_bypass_windows.go")])
         sources.append(("driveSHA256", desktop / system / "core-drive.go", "cmd/tailscaled/tailnova_drive_windows.go"))
+    if system == "linux":
+        sources.extend([
+            ("bypassRulesSHA256", ROOT / "tools/android/core/bridge/rules_linux.go", "tnpolicy/rules_linux.go"),
+            ("bypassLinuxSHA256", desktop / "linux/core-policy.go", "tnpolicy/desktop_linux.go"),
+            ("bypassLinuxFirewallSHA256",desktop / "linux/firewall-bypass.go","util/linuxfw/tailnova_bypass_linux.go"),
+        ])
     return profiles, sources
 
 
@@ -94,7 +137,10 @@ def cache_identity(system):
     lock = json.loads(LOCK.read_text("utf-8"))
     version_tuple(lock["version"])
     # Every actual injected source and exact overlay participates in the key.
+    lock["protocol"] = CORE_PROTOCOL
+    lock["revision"] = CORE_REVISION
     lock[system + "BuildTags"] = "ts_omit_clientupdate"
+    lock["overlayToolSHA256"] = digest(ROOT / "tools/core_overlay.py")
     lock.update({key: digest(path) for key, path in profiles})
     lock.update({key: digest(path) for key, path, _ in sources})
     cache_id = hashlib.sha256(json.dumps(lock, sort_keys=True).encode()).hexdigest()[:16]
@@ -103,21 +149,7 @@ def cache_identity(system):
 
 def overlay_files(source, system):
     profiles, _ = core_inputs(system)
-    files = {}
-    for _, profile in profiles:
-        for name, edits in json.loads(profile.read_text("utf-8")).items():
-            rel = Path(name)
-            if rel.is_absolute() or rel.drive or ".." in rel.parts:
-                raise ValueError(f"Invalid core overlay path: {name}")
-            if name not in files:
-                files[name] = (source / rel).read_text("utf-8")
-            text = files[name]
-            for old, new, count in edits:
-                if not old or count <= 0 or text.count(old) != count:
-                    raise ValueError(f"Review {system} core overlay after upstream update: {profile.name}: {name}")
-                text = text.replace(old, new)
-            files[name] = text
-    return files
+    return exact_overlays(source, [profile for _, profile in profiles])
 
 
 def apply_private_core(source, system, files=None):
@@ -127,9 +159,46 @@ def apply_private_core(source, system, files=None):
         files = overlay_files(source, system)
     _, sources = core_inputs(system)
     for _, path, dest in sources:
+        (source / dest).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, source / dest)
     for name, text in files.items():
         (source / name).write_bytes(text.encode("utf-8"))
+
+
+def download_module(go, env, lock, cwd):
+    """Resolve the exact checked Go module and retain its real failure diagnostics."""
+    result = subprocess.run([str(go), "mod", "download", "-json", "tailscale.com@v" + lock["version"]],
+                            cwd=cwd, env=env, capture_output=True, text=True, errors="replace")
+    if result.returncode:
+        raise RuntimeError(result.stdout.strip() or result.stderr.strip() or "Tailscale module download failed")
+    meta = json.loads(result.stdout)
+    if meta.get("Version") != "v" + lock["version"] or meta.get("Sum") != lock["moduleSum"]:
+        raise ValueError("Tailscale module checksum/version mismatch")
+    return Path(meta["Dir"])
+
+
+def online_module_env():
+    return dict(os.environ, GOWORK="off", GOFLAGS="", GOTOOLCHAIN="local", GOSUMDB="sum.golang.org",
+                GONOSUMDB="", GOPRIVATE="", GONOPROXY="none")
+
+
+def warm_core_cache():
+    """Explicit online stage before immutable, offline native fixtures."""
+    lock = json.loads(LOCK.read_text("utf-8")); go = go_tool(); env = online_module_env()
+    with tempfile.TemporaryDirectory(prefix="tailnova-core-cache-") as tmp:
+        root = Path(tmp)
+        source = download_module(go,env,lock,root)
+        # Verify the downloaded module as a dependency, not as the main module.
+        subprocess.run([str(go),"mod","init","tailnova.local/verify-cache"],cwd=root,env=env,check=True)
+        subprocess.run([str(go),"mod","edit","-require=tailscale.com@v"+lock["version"]],cwd=root,env=env,check=True)
+        subprocess.run([str(go),"mod","download","tailscale.com"],cwd=root,env=env,check=True)
+        subprocess.run([str(go),"mod","verify"],cwd=root,env=env,check=True)
+        # Fetch the pinned go.mod/go.sum dependency graph in a private writable
+        # copy. The following native fixtures intentionally disable the proxy.
+        stage=root/"source"; writable_module_copy(source,stage)
+        subprocess.run([str(go),"mod","download","all"],cwd=stage,env=env,check=True)
+        subprocess.run([str(go),"mod","verify"],cwd=stage,env=env,check=True)
+        print(f"PASS checksum-verified Tailscale v{lock['version']} cache and dependencies")
 
 
 def prepare(system, arch):
@@ -143,17 +212,13 @@ def prepare(system, arch):
         return seed
     seed.parent.mkdir(parents=True, exist_ok=True)
     go = go_tool()
-    env = dict(os.environ, GOWORK="off", GOFLAGS="", GOTOOLCHAIN="local")
+    env = online_module_env()
     with tempfile.TemporaryDirectory(dir=seed.parent) as tmp:
         stage = Path(tmp) / "core"
         stage.mkdir()
-        meta = json.loads(subprocess.check_output(
-            [go, "mod", "download", "-json", "tailscale.com@v" + version], cwd=tmp, env=env))
-        if meta["Version"] != "v" + version or meta["Sum"] != lock["moduleSum"]:
-            raise ValueError("Tailscale module checksum/version mismatch")
-        src = Path(meta["Dir"])
+        src = download_module(go, env, lock, tmp)
         env.update(GOOS=system, GOARCH=arch, CGO_ENABLED="0")
-        flags = f"-s -w -X tailscale.com/version.shortStamp={version} -X tailscale.com/version.longStamp={version}-TailNova"
+        flags = f"-s -w -X tailscale.com/version.shortStamp={version} -X tailscale.com/version.longStamp={version}-TailNova-ABI1"
         # Copy the checksum-verified module into a private build tree; Go
         # deliberately disallows overlays that replace files in GOMODCACHE.
         # Source drift is fatal.
@@ -182,9 +247,9 @@ def prepare(system, arch):
             with zipfile.ZipFile(archive) as z:
                 for member, dest in [(f"wintun/bin/{arch}/wintun.dll","wintun.dll"), ("wintun/LICENSE.txt","WINTUN-LICENSE.txt")]:
                     (stage / dest).write_bytes(z.read(member))
-        manifest = {"lock":lock, "target":[system,arch], "sha256":{n:digest(stage/n) for n in names(system)}}
+        manifest = {"protocol":CORE_PROTOCOL,"revision":CORE_REVISION,"lock":lock, "target":[system,arch], "sha256":{n:digest(stage/n) for n in names(system)}}
         (stage / "seed.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        verify(stage, system, arch, lock)
+        verify_architecture(stage, system, arch)
         stage.rename(seed)
     return seed
 

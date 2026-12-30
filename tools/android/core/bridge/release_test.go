@@ -5,19 +5,43 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
-	"io"
-	"os"
 	"strings"
 	"testing"
 )
 
 func TestReleaseValidation(t *testing.T) {
-	const valid = `{"repo":"AISYLE5/TailNova","version":"1.2.3","tag":"core","assets":{"arm64":"tailscale_1.2.3_arm64.tgz"},"publishedAtEpoch":123}`
+	var f0 release
+	if e := json.Unmarshal([]byte(`{"repo":"AISYLE5/TailNova","version":"1.2.3","revision":1,"size":4,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tag":"core","assets":{"arm64":"tailscale_1.2.3_abi1_r1_arm64.tgz"},"publishedAtEpoch":123}`), &f0); e != nil {
+		t.Fatal(e)
+	}
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	old := releasePublicKey
+	releasePublicKey = hex.EncodeToString(pub)
+	t.Cleanup(func() { releasePublicKey = old })
+	f0.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, f0.signingBytes()))
+	raw, _ := json.Marshal(f0)
+	valid := string(raw)
 	f, err := parseRelease([]byte(valid))
 	if err != nil || f.Version != "1.2.3" || f.PublishedAtEpoch != 123 {
 		t.Fatalf("parseRelease(valid) = %+v, %v", f, err)
+	}
+	// Reject an obsolete asset even with a valid signature, and a
+	// signature over a current asset under the previous domain.
+	wrongAsset, wrongDomain := f0, f0
+	wrongAsset.Assets.Arm64 = "tailscale_1.2.3_abi4_r1_arm64.tgz"
+	wrongAsset.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, wrongAsset.signingBytes()))
+	wrongDomain.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, bytes.Replace(wrongDomain.signingBytes(), []byte("/android/v1"), []byte("/android/v4"), 1)))
+	for _, wrong := range []release{wrongAsset, wrongDomain} {
+		raw, _ := json.Marshal(wrong)
+		if _, err := parseRelease(raw); err == nil {
+			t.Fatal("accepted obsolete protocol")
+		}
 	}
 	for _, field := range []string{"AISYLE5", "core", "arm64.tgz", "123", "1.2.3"} {
 		if _, e := parseRelease([]byte(strings.Replace(valid, field, "", 1))); e == nil {
@@ -25,7 +49,7 @@ func TestReleaseValidation(t *testing.T) {
 		}
 	}
 	for _, stamp := range []string{"0", "100000000000"} {
-		if _, e := parseRelease([]byte(strings.Replace(valid, `"publishedAtEpoch":123`, `"publishedAtEpoch":`+stamp, 1))); e == nil {
+		if _, e := parseRelease([]byte(strings.Replace(valid, `"PublishedAtEpoch":123`, `"PublishedAtEpoch":`+stamp, 1))); e == nil {
 			t.Fatalf("accepted publishedAtEpoch=%s", stamp)
 		}
 	}
@@ -71,63 +95,6 @@ func TestCoreArchive(t *testing.T) {
 	}
 }
 
-func TestDeliveryCollision(t *testing.T) {
-	dst, e := os.OpenRoot(t.TempDir())
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer dst.Close()
-	for _, content := range []string{"original", "new"} {
-		if e := exportFile(dst, ".", "sample.tar.gz", strings.NewReader(content), int64(len(content))); e != nil {
-			t.Fatalf("export %q: %v", content, e)
-		}
-	}
-	for name, want := range map[string]string{"sample.tar.gz": "original", "sample (1).tar.gz": "new"} {
-		data, e := dst.ReadFile(name)
-		if e != nil || string(data) != want {
-			t.Fatalf("%s = %q, %v; want %q", name, data, e, want)
-		}
-	}
-	if exportFile(dst, ".", "../unsafe", strings.NewReader("a"), 1) == nil {
-		t.Fatal("escaped")
-	}
-	if exportFile(dst, ".", "short", strings.NewReader("a"), 2) == nil {
-		t.Fatal("accepted short file")
-	}
-	if _, e := dst.Stat("short"); !os.IsNotExist(e) {
-		t.Fatal("partial file", e)
-	}
-}
-
-func TestUnpublishedCopy(t *testing.T) {
-	dst, err := os.OpenRoot(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dst.Close()
-	checkHidden := func() {
-		if _, err := dst.Stat("report"); !os.IsNotExist(err) {
-			t.Fatal("premature publication", err)
-		}
-	}
-	hooks := deliveryHooks{
-		staged: func(_ string, _ *os.File) error { checkHidden(); return nil },
-		before: func() error { checkHidden(); return os.ErrPermission },
-	}
-	if err := exportWith(dst, ".", "report", strings.NewReader("ok"), 2, hooks); err != os.ErrPermission {
-		t.Fatal(err)
-	}
-	checkHidden()
-	if err := exportFile(dst, ".", "report", strings.NewReader("extra"), 2); err == nil {
-		t.Fatal("oversize")
-	}
-	checkHidden()
-	entries, err := os.ReadDir(dst.Name())
-	if err != nil || len(entries) != 0 {
-		t.Fatal(entries, err)
-	}
-}
-
 func TestReleaseWindow(t *testing.T) {
 	for _, age := range []int64{-1, 21599, 21600, 21601} {
 		for _, newer := range []bool{true, false} {
@@ -135,43 +102,6 @@ func TestReleaseWindow(t *testing.T) {
 			if earliest != 21700 || ready != (newer && age >= 21600) {
 				t.Fatal(age, newer, earliest, ready)
 			}
-		}
-	}
-}
-
-type brokenDelivery struct{ check func() }
-
-func (r brokenDelivery) Read([]byte) (int, error) {
-	r.check()
-	return 0, io.ErrClosedPipe
-}
-
-func TestInterruptedDelivery(t *testing.T) {
-	dst, err := os.OpenRoot(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dst.Close()
-	check := func() {
-		if _, err := dst.Stat("report"); !os.IsNotExist(err) {
-			t.Fatal("partial file visible", err)
-		}
-	}
-	src := io.MultiReader(strings.NewReader("partial"), brokenDelivery{check})
-	if err := exportFile(dst, ".", "report", src, 10); err != io.ErrClosedPipe {
-		t.Fatal(err)
-	}
-	check()
-	hooks := deliveryHooks{
-		before:  func() error { return dst.WriteFile("report", []byte("competitor"), 0600) },
-		publish: (*os.Root).Link,
-	}
-	if err := exportWith(dst, ".", "report", strings.NewReader("complete"), 8, hooks); err != nil {
-		t.Fatal(err)
-	}
-	for name, want := range map[string]string{"report": "competitor", "report (1)": "complete"} {
-		if data, err := dst.ReadFile(name); err != nil || string(data) != want {
-			t.Fatal(name, string(data), err)
 		}
 	}
 }

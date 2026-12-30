@@ -61,7 +61,7 @@
             text(model.onlineSummary(),{pad,y+20,right,y+40},c.muted,Small);
         auto actionRect=[&](float top){return Rect{pad,top,right,top+ui::homeQuickHeight};};
         button(clipboardId,actionRect(layout.clipboard),ui::send.get(),true,sendActionAvailable());
-        button(filesId,actionRect(layout.files),ui::sendFilesLabel.get(),false,sendActionAvailable(),true);
+        button(filesId,actionRect(layout.files),ui::sendFilesLabel.get(),false,mode==SendMode::Checked?sendActionAvailable():model.available(false),true);
         box({pad,float(layout.mode),right,float(layout.bottom-16)},10,c.panel,c.line);
         drawSendMode(float(layout.mode));
         text(ui::modeHint(mode==SendMode::Checked,compact),{pad+12,float(layout.hint),right-12,float(layout.devices-6)},c.muted,Small);
@@ -74,28 +74,42 @@
                 {pad+12,y,right-(login?100:12),y+ui::homeDeviceHeight},c.muted,Small);
         }
         const bool selectable=mode==SendMode::Checked;
-        // Checked rows remain keyboard and accessibility targets even off screen.
-        const int first=selectable?0:std::max(0,(scroll-layout.devices)/ui::homeDeviceHeight);
+        // Preserve off-screen keyboard/MSAA rows, but recompute geometry and
+        // selection only on actual layout/model/selection changes.
+        if(selectable){
+            if(peerHitRevision!=peerRevision||peerHitPad!=pad||peerHitRight!=right||peerHitTop!=y||peerHitSelection!=selection||peerHitCache.size()!=size_t(model.totalCount())){
+                peerHitCache.clear();peerHitCache.reserve(model.totalCount());
+                for(int i=0;i<model.totalCount();++i){
+                    float top=y+i*ui::homeDeviceHeight;auto d=model.device(i);
+                    peerHitCache.push_back({firstId+i,{pad+3,top+2,right-3,top+ui::homeDeviceHeight-2},{},ROLE_SYSTEM_CHECKBUTTON,containsPeerKey(selection,d->key)});
+                }
+                peerHitRevision=peerRevision;peerHitPad=pad;peerHitRight=right;peerHitTop=y;peerHitSelection=selection;
+            }
+            hits.insert(hits.end(),peerHitCache.begin(),peerHitCache.end());
+        }
+        const int first=std::max(0,(scroll-layout.devices)/ui::homeDeviceHeight);
         for(int i=first;i<model.totalCount();++i){
             float top=y+i*ui::homeDeviceHeight;
-            const bool visible=top+ui::homeDeviceHeight>scroll&&top<=scroll+viewport;
-            if(!visible&&!selectable)break;
+            if(top>scroll+viewport)break;
             auto d=model.device(i);
             const int id=firstId+i;
             Rect hitRow{pad+3,top+2,right-3,top+ui::homeDeviceHeight-2};
-            bool checked=selectable&&containsPeerKey(selection,d->key);
-            if(selectable)hits.push_back({id,hitRow,{},ROLE_SYSTEM_CHECKBUTTON,checked});
-            if(!visible)continue;
+            bool checked=selectable&&peerHitCache[i].checked;
             if(i)line(pad+12,top,right-12,top,c.line);
             if(selectable&&(hover==id||focused(id)||pressed==id))box(hitRow,8,pressed==id?c.tint:c.subtle,focused(id)?c.focus:0);
             float cy=top+ui::homeDeviceHeight/2.f;
             iconTile(ui::deviceIcon(d->mobile),pad+12,cy,d->online);
             const float nameX=pad+54,textEnd=right-(selectable?68:12);
-            detail({nameX,top,textEnd,top+ui::homeDeviceHeight},d->label);
-            text(d->name.empty()?d->label:d->name,{nameX,top+6,textEnd,top+30},c.ink,Medium);
-            auto state=d->online?ui::onlineLabel.get():ui::offlineLabel.get();
-            text(state,{nameX,top+30,textEnd,top+54},d->online?c.good:c.muted,Small);
-            if(textEnd-nameX>125)text(d->address,{nameX+52,top+30,textEnd,top+54},c.muted,Small);
+            auto state=d->capabilityLabel();
+            detail(hitRow,d->label+L" · "+state);
+            // Reserve a separate upper-line address region when it fits.
+            // Capability/reason text always owns the entire second line.
+            float addressWidth=8.f*float(d->address.size())+10;
+            if(!d->address.empty()&&textEnd-nameX>=addressWidth+100){
+                text(d->name.empty()?d->label:d->name,{nameX,top+6,textEnd-addressWidth,top+30},c.ink,Medium);
+                text(d->address,{textEnd-addressWidth,top+6,textEnd,top+30},c.muted,Small,false,true);
+            }else text(d->label,{nameX,top+6,textEnd,top+30},c.ink,Medium);
+            text(state,{nameX,top+30,textEnd,top+54},d->online&&d->file&&d->text?c.good:c.muted,Small);
             if(selectable)toggle(id,{right-56,top+19,right-12,top+41},checked);
         }
     }
