@@ -19,7 +19,8 @@ namespace {
 std::optional<FileStamp> at(Fd& dir,const string& name){
     struct stat st{};
     if(::fstatat(dir.get(),name.c_str(),&st,AT_SYMLINK_NOFOLLOW)!=0){
-        if(errno==ENOENT||errno==EACCES)return {};throw Error{};
+        if(errno==ENOENT||errno==EACCES)return {};
+        throw Error{};
     }
     if(!S_ISREG(st.st_mode)||st.st_size<0)return {};
     return FileStamp{uint64_t(st.st_dev),uint64_t(st.st_ino),uint64_t(st.st_size),
@@ -46,6 +47,10 @@ void receiveFileTransaction(const NativeString& path,const NativeString& name,
     require(::fsync(out.get())==0);receipt.stamp=fileStamp(out);
     for(unsigned n=0;n<1000;++n){
         receipt.target=numberedReceiveName(name,n);
+        // After a collision skip occupied suffixes without syncing a journal
+        // for each. Only the no-replace operation decides publication.
+        struct stat existing{};
+        if(n&&::fstatat(dir.get(),receipt.target.c_str(),&existing,AT_SYMLINK_NOFOLLOW)==0)continue;
         auto temp=at(dir,receipt.temp);require(temp&&temp->sameContent(receipt.stamp));
         if(record){record(receipt);prepared=true;}
         int rc=-1;

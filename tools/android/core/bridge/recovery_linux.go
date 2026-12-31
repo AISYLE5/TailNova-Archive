@@ -254,6 +254,7 @@ func publishInbox(dst *os.Root, record string, r inboxReceipt, validate func() e
 	}
 	defer df.Close()
 	tmp := filepath.Base(r.Temp)
+	recorded := r.Target
 	for attempt := 0; attempt <= 1000; attempt++ {
 		if err := validate(); err != nil {
 			return err
@@ -326,6 +327,14 @@ func publishInbox(dst *os.Root, record string, r inboxReceipt, validate func() e
 			return finalErr
 		}
 		if finalErr != nil {
+			// Sync the chosen name before publication, never for each
+			// already occupied suffix while looking for a free name.
+			if r.Target != recorded {
+				if err = saveInboxReceipt(record, r); err != nil {
+					return err
+				}
+				recorded = r.Target
+			}
 			if err := validate(); err != nil {
 				return err
 			}
@@ -354,9 +363,6 @@ func publishInbox(dst *os.Root, record string, r inboxReceipt, validate func() e
 			continue
 		}
 		r.Target = filepath.Join(dir, next)
-		if err = saveInboxReceipt(record, r); err != nil {
-			return err
-		}
 	}
 	return os.ErrExist
 }

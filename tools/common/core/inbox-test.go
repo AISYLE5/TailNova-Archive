@@ -2,8 +2,10 @@
 package taildrop
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -116,6 +118,35 @@ func TestTailNovaInboxPartialRestart(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != "two" {
 		t.Fatal("stale trailing bytes", err, string(b))
+	}
+}
+
+func TestTailNovaInboxPageSize(t *testing.T) {
+	var page tailnovaInboxPage
+	for i := 0; i < 1024; i++ {
+		name := strings.Repeat("&", 251) + fmt.Sprintf("%04d", i)
+		page.Items = append(page.Items, tailnovaItem{Name: name, ID: fmt.Sprintf("%064x", i)})
+	}
+	var body bytes.Buffer
+	if err := page.writeJSON(&body); err != nil || body.Len() > 1<<20 {
+		t.Fatalf("inbox page: %d bytes, %v", body.Len(), err)
+	}
+}
+
+func TestTailNovaInboxHiddenArchiveCollision(t *testing.T) {
+	dir, makeManager := inboxManager(t)
+	m := makeManager()
+	for _, name := range []string{".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"} {
+		for _, body := range []string{"first", "second"} {
+			if _, err := m.PutFile("peer", name, strings.NewReader(body), 0, int64(len(body))); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		for file, want := range map[string]string{name: "first", name + " (1)": "second"} {
+			if got, err := os.ReadFile(filepath.Join(dir, file)); err != nil || string(got) != want {
+				t.Fatalf("%s: got %q, %v", file, got, err)
+			}
+		}
 	}
 }
 

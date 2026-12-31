@@ -87,14 +87,14 @@ func tailnovaName(name string) bool {
 
 func tailnovaConflictName(name string, n int) string {
 	ext := filepath.Ext(name)
-	if ext == name {
-		ext = ""
-	}
 	for _, suffix := range []string{".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"} {
 		if strings.HasSuffix(name, suffix) {
 			ext = suffix
 			break
 		}
+	}
+	if ext == name {
+		ext = ""
 	}
 	suffix := fmt.Sprintf(" (%d)", n)
 	stem := strings.TrimSuffix(name, ext)
@@ -233,6 +233,14 @@ type tailnovaInboxPage struct {
 	Items      []tailnovaItem
 	Next       string
 	Incomplete bool
+}
+
+func (p tailnovaInboxPage) writeJSON(w io.Writer) error {
+	// This is a JSON response. Expanding each '&' in a valid filename to
+	// six bytes can push a full page over the Android reader's 1 MiB limit.
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(p)
 }
 
 func (m *manager) tailnovaPage(after string, revision uint64, limit int) (tailnovaInboxPage, error) {
@@ -546,7 +554,7 @@ func serveTailNovaInbox(h *localapi.Handler, w http.ResponseWriter, r *http.Requ
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(page)
+		page.writeJSON(w)
 		return
 	}
 	if !validItemID(id) {

@@ -249,6 +249,26 @@ func TestInboxGenerationAndCollision(t *testing.T) {
 	}
 }
 
+func TestInboxCollisionCrash(t *testing.T) {
+	root, record, item := inboxFixture(t)
+	for i := 0; i < 10; i++ {
+		if err := root.WriteFile(numbered(item.Name, i), []byte("old"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	crashStage(t, root, record, item, "published", "data")
+	r, err := loadInboxReceipt(record)
+	if err != nil || r.Target != "report (10).txt" || r.Phase != prepared {
+		t.Fatal(r, err)
+	}
+	if done, err := recoverInbox(root, record, item, permitInbox, inboxHooks{}); !done || err != nil {
+		t.Fatal(done, err)
+	}
+	if got, err := root.ReadFile(r.Target); err != nil || string(got) != "data" {
+		t.Fatal(string(got), err)
+	}
+}
+
 func TestLongConflictNames(t *testing.T) {
 	for _, ext := range []string{".zip", ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"} {
 		name := strings.Repeat("文", (255-len(ext))/3) + ext

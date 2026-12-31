@@ -45,6 +45,8 @@ final class SendCancellation {
 		synchronized (this) {
 			if (requested) return false;
 			requested = true;
+			// Wake provider waiters before any potentially blocking cleanup hook.
+			notifyAll();
 			pending = new ArrayList<>(hooks);
 			hooks.clear();
 			cleaning = !pending.isEmpty();

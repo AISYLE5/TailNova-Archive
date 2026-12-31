@@ -42,13 +42,28 @@ void sendLocalFile(string_view peer,const NativeString& name,const string& id,
     localExchange(head,nowMs()+transferTimeoutMs,progress?progress->cancelEvent():noLocalCancel,200,
         [&](const LocalSink& write){
             uint64_t count=0;
+            // Fit a complete HTTP chunk in one native pipe/socket write. ZIP
+            // headers, descriptors and small entries share the same buffer.
+            constexpr size_t header=6, block=65536;
+            string chunk;
+            if(!length){chunk.reserve(block);chunk.resize(header);}
+            auto flush=[&]{
+                if(chunk.size()==header)return;
+                size_t size=chunk.size()-header;
+                for(size_t i=4;i>0;--i){
+                    chunk[i-1]="0123456789abcdef"[size&15];size>>=4;
+                }
+                chunk[4]='\r';chunk[5]='\n';chunk+="\r\n";
+                write(chunk);chunk.resize(header);
+            };
             auto part=[&](string_view data){
                 if(progress)progress->checkCancelled();
                 if(data.empty())return;
-                if(length)write(data);
-                else{
-                    char hex[24];auto n=std::to_chars(hex,hex+sizeof hex,data.size(),16);
-                    require(n.ec==std::errc{});write({hex,size_t(n.ptr-hex)});write("\r\n");write(data);write("\r\n");
+                if(length){write(data);return;}
+                while(!data.empty()){
+                    auto n=std::min(block-2-chunk.size(),data.size());
+                    chunk.append(data.data(),n);data.remove_prefix(n);
+                    if(chunk.size()==block-2)flush();
                 }
             };
             part(prefix);
@@ -57,7 +72,8 @@ void sendLocalFile(string_view peer,const NativeString& name,const string& id,
                 count+=data.size();part(data);
             });
             if(length)require(count==*length);
-            part(suffix);if(!length)write("0\r\n\r\n");
+            part(suffix);
+            if(!length){flush();write("0\r\n\r\n");}
         },{});
 }
 void readSource(InputFile& source,uint64_t length,const LocalSink& write,const std::function<void()>& check){

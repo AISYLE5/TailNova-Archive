@@ -40,11 +40,11 @@ final class ProviderWork {
 				Throwable failure = null;
 				try {
 					value = operation.run(() -> {
-						synchronized (result) { result.last = System.nanoTime(); }
+						synchronized (cancel) { result.last = System.nanoTime(); }
 					});
 				} catch (Throwable e) { failure = e; }
 				try {
-					synchronized (result) {
+					synchronized (cancel) {
 						if (result.abandoned || cancel.requested()) {
 							result.abandoned = true;
 							// Clean up an eventual late result outside the waiter.
@@ -53,7 +53,7 @@ final class ProviderWork {
 							synchronized (this) { occupied = false; }
 						}
 						result.complete = true;
-						result.notifyAll();
+						cancel.notifyAll();
 					}
 					if (value != null) discard.accept(value);
 				} finally {
@@ -66,27 +66,25 @@ final class ProviderWork {
 			synchronized (this) { occupied = false; }
 			throw e;
 		}
-		boolean timedOut = false;
-		synchronized (result) {
-			try (SendCancellation.Registration listener = cancel.onCancel(() -> {
-				synchronized (result) { result.notifyAll(); }
-			})) {
+		// Both completion and cancellation signal this monitor. A pulse only
+		// extends the deadline, so it need not wake the coordinator.
+		synchronized (cancel) {
+			try {
 				while (!result.complete && !cancel.requested()) {
 					long left = idleNanos - (System.nanoTime() - result.last);
-					if (left <= 0) { timedOut = true; break; }
-					TimeUnit.NANOSECONDS.timedWait(result, Math.min(left, TimeUnit.MILLISECONDS.toNanos(250)));
+					if (left <= 0) break;
+					TimeUnit.NANOSECONDS.timedWait(cancel, left);
 				}
-			} catch (SendCancellation.Cancelled ignored) {}
-			catch (InterruptedException e) { Thread.currentThread().interrupt(); timedOut = true; }
-			if (!result.complete) result.abandoned = true;
-			else {
+			} catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+			if (result.complete) {
 				if (result.abandoned) throw new SendCancellation.Cancelled(true);
 				if (result.error instanceof Exception) throw (Exception) result.error;
 				if (result.error != null) throw new IOException("content provider failure", result.error);
 				return result.value;
 			}
+			result.abandoned = true;
+			cancel.request();
 		}
-		if (timedOut) cancel.request();
 		// A direct stream may already have sent bytes, so never claim a
 		// definite failure and never replay a timed-out/provider-cancelled job.
 		throw new SendCancellation.Cancelled(true);

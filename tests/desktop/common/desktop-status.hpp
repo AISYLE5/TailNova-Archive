@@ -76,6 +76,16 @@ inline void testLocalStatus() {
     };
     require(decode("HTTP/1.0 200 OK\r\nContent-Length: 4\r\n\r\ndata",200,4)=="data");
     require(decode("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ndata\r\n0\r\n\r\n",200)=="data");
+    string binary(131073,'\0');binary[65535]='\n';binary.back()='x';
+    string wire="HTTP/1.0 200 OK\r\nContent-Length: 131073\r\n\r\n"+binary;
+    string decoded;
+    localFixture::response(wire,200,[&](string_view s){decoded+=s;},binary.size(),65536);
+    require(decoded==binary);
+    decoded.clear();
+    localFixture::response("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n2\r\nbc\r\n0\r\nX-End: ok\r\n\r\n",
+        200,[&](string_view s){decoded+=s;},{},1);
+    require(decoded=="abc");
+    rejects([&]{decode("HTTP/1.0 200 OK\nContent-Length: 0\r\n\r\n",200);});
     require(decode("HTTP/1.0 204 No Content\r\n\r\n",204).empty());
     rejects([&]{decode("HTTP/1.0 200 OK\r\nContent-Length: 4\r\n\r\ndat",200,4);});
     rejects([&]{decode("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n",200);});
@@ -258,8 +268,10 @@ inline void testSendProgress(){
     require(!task->snapshot().measured);
     observer.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","PeerID":"peer","Name":"a%20b.txt","Started":"2026-12-24T10:00:01.001+08:00","DeclaredSize":1000,"Sent":500}]})"));
     auto v=task->snapshot();require(v.measured&&v.sent==500&&v.total==1000&&v.fraction()==0.5&&v.confirmed==0);
+    auto beforeRepeat=wakes;
     observer.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","PeerID":"peer","Name":"a%20b.txt","Started":"2026-12-24T10:00:01.001+08:00","DeclaredSize":1000,"Sent":400}]})"));
-    require(task->snapshot().sent==500);
+    observer.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","PeerID":"peer","Name":"a%20b.txt","Sent":500}]})"));
+    require(task->snapshot().sent==500&&task->snapshot().total==1000&&wakes==beforeRepeat);
     observer.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","PeerID":"peer","Name":"a%20b.txt","Started":"2026-12-24T10:00:01.001+08:00","DeclaredSize":1000,"Sent":1000,"Finished":true}]})"));
     require(task->snapshot().phase==SendPhase::Confirming&&!task->snapshot().terminal());
     observer.observe(parseOutgoingFiles(R"({"OutgoingFiles":[{"ID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","PeerID":"peer","Name":"a%20b.txt","Started":"2026-12-24T10:00:01.001+08:00","DeclaredSize":1000,"Sent":1000,"Finished":true},{"ID":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","PeerID":"peer","Name":"folder.zip","Started":"2026-12-24T02:00:03Z","DeclaredSize":-1,"Sent":4096}]})"));

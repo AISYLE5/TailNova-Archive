@@ -89,7 +89,11 @@ void receiveFileTransaction(const NativeString& path,const NativeString& name,
     require(FlushFileBuffers(out));receipt.stamp=fileStamp(out);
     for(unsigned n=0;n<1000;++n){
         receipt.target=numberedReceiveName(name,n);
-        auto target=dir+receipt.target;auto current=at(temp);require(current&&current->sameContent(receipt.stamp));
+        auto target=dir+receipt.target;
+        // Skip known collisions before a durable journal write. MoveFileEx
+        // still refuses replacement if the destination appears meanwhile.
+        if(n&&GetFileAttributesW(target.c_str())!=INVALID_FILE_ATTRIBUTES)continue;
+        auto current=at(temp);require(current&&current->sameContent(receipt.stamp));
         if(record){record(receipt);prepared=true;}
         if(MoveFileExW(temp.c_str(),target.c_str(),MOVEFILE_WRITE_THROUGH)){
             published=true;

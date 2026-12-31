@@ -57,17 +57,26 @@ inline uint64_t httpNumber(string_view s,int base=10){
 template<class Read>
 void readLocalResponse(Read read,unsigned expected,const LocalSink& sink,
                        std::optional<uint64_t> expectedLength={}){
-    string pending;char buf[65536];
+    // Consume body bytes directly from the current read. Only lines spanning
+    // reads need to accumulate, never the file contents.
+    string_view pending;char buf[65536];
     auto fill=[&](){
         size_t n=read(buf,sizeof buf);require(n<=sizeof buf);
-        if(n)pending.append(buf,n);
+        pending={buf,n};
         return n!=0;
     };
     auto line=[&](){
+        string result;
         for(;;){
-            auto end=pending.find("\r\n");
-            if(end!=string::npos){require(end<=headerLimit);auto s=pending.substr(0,end);pending.erase(0,end+2);return s;}
-            require(pending.size()<=headerLimit+1&&fill());
+            if(pending.empty())require(fill());
+            auto end=pending.find('\n');
+            auto part=pending.substr(0,end);
+            require(result.size()+part.size()<=headerLimit+1);
+            result.append(part);
+            if(end==pending.npos){pending={};continue;}
+            pending.remove_prefix(end+1);
+            require(result.ends_with('\r'));
+            result.pop_back();return result;
         }
     };
     auto status=line();
@@ -98,7 +107,7 @@ void readLocalResponse(Read read,unsigned expected,const LocalSink& sink,
         while(left){
             if(pending.empty())require(fill());
             auto n=size_t(std::min<uint64_t>(left,pending.size()));
-            deliver(string_view(pending).substr(0,n));pending.erase(0,n);left-=n;
+            deliver(pending.substr(0,n));pending.remove_prefix(n);left-=n;
         }
     };
     if(expected==204){require(!chunked&&contentLength.value_or(0)==0&&pending.empty());return;}
@@ -110,7 +119,7 @@ void readLocalResponse(Read read,unsigned expected,const LocalSink& sink,
             exact(n);require(line().empty());
         }
     }else{
-        do{deliver(pending);pending.clear();}while(fill());
+        do{deliver(pending);}while(fill());
     }
 }
 // An IPN subscription is an unbounded HTTP/1.0 stream of individual bounded
@@ -118,7 +127,8 @@ void readLocalResponse(Read read,unsigned expected,const LocalSink& sink,
 template<class Read,class Consume> void readLocalNotifications(Read read,Consume consume){
     string pending;char data[16384];bool headers=false;
     while(auto n=read(data,sizeof data)){
-        require(n<=sizeof data&&pending.size()+n<=bodyLimit+headerLimit+4);
+        require(n<=sizeof data);
+        size_t scan=pending.size();
         pending.append(data,n);
         if(!headers){
             auto end=pending.find("\r\n\r\n");
@@ -126,16 +136,22 @@ template<class Read,class Consume> void readLocalNotifications(Read read,Consume
             require(end<=headerLimit&&(pending.starts_with("HTTP/1.0 200 OK\r\n")||pending.starts_with("HTTP/1.1 200 OK\r\n")));
             auto header=lowerHttp(string_view(pending).substr(0,end));
             require(header.find("\r\ntransfer-encoding:")==string::npos);
-            pending.erase(0,end+4);headers=true;
+            pending.erase(0,end+4);headers=true;scan=0;
         }
         size_t start=0;
         for(;;){
-            auto end=pending.find('\n',start);
+            // The retained partial line was already scanned on the last read.
+            auto end=pending.find('\n',scan);
             if(end==string::npos)break;
+            require(end-start<=bodyLimit);
             if(end>start)consume(string_view(pending).substr(start,end-start));
-            start=end+1;
+            scan=start=end+1;
         }
+        require(pending.size()-start<=bodyLimit);
         if(start)pending.erase(0,start);
     }
+}
+template<class Read> void readOutgoingWatch(Read read,const OutgoingConsumer& consume){
+    readLocalNotifications(read,[&](string_view line){consume(parseOutgoingFiles(line));});
 }
 } // namespace tn

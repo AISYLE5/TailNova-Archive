@@ -26,10 +26,11 @@ public final class ProviderWorkTest {
 			catch (java.io.IOException notReady) { Thread.sleep(5); }
 		}
 		check(result == 3, "slot becomes available after cleanup");
-		blockedCleanupKeepsSlot();
+		blockedCleanupKeepsSlot(false);
+		blockedCleanupKeepsSlot(true);
 		System.out.println("PASS ProviderWork");
 	}
-	private static void blockedCleanupKeepsSlot() throws Exception {
+	private static void blockedCleanupKeepsSlot(boolean blockProvider) throws Exception {
 		ProviderWork work = new ProviderWork(60_000);
 		SendCancellation cancel = new SendCancellation();
 		CountDownLatch registered = new CountDownLatch(1), running = new CountDownLatch(1),
@@ -42,7 +43,9 @@ public final class ProviderWorkTest {
 						try { release.await(); } catch (InterruptedException ignored) {}
 					})) {
 						registered.countDown();
-						while (!cancel.requested()) Thread.yield();
+						// Cover both a stuck provider and one that exits before cleanup.
+						if (blockProvider) release.await();
+						else running.await();
 						return 1;
 					}
 				}, v -> {});

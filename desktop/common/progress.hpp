@@ -144,33 +144,6 @@ void watchOutgoing(WatchCancel cancel,const OutgoingConsumer& consume);
 // daemon has no previous outgoing files. NoPrivateKeys (16), OutgoingFiles (64).
 inline constexpr string_view outgoingWatchRequest=
     "GET /localapi/v0/watch-ipn-bus?mask=82 HTTP/1.0\r\nHost: local-tailscaled.sock\r\nConnection: close\r\n\r\n";
-// HTTP/1.0 streams contain complete JSON notifications separated by LF.
-// Handle arbitrary split pipe/socket reads and bound buffering.
-template<class Read> void readOutgoingWatch(Read read,const OutgoingConsumer& consume){
-    string pending;char data[16384];bool headers=false;
-    while(auto n=read(data,sizeof data)){
-        require(pending.size()+n<=bodyLimit+headerLimit+4);
-        pending.append(data,n);
-        if(!headers){
-            auto end=pending.find("\r\n\r\n");
-            if(end==string::npos){require(pending.size()<=headerLimit+3);continue;}
-            require(end<=headerLimit&&(pending.starts_with("HTTP/1.0 200 OK\r\n")||pending.starts_with("HTTP/1.1 200 OK\r\n")));
-            // The HTTP/1.0 request deliberately asks for close-delimited data.
-            string head=pending.substr(0,end);
-            for(auto& ch:head)if(ch>='A'&&ch<='Z')ch+=32;
-            require(head.find("\r\ntransfer-encoding:")==string::npos);
-            pending.erase(0,end+4);headers=true;
-        }
-        size_t start=0;
-        while(true){
-            auto end=pending.find('\n',start);
-            if(end==string::npos)break;
-            if(end>start)consume(parseOutgoingFiles(string_view(pending).substr(start,end-start)));
-            start=end+1;
-        }
-        if(start)pending.erase(0,start);
-    }
-}
 
 struct OutgoingItem {
     NativeString name;
@@ -180,7 +153,7 @@ struct OutgoingItem {
 // Stable random transfer IDs are assigned before the body; only exact
 // peer, ID, name and length matches may contribute progress.
 class OutgoingMatch {
-    struct Item { OutgoingItem item;uint64_t sent=0;bool finished=false; };
+    struct Item { OutgoingItem item;uint64_t sent=0;bool finished=false,observed=false; };
     vector<Item> batch;
     size_t base=0;
     string peer;

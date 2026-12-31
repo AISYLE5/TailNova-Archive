@@ -279,28 +279,35 @@ ProgressListing ProgressBook::listing(size_t limit,bool history,size_t offset) c
 }
 void OutgoingMatch::start(size_t first,vector<OutgoingItem> items){
     base=first;batch.clear();
-    for(auto& item:items){require(validSession(item.id));batch.push_back({std::move(item),0,false});}
+    for(auto& item:items){require(validSession(item.id));batch.push_back({std::move(item)});}
     if(!batch.empty())progress->file(base,batch.front().item.name,batch.front().item.knownSize);
 }
 void OutgoingMatch::finish(size_t n){batch.clear();progress->confirmed(n);}
 void OutgoingMatch::unavailable(){if(!batch.empty())progress->uncertain();}
 void OutgoingMatch::observe(const std::optional<vector<OutgoingTransfer>>& snapshot){
     if(!snapshot||batch.empty())return;
-    size_t selected=0;const OutgoingTransfer* latest=nullptr;
+    std::optional<size_t> selected;
     for(const auto& record:*snapshot){
         if(record.peer!=peer)continue;
         auto found=std::find_if(batch.begin(),batch.end(),[&](const Item&i){return i.item.id==record.id;});
         if(found==batch.end())continue;
-        if((record.total&&found->item.knownSize&&*record.total!=*found->item.knownSize)||
-            (utf8(found->item.name)!=record.name&&utf8(found->item.name)!=percentDecode(record.name)))continue;
+        auto& size=found->item.knownSize;
+        if(record.total&&size&&record.total!=size)continue;
+        // IPN snapshots include unchanged transfers. Only a new observation
+        // should refresh the speed sample or wake the progress window.
+        if(found->observed&&record.sent<=found->sent&&(!record.finished||found->finished)&&(!record.total||size))continue;
+        auto name=utf8(found->item.name);
+        if(name!=record.name&&name!=percentDecode(record.name))continue;
+        found->observed=true;
+        if(record.total)size=record.total;
         found->sent=std::max(found->sent,record.sent);found->finished=found->finished||record.finished;
         size_t index=size_t(found-batch.begin());
-        if(!latest||index>=selected){selected=index;latest=&record;}
+        if(!selected||index>*selected)selected=index;
     }
-    if(!latest)return;
-    auto current=progress->snapshot();size_t index=base+selected;
+    if(!selected)return;
+    auto current=progress->snapshot();size_t index=base+*selected;
     if(index<current.current)return;
-    auto& item=batch[selected];auto size=latest->total?latest->total:item.item.knownSize;
+    auto& item=batch[*selected];auto size=item.item.knownSize;
     if(index!=current.current)progress->file(index,item.item.name,size);
     progress->bytes(index,item.sent,size,item.finished);
 }

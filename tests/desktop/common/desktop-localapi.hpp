@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Test fixtures for actual LocalAPI request framing, including streamed ZIPs.
 #pragma once
-#include "../../../desktop/common/files.hpp"
+#include "fixture.hpp"
 #include <atomic>
 #include <cstring>
 #include <filesystem>
@@ -30,8 +30,11 @@ inline Upload upload(string_view request,const LocalProducer& produce){
     file.account=header("X-TailNova-Account: ");file.target=header("X-TailNova-Target: ");
     require(validPeerKey(file.account)&&validPeerKey(file.target)&&validSession(header("X-TailNova-Session: "))&&file.target.substr(file.target.find(':')+1)==file.peer);
     auto boundary=header("Content-Type: multipart/form-data; boundary=");
-    string wire;produce([&](string_view p){wire+=p;});string mime;
+    size_t writes=0;
+    string wire;produce([&](string_view p){++writes;wire+=p;});string mime;
     if(request.find("Transfer-Encoding: chunked\r\n")!=request.npos){
+        printf("ZIP upload: %zu bytes in %zu writes\n",wire.size(),writes);
+        require(writes<=2+wire.size()/65536);
         string_view in(wire);
         for(;;){
             auto e=in.find("\r\n");require(e!=in.npos);
@@ -115,6 +118,19 @@ struct Inbox {
         try{receiveFileTransaction(dir,TN_TEXT("commit-cut"),[](const LocalSink& sink){sink("x");},first,[&](const Receipt& r){if(r.committed)throw Error{};staged=r;});}
         catch(const Error&){failed=true;}
         require(failed&&std::filesystem::exists(root/"commit-cut")&&recoverReceipt(staged)==Recovery::Published);
+        // Existing suffixes need no journal write. A competing creation after
+        // PREPARED must still be protected by the atomic no-replace operation.
+        for(unsigned i=0;i<10;++i)
+            test::writeFixtureFile(test::path(dir,numberedReceiveName(TN_TEXT("duplicate.txt"),i)),"existing");
+        unsigned prepared=0;
+        first.id=token('9');
+        receiveFileTransaction(dir,TN_TEXT("duplicate.txt"),[](const LocalSink& sink){sink("new");},first,[&](const Receipt& r){
+            if(r.target.empty()||r.committed)return;
+            ++prepared;
+            if(r.target==TN_TEXT("duplicate (10).txt"))test::writeFixtureFile(test::path(dir,r.target),"late");
+        });
+        require(prepared==3&&test::readFixtureFile((root/"duplicate (10).txt").native())=="late"&&
+                test::readFixtureFile((root/"duplicate (11).txt").native())=="new");
         puts("ok: immutable inbox tokens, lost/failed ACK, account switch, short body, destination and PREPARED/COMMITTED recovery");
         require(!inboxReady(Network{}));
     }
