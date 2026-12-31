@@ -102,13 +102,12 @@ inline NativeString conflictMessage(){
 // Shared content order and geometry, used by both native settings surfaces.
 // Keep row definitions in one place, not in separate Windows and GTK layouts.
 struct Group {Label title;std::span<const Control> controls;};
-inline constexpr Control accountGroup[]={Control::Account,Control::Autostart};
+inline constexpr Control accountGroup[]={Control::Account,Control::IPv4,Control::IPv6,Control::Autostart};
 inline constexpr Control transferGroup[]={Control::Folder,Control::Shortcut};
 inline constexpr Control updateGroup[]={Control::AppUpdate,Control::CoreUpdate};
 inline constexpr Control exitGroup[]={Control::ExitNode,Control::ExitLAN,Control::BypassRoutes,Control::AdvertiseExit};
 inline constexpr Control subnetGroup[]={Control::AcceptRoutes,Control::AdvertiseRoutes};
 inline constexpr Control securityGroup[]={Control::AcceptDNS,Control::ShieldsUp,Control::SSH,Control::WebClient};
-inline constexpr Control addressGroup[]={Control::IPv4,Control::IPv6};
 inline constexpr Control managementGroup[]={Control::AdminConsole,Control::DNSConsole};
 inline constexpr Group settingsGroups[]={
     {{TN_TEXT("账号与启动"),TN_TEXT("Account & startup")},accountGroup},
@@ -119,7 +118,6 @@ inline constexpr Group networkGroups[]={
     {{TN_TEXT("出口节点"),TN_TEXT("Exit node")},exitGroup},
     {{TN_TEXT("子网路由"),TN_TEXT("Subnet routes")},subnetGroup},
     {{TN_TEXT("DNS 与安全"),TN_TEXT("DNS & security")},securityGroup},
-    {{TN_TEXT("本机地址"),TN_TEXT("Local addresses")},addressGroup},
     {{TN_TEXT("管理控制台"),TN_TEXT("Administration")},managementGroup},
 };
 constexpr auto groups(Page page)->std::span<const Group>{
