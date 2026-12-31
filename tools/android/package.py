@@ -9,7 +9,7 @@ import zipfile
 
 from .manifest_components import verify_manifest_classes
 from ..build_support import BUILD, IS_WINDOWS, ROOT, require, run, tool, go_tool
-from ..core_sign import public_key
+from ..core_sign import public_key, release_identity
 
 ANDROID = ROOT / "android"
 MODULE = ANDROID / "module"
@@ -41,13 +41,30 @@ def signer_java_options(java):
     return [flag] if probe.returncode == 0 else []
 
 
-def build_apk(work, version, code):
-    print("构建并签名 TailNova APK", flush=True)
+def build_tools():
     default_sdk = BUILD if IS_WINDOWS else Path.home() / "Android/Sdk"
     sdk = Path(os.getenv("ANDROID_SDK_ROOT") or os.getenv("ANDROID_HOME") or default_sdk)
     bt = BUILD / "android-14"
     if not (bt / f"aapt2{EXE}").is_file():
         bt = sdk / "build-tools/34.0.0"
+    return bt, sdk
+
+
+def verify_apk(apk, version, code, expected_cert, sign, bt):
+    certs = run(*sign, "verify", "--print-certs", apk, capture=True)
+    if expected_cert:
+        fingerprints = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})", certs)
+        if [v.lower() for v in fingerprints] != [expected_cert]:
+            raise ValueError("APK signer certificate does not match release pin")
+    run(require(bt / f"zipalign{EXE}"), "-c", "4", apk)
+    meta = run(require(bt / f"aapt{EXE}"), "dump", "badging", apk, capture=True)
+    if f"name='com.aisyle.tailnova' versionCode='{int(code)}' versionName='{version}'" not in meta:
+        raise ValueError("APK 与 module.prop 的版本或包名不一致")
+
+
+def build_apk(work, version, code):
+    print("构建并签名 TailNova APK", flush=True)
+    bt, sdk = build_tools()
     jar = BUILD / "android-34/android.jar"
     if not jar.is_file():
         jar = sdk / "platforms/android-34/android.jar"
@@ -57,6 +74,8 @@ def build_apk(work, version, code):
     expected_cert = os.getenv("TAILNOVA_APK_CERT_SHA256", "").lower()
     if release and (not os.getenv("TAILNOVA_KS_PASS") or not os.getenv("TAILNOVA_KEYSTORE") or not re.fullmatch(r"[a-f0-9]{64}",expected_cert)):
         raise ValueError("Release APK requires the pinned keystore, password and signer SHA-256")
+    if release and expected_cert != release_identity()["apkCertificateSHA256"]:
+        raise ValueError("Configured APK certificate differs from the pinned identity")
     ks_pass = os.getenv("TAILNOVA_KS_PASS") or "tailnova"
     key_env = os.getenv("TAILNOVA_KEYSTORE")
     key = Path(key_env).resolve() if key_env else APP / "keystore/tailnova.jks"
@@ -111,14 +130,7 @@ def build_apk(work, version, code):
     run(*sign, "sign", "--ks", key, "--ks-pass", "env:TAILNOVA_KS_PASS",
         "--key-pass", "env:TAILNOVA_KS_PASS", "--ks-key-alias", "tailnova",
         "--min-sdk-version", "26", "--out", apk, "aligned.apk", cwd=work, env=env)
-    certs = run(*sign, "verify", "--print-certs", apk, cwd=work, capture=True)
-    if expected_cert:
-        fingerprints = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})", certs)
-        if [v.lower() for v in fingerprints] != [expected_cert]: raise ValueError("APK signer certificate does not match release pin")
-    run(align, "-c", "4", apk, cwd=work)
-    meta = run(require(bt / f"aapt{EXE}"), "dump", "badging", apk, capture=True)
-    if f"versionCode='{int(code)}' versionName='{version}'" not in meta:
-        raise ValueError("APK 与 module.prop 的版本不一致")
+    verify_apk(apk, version, code, expected_cert, sign, bt)
     with zipfile.ZipFile(apk) as z:
         dexes = (z.read(n) for n in z.namelist() if re.fullmatch(r"classes(?:[2-9]|[1-9][0-9]+)?\.dex", n))
         verify_manifest_classes(manifest, dexes)

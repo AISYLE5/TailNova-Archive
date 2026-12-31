@@ -41,8 +41,11 @@ def unique_object(pairs):
     return result
 
 
-def metadata(directory):
-    data = json.loads(read_bounded(directory / "latest.json", MAX_METADATA),
+def metadata(directory, asset_name=None):
+    if asset_name is not None and not re.fullmatch(r"tailscale_[0-9.]+_abi1_r[1-9][0-9]{0,5}_arm64\.tgz", asset_name):
+        raise ValueError("Invalid Android core release filename")
+    path = directory / (asset_name + ".json" if asset_name else "latest.json")
+    data = json.loads(read_bounded(path, MAX_METADATA),
                       object_pairs_hook=unique_object)
     if not isinstance(data, dict) or set(data) != {"version", "tag", "longVersion", "gitCommit", "assets", "revision", "size", "sha256"}:
         raise ValueError("Unexpected core metadata fields")
@@ -59,7 +62,9 @@ def metadata(directory):
         raise ValueError("Core tag/longVersion does not match version and gitCommit")
     if data["assets"] != {"arm64": asset}:
         raise ValueError("Unexpected core assets")
-    return asset, long_version
+    if asset_name and asset_name != asset:
+        raise ValueError("Core filename differs from metadata")
+    return asset, long_version, data
 
 
 def check_android_elf(data, label):
@@ -132,14 +137,13 @@ def module_core(path):
         return data
 
 
-def check(directory, module=None, seed=None):
-    asset, long_version = metadata(directory)
-    manifest = read_bounded(directory / "SHA256SUMS", MAX_METADATA).decode("ascii")
+def check(directory, module=None, seed=None, asset_name=None):
+    asset, long_version, meta = metadata(directory, asset_name)
+    manifest = read_bounded(directory / (asset + ".sha256" if asset_name else "SHA256SUMS"), MAX_METADATA).decode("ascii")
     match = re.fullmatch(r"([0-9a-f]{64})  " + re.escape(asset) + r"\n?", manifest)
     if match is None:
         raise ValueError("Expected a single SHA256SUMS entry for the arm64 asset")
     compressed = read_bounded(directory / asset, MAX_ARCHIVE)
-    meta=json.loads((directory/"latest.json").read_text())
     if hashlib.sha256(compressed).hexdigest() != match[1] or meta["sha256"]!=match[1] or meta["size"]!=len(compressed):
         raise ValueError("Core archive SHA256 mismatch")
     binary = read_core_archive(compressed)
@@ -166,9 +170,10 @@ def main():
     parser.add_argument("dist_dir", type=Path)
     parser.add_argument("--module", type=Path)
     parser.add_argument("--seed", type=Path)
+    parser.add_argument("--asset", help="Check a release TGZ and its .json and .sha256 sidecars")
     args = parser.parse_args()
     try:
-        check(args.dist_dir, args.module, args.seed)
+        check(args.dist_dir, args.module, args.seed, args.asset)
     except (OSError, EOFError, ValueError, tarfile.TarError, BadZipFile, zlib.error) as exc:
         parser.exit(1, f"FAIL check_core: {exc}\n")
 

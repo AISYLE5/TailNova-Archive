@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run TailNova's isolated test suites on the current host (no installation)."""
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -20,6 +21,7 @@ SUITES = {
     "desktop-core": "Pinned private-core overlay and synthetic Go routing/authorization tests",
     "packaging": "Portable Python packaging, cache, checksum and policy fixtures; no build",
     "artifacts": "Validate existing dist formats, ZIP contents and SHA256; no build",
+    "release": "Verify pinned installers, signed local feeds and core archives offline",
     "all": "All safe source test suites for this host; excludes artifacts and real-machine tests",
 }
 
@@ -34,7 +36,7 @@ def safe_environment():
                 "TN_TEST_INSTALLED_SCM", "TN_TEST_SWITCH_USER_UNITS", "TAILNOVA_TEST_ARCHIVE",
                 "PYTHONOPTIMIZE", "GOOS", "GOARCH", "GOFLAGS", "CGO_ENABLED",
                 "TAILNOVA_RELEASE_BUILD", "TAILNOVA_RELEASE_PUBLIC_KEY", "TAILNOVA_RELEASE_PRIVATE_KEY_FILE",
-                "TAILNOVA_APK_CERT_SHA256"):
+                "TAILNOVA_APK_CERT_SHA256", "TAILNOVA_KEYSTORE", "TAILNOVA_KS_PASS"):
         env.pop(key, None)
     env["GOWORK"] = "off"
     return env
@@ -141,6 +143,9 @@ def artifacts(env):
     python_test("android/check_package.py", env, f"{stem}.zip", full, f"{stem}.apk")
     if (dist / "latest.json").exists() or (dist / "SHA256SUMS").exists() or any(dist.glob("tailscale_*_arm64.tgz")):
         python_test("android/check_core.py", env, dist, "--module", full)
+    elif (dist / "core").exists():
+        channel = json.loads((dist / "feeds/android-core-update.json").read_text("utf-8"))
+        python_test("android/check_core.py", env, dist / "core", "--asset", channel["assets"]["arm64"], "--module", full)
     else:
         print("SKIP Android core release archive: no candidate in dist", flush=True)
 
@@ -186,7 +191,9 @@ def main():
             desktop_core(env)
         if args.suite == "artifacts":
             artifacts(env)
-    except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+        if args.suite == "release":
+            run("Local release", [sys.executable, ROOT / "tools/release.py", "check"], env)
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"FAIL {args.suite}: {exc}\n")
     print(f"\nPASS {args.suite}", flush=True)
 

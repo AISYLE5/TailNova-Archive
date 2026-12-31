@@ -2,13 +2,15 @@
 # Exercise the packaged installer with fake Android commands in a private tree.
 set -euo pipefail
 
-if [[ $# -lt 1 || $# -gt 2 || ! -f "$1" ]]; then
-    echo "usage: $0 FULL_ZIP | SLIM_ZIP CORE_DIR" >&2
+if [[ $# -lt 1 || $# -gt 3 || ! -f "$1" ]]; then
+    echo "usage: $0 FULL_ZIP | SLIM_ZIP CORE_DIR [SIGNED_FEED]" >&2
     exit 2
 fi
 ZIPFILE="$(realpath "$1")"
 candidate=""
-if [[ $# == 2 ]]; then candidate="$(realpath "$2")"; fi
+if [[ $# -ge 2 ]]; then candidate="$(realpath "$2")"; fi
+signed_feed=""
+if [[ $# == 3 ]]; then signed_feed="$(realpath "$3")"; fi
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$root"
 # Installing changes POSIX modes; a Windows shared folder may not unlink read-only files.
@@ -60,14 +62,20 @@ set_perm_recursive() { test -d "$1" || fail "set_perm_recursive target missing: 
 ln() { printf '%s\n' "$*" >> links; }
 
 # Keep HTTP requests offline. The slim fixture runs the actual shared verifier
-# compiled natively with an ephemeral TEST key; only ARM64 daemon execution is stubbed.
+# compiled natively against the candidate's public key or an isolated test key.
 if [[ -n "$candidate" ]]; then
-    python3 "$root/tests/android/check_core.py" "$candidate" --seed "$root/build/seed-bin/tailscaled-arm64"
-    cp "$candidate/latest.json" "$TMPDIR/fixture-feed.json"
-    python3 "$root/tools/android/core/feed.py" prepare "$TMPDIR/fixture-feed.json" "$TMPDIR/unused-feed" AISYLE5/TailNova >/dev/null
-    openssl genpkey -algorithm ED25519 -out "$TMPDIR/test-signing.pem"
-    export TAILNOVA_RELEASE_PUBLIC_KEY=$(openssl pkey -in "$TMPDIR/test-signing.pem" -pubout -outform DER | tail -c 32 | od -An -tx1 -v | tr -d ' \n')
-    TAILNOVA_RELEASE_PRIVATE_KEY_FILE="$TMPDIR/test-signing.pem" python3 "$root/tools/core_sign.py" android "$TMPDIR/fixture-feed.json"
+    seed="${TS_ANDROID_CORE:-$root/build/seed-bin/tailscaled-arm64}"
+    if [[ -n "$signed_feed" ]]; then
+        cp "$signed_feed" "$TMPDIR/fixture-feed.json"
+        TAILNOVA_RELEASE_PUBLIC_KEY=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["publicKey"])' "$root/tools/release-identity.json")
+    else
+        python3 "$root/tests/android/check_core.py" "$candidate" --seed "$seed"
+        cp "$candidate/latest.json" "$TMPDIR/fixture-feed.json"
+        python3 "$root/tools/android/core/feed.py" prepare "$TMPDIR/fixture-feed.json" "$TMPDIR/unused-feed" AISYLE5/TailNova >/dev/null
+        openssl genpkey -algorithm ED25519 -out "$TMPDIR/test-signing.pem"
+        export TAILNOVA_RELEASE_PUBLIC_KEY=$(openssl pkey -in "$TMPDIR/test-signing.pem" -pubout -outform DER | tail -c 32 | od -An -tx1 -v | tr -d ' \n')
+        TAILNOVA_RELEASE_BUILD=0 TAILNOVA_RELEASE_PRIVATE_KEY_FILE="$TMPDIR/test-signing.pem" python3 "$root/tools/core_sign.py" android "$TMPDIR/fixture-feed.json"
+    fi
     sed 's/package bridge/package main/' "$root/tools/android/core/bridge/release.go" > "$TMPDIR/release.go"
     cp "$root/tools/android/core/installverify/main.go.fixture" "$TMPDIR/main.go"
     go_tool=$(command -v go || true); [[ -n "$go_tool" ]] || go_tool="$root/build/toolchain/go/bin/go"
@@ -99,7 +107,7 @@ unzip() {
 set -e
 "$TMPDIR/verifier" "\$@"
 if [ "\$1" = extract ]; then
-    cmp "\$4" "$root/build/seed-bin/tailscaled-arm64"
+    cmp "\$4" "$seed"
     info=\$($TMPDIR/verifier metadata "$TMPDIR/fixture-feed.json")
     read -r version revision rest <<< "\$info"
     printf '%s\n' '#!/bin/sh' "echo TailNova-ABI-1 \$version \$revision" > "\$4.stub"

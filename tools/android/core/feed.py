@@ -10,6 +10,7 @@ import time
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from tools.build_support import version_tuple
+from tools.core_sign import public_key, verify_signature
 
 
 def read(path):
@@ -83,6 +84,8 @@ def advance(candidate_path, feed_path, repo):
     if state == "newer":
         if "signature" in candidate:
             if candidate.get("repo")!=repo or type(candidate.get("publishedAtEpoch")) is not int or candidate["publishedAtEpoch"]<=0: raise ValueError("Invalid signed candidate")
+            if os.environ.get("TAILNOVA_RELEASE_BUILD") == "1":
+                verify_signature(candidate, "android", public_key(required=True))
         else:
             if os.environ.get("TAILNOVA_RELEASE_BUILD")=="1": raise ValueError("Refusing unsigned release feed")
             candidate.update(publishedAtEpoch=int(time.time()), repo=repo)

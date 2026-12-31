@@ -87,7 +87,7 @@ TS_ANDROID_CORE=build/local-core/tailscaled python tools/package.py android
 
 见 [核心更新与发布](../docs/CORE-UPDATES.md)。完整安装包仍含离线种子，用户可在界面里检查更新，或使用 `tailnova update`，无需重新安装桌面程序。核心独立 ZIP 与 feed 使用流式文件读写和 SHA-256 校验，拒绝超过更新器上限的资产。
 
-Windows ARM64：`python tools/package.py windows`（需 LLVM-MinGW AArch64 工具链）；独立更新包命令：`python tools/desktop/release.py build windows arm64 1 dist/core-v1.106.7-r1`。
+Windows ARM64 使用 `python tools/package.py windows`（需 LLVM-MinGW AArch64 工具链）。独立更新包示例为 `python tools/desktop/release.py build windows arm64 2 build/core-v1.106.7-r2`。
 
 正式高权限核心构建须嵌入受信 Ed25519 公钥 `TAILNOVA_RELEASE_PUBLIC_KEY`，本地签名由 `tools/core_sign.py` 使用用户独立保管的私钥文件 `TAILNOVA_RELEASE_PRIVATE_KEY_FILE` 完成。详情见[核心更新](../docs/CORE-UPDATES.md#签名密钥与发布门禁)。
 

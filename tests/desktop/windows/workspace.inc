@@ -89,7 +89,9 @@ static void checkNetworkActions(Window &s, HWND wnd) {
         ReleaseDC(wnd, dc);
         for (int i = 0; i < ui::networkCount; ++i) {
             auto control=ui::networkRows[i].control;
-            bool enabled = control != ui::Control::ExitLAN&&control!=ui::Control::SSH&&control!=ui::Control::WebClient;
+            bool address = control == ui::Control::IPv4 || control == ui::Control::IPv6;
+            bool enabled = !address && control != ui::Control::ExitLAN &&
+                           control != ui::Control::SSH && control != ui::Control::WebClient;
             UI_CHECK(enabled == std::any_of(s.hits.begin(), s.hits.end(),
                                             [&](const Area &a) { return a.id == networkId + i; }));
         }
@@ -153,6 +155,15 @@ static void checkNetworkActions(Window &s, HWND wnd) {
         s.model.session=oldSession;
     }
     s.switchPage(ui::Page::Settings);
+    RECT bounds{};
+    GetClientRect(wnd, &bounds);
+    auto dc = GetDC(wnd);
+    s.draw(dc, bounds);
+    ReleaseDC(wnd, dc);
+    for (auto control : {ui::Control::IPv4, ui::Control::IPv6}) {
+        int id = networkId + int(control) - ui::networkFirst;
+        UI_CHECK(std::any_of(s.hits.begin(), s.hits.end(), [&](const Area &a) { return a.id == id; }));
+    }
     s.serviceConflict = true;
     UI_CHECK(s.model.bypassEditable());
     s.serviceConflict = false;

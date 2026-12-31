@@ -21,7 +21,9 @@ REVISION="${2:-1}"
 [[ "$REVISION" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "Invalid packaging revision" >&2; exit 1; }
 RELEASE_KEY="${TAILNOVA_RELEASE_PUBLIC_KEY:-}"
 [[ -z "$RELEASE_KEY" || "$RELEASE_KEY" =~ ^[0-9a-f]{64}$ ]] || exit 1
-if [[ ${TAILNOVA_RELEASE_BUILD:-0} = 1 && -z "$RELEASE_KEY" ]]; then echo "Release public key is required" >&2;exit 1;fi
+if [[ ${TAILNOVA_RELEASE_BUILD:-0} = 1 ]]; then
+    (cd "$REPO_ROOT" && python3 -c 'from tools.core_sign import public_key; public_key(required=True)')
+fi
 WORKDIR="$(mktemp -d)"
 trap 'rm -rf "$WORKDIR"' EXIT
 

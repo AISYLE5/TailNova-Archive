@@ -11,6 +11,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.desktop.core import prepare, names, CORE_PROTOCOL, CORE_REVISION
 from tools.core_release import check_assets
+from tools.core_sign import public_key, verify_signature
 from tools.build_support import digest, digest_stream, version_tuple
 
 TARGETS = (("windows","amd64"),("windows","arm64"),("linux","amd64"),("linux","arm64"))
@@ -64,7 +65,10 @@ def pointer(candidate_path, public_path, advance=False):
     public = json.loads(public_path.read_text("utf8"))
     needed = needs_candidate(candidate["version"], candidate["revision"], public)
     if needed and advance:
-        if os.environ.get("TAILNOVA_RELEASE_BUILD")=="1" and not candidate.get("signature"): raise ValueError("Refusing unsigned release feed")
+        if os.environ.get("TAILNOVA_RELEASE_BUILD") == "1":
+            if not candidate.get("signature"):
+                raise ValueError("Refusing unsigned release feed")
+            verify_signature(candidate, "desktop", public_key(required=True))
         public_path.write_bytes(candidate_path.read_bytes())
     return "newer" if needed else "covered"
 
@@ -94,7 +98,7 @@ def build(system,arch,rev,out):
                 with (seed / n).open("rb") as src, z.open(info, "w") as dst:
                     shutil.copyfileobj(src, dst, 1 << 20)
     print(out/asset(system,arch,meta["lock"]["version"],rev))
-def feed(version,rev,out):
+def archive_metadata(version,rev,out):
     version_tuple(version);revision(rev); assets={}
     for system,arch in TARGETS:
         p=out/asset(system,arch,version,rev)
@@ -112,7 +116,10 @@ def feed(version,rev,out):
                     sums[n] = digest_stream(stream)
             if sums != s["sha256"]:raise ValueError(f"{p}: invalid seed")
         assets[key(system,arch)]={"size":p.stat().st_size,"sha256":digest(p)}
-    d={"schema":1,"protocol":CORE_PROTOCOL,"status":"published","repo":REPO,"version":version,"revision":rev,"assets":assets}
+    return {"schema":1,"protocol":CORE_PROTOCOL,"status":"published","repo":REPO,"version":version,"revision":rev,"assets":assets}
+
+def feed(version,rev,out):
+    d=archive_metadata(version,rev,out)
     (out/"desktop-core-update.json").write_text(json.dumps(d,indent=2)+"\n","utf-8")
 if __name__=="__main__":
     p=argparse.ArgumentParser(); s=p.add_subparsers(dest="cmd",required=True)

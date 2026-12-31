@@ -137,13 +137,24 @@ python tools/desktop/release.py feed 1.106.7 2 dist/core-v1.106.7-r2
 
 ## 签名密钥与发布门禁
 
-- 构建环境或 Actions 仓库变量 `TAILNOVA_RELEASE_PUBLIC_KEY`：64 小写十六进制字符，Ed25519 公钥。发布构建 `TAILNOVA_RELEASE_BUILD=1` 必须配置。开发环境没有公钥时可以离线构建和使用完整安装包，但不能接受在线未签名或不匹配的更新。
+- [正式签名身份](../tools/release-identity.json) 仅保存 Ed25519 公钥和 APK 签名证书 SHA-256。Actions 从同一提交读取公钥，发布作业在 `core-release` 环境中核对 `TAILNOVA_RELEASE_PRIVATE_KEY`。本地正式构建设置 `TAILNOVA_RELEASE_BUILD=1` 和匹配的 `TAILNOVA_RELEASE_PUBLIC_KEY`。开发包缺少公钥时无法使用在线核心更新，也不能用于精简模块安装。
 - 发布环境 secret `TAILNOVA_RELEASE_PRIVATE_KEY`：用户独立保管的 Ed25519 PKCS#8 PEM 私钥，严禁入库或嵌入客户端。CI 仅在发布作业中写临时文件并在签名后清理。
 - 本地签名工具 `python tools/core_sign.py desktop|android PATH` 读取 `TAILNOVA_RELEASE_PRIVATE_KEY_FILE` 和受信公钥。先完成候选验证再签名，不能替换同名发布内容。
 - 发布 APK 还需固定的 `TAILNOVA_KEYSTORE`、`TAILNOVA_KS_PASS` 和 `TAILNOVA_APK_CERT_SHA256`。
 - [native-ci.yml](../.github/workflows/native-ci.yml) 处理 push/PR 原生及核心回归；高权限核心发布只能在 main 并通过实际回归门禁后进行。
 
 ### 首次安装制品的独立签名
+
+首次发布先在本地汇集七件安装包和校验清单。Android 核心目录需要 `latest.json`、`SHA256SUMS` 和对应的 ABI 1 TGZ，桌面核心目录需要与 `desktop/core-lock.json` 和 `CORE_REVISION` 匹配的四个 ZIP。设置上述正式签名变量后运行以下命令。
+
+```sh
+python tools/release.py prepare <Android核心目录> <桌面核心目录>
+python tests/run.py release
+```
+
+准备命令在 `dist/core/` 汇集核心资产，在 `dist/feeds/` 生成四份候选清单，并签署安装包清单。它不会修改仓库的公开清单。离线复验只需要公钥、OpenSSL、Android 构建工具及本机解包工具。重新构建任一安装包后都要重新签名。Android 清单的发布时间参与签名，应在实际核心发布时重新生成。
+
+先发布核心并确认公开清单已生效，再通过已配置代理的 GitHub CLI 运行 `python tools/release.py check --online`。它只读检查 main 的两份核心清单及 core Release 上的五件对应资产。未发布时禁止分发精简模块。应用安装包和签名清单上线后，才将两份应用更新清单同步到 `feeds/`。模块管理器默认下载完整包。
 
 核心在线更新签名不能保护被整体替换的初始安装包。完成 Windows、Linux 两架构及 Android APK/精简/完整模块共七个制品的构建和校验后，发布者应在独立保管私钥的受信环境汇集它们并签署：
 

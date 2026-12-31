@@ -30,7 +30,10 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.src.outputs.version }}
+      public_key: ${{ steps.src.outputs.public_key }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {persist-credentials: false, sparse-checkout: tools/release-identity.json, sparse-checkout-cone-mode: false}
       - name: Resolve upstream version once for both platforms
         id: src
         env:
@@ -39,6 +42,9 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
+          PUBLIC_KEY=$(python3 -c 'import json; print(json.load(open("tools/release-identity.json"))["publicKey"])')
+          [[ "$PUBLIC_KEY" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid pinned release identity"; exit 1; }
+          echo "public_key=$PUBLIC_KEY" >> "$GITHUB_OUTPUT"
           if [[ -z "$VERSION" && ( "$EVENT" == release || "$PLATFORM" == desktop ) ]]; then
             exit 0
           fi
@@ -88,13 +94,13 @@ jobs:
         env:
           TAG: v${{ needs.resolve.outputs.version }}
           REVISION: ${{ inputs.revision || '2' }}
-          TAILNOVA_RELEASE_PUBLIC_KEY: ${{ vars.TAILNOVA_RELEASE_PUBLIC_KEY }}
-          TAILNOVA_RELEASE_BUILD: ${{ (github.event_name != 'workflow_dispatch' || inputs.publish) && '1' || '0' }}
+          TAILNOVA_RELEASE_PUBLIC_KEY: ${{ needs.resolve.outputs.public_key }}
+          TAILNOVA_RELEASE_BUILD: '1'
         run: |
           set -euo pipefail
           go -C tools/android/core test -mod=readonly -count=1 ./bridge
           python3 tests/android/artifact-fixture.py
-          ./tools/android/core/build-binaries.sh "$TAG" "$REVISION"
+          bash tools/android/core/build-binaries.sh "$TAG" "$REVISION"
           python3 tests/android/check_core.py dist --seed build/seed-bin/tailscaled-arm64
           cp LICENSE dist/
 
@@ -299,7 +305,7 @@ jobs:
     environment: core-release
     env:
       TAILNOVA_RELEASE_BUILD: '1'
-      TAILNOVA_RELEASE_PUBLIC_KEY: ${{ vars.TAILNOVA_RELEASE_PUBLIC_KEY }}
+      TAILNOVA_RELEASE_PUBLIC_KEY: ${{ needs.resolve.outputs.public_key }}
     concurrency:
       group: tailnova-core-publication
       cancel-in-progress: false
@@ -312,11 +318,13 @@ jobs:
           ref: main
           path: feed-main
       - name: Provision the independently managed signing key
+        id: signing
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.TAILNOVA_RELEASE_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          test -n "$RELEASE_SIGNING_KEY" && test -n "$TAILNOVA_RELEASE_PUBLIC_KEY"
+          test -n "$RELEASE_SIGNING_KEY" || { echo "::error::Missing core-release signing key"; exit 1; }
+          [[ "$TAILNOVA_RELEASE_PUBLIC_KEY" =~ ^[0-9a-f]{64}$ ]]
           umask 077
           private="$RUNNER_TEMP/tailnova-release.pem"
           printf '%s\n' "$RELEASE_SIGNING_KEY" > "$private"
@@ -347,14 +355,14 @@ jobs:
           cp dist/SHA256SUMS "dist/$asset.sha256"
           cp dist/LICENSE "dist/$asset.LICENSE"
           cp dist/latest.json "dist/$asset.json"
-          python3 tools/core_release.py "dist/$asset" "dist/$asset.sha256" "dist/$asset.LICENSE" "dist/$asset.json"
           python3 tools/android/core/feed.py prepare dist/latest.json feed-main/feeds/android-core-update.json "$GITHUB_REPOSITORY"
           python3 tools/core_sign.py android dist/latest.json
+          python3 tools/core_release.py "dist/$asset" "dist/$asset.sha256" "dist/$asset.LICENSE" "dist/$asset.json"
           echo "verified=true" >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         id: desktop-artifact
-        if: "!cancelled() && steps.main.outcome == 'success' && needs.assemble.result == 'success'"
+        if: "!cancelled() && steps.signing.outcome == 'success' && needs.assemble.result == 'success'"
         with: {name: desktop-core-release-candidate, path: dist-core}
       - name: Verify and publish desktop assets
         id: desktop

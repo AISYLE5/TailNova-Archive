@@ -70,5 +70,10 @@ if __name__=="__main__":
     make=sub.add_parser("sign");make.add_argument("directory",type=Path);make.add_argument("version")
     check=sub.add_parser("verify");check.add_argument("manifest",type=Path);check.add_argument("--public-key",required=True);check.add_argument("files",type=Path,nargs="+")
     a=parser.parse_args()
-    if a.command=="sign":print(create(a.directory,a.version))
+    if a.command=="sign":
+        from tools.release import check_installers
+        if os.getenv("TAILNOVA_RELEASE_BUILD") != "1":
+            parser.error("Set TAILNOVA_RELEASE_BUILD=1 before signing installers")
+        check_installers(a.directory.resolve(), a.version)
+        print(create(a.directory,a.version))
     else:print("PASS signed TailNova installer release",verify(a.manifest,a.public_key,a.files))

@@ -21,6 +21,7 @@ python tests/run.py all
 | `desktop-core` | 固定上游 overlay、路由策略、会话、安全收件和核心冲突回归及 CLI 编译 |
 | `packaging` | 签名、哈希、版本/架构、缓存、归档和包布局 |
 | `artifacts` | 只读验证 `dist/` 中实际七件安装制品和可选核心候选包 |
+| `release` | 离线核对正式 APK 证书、安装包内置公钥和架构、安装包签名清单、四份候选清单及五个核心包 |
 | `all` | 本机所有默认源码测试，不含真实设备及制品验收 |
 
 `desktop --no-build` 或 `all --no-build` 使用现有原生测试二进制。首次运行桌面核心回归前可执行 `python tools/desktop/warm_core.py` 在线校验并预取固定 Go 模块；核心回归本身离线运行。Go 通过 `GO` 或 PATH 指定，Java 通过 `JAVA_HOME`，Android SDK 通过 `ANDROID_SDK_ROOT` 或 `ANDROID_HOME` 指定。Windows 需要 PowerShell 7，Linux GTK 测试需要 Xvfb 与 D-Bus。
@@ -47,6 +48,7 @@ Go `*_test.go` 随相应源码包保存；Java、C++、脚本及专用 fixtures 
 ## 制品与真机验收（非默认）
 
 - `python tests/run.py artifacts` 验证已有安装制品，不触发打包/安装。参见 [打包测试](packaging/README.md)。
+- `python tests/run.py release` 需要[已签名的本地候选集](../docs/CORE-UPDATES.md#首次安装制品的独立签名)。Linux 可用 `TS_ANDROID_CORE=/path/to/tailscaled-arm64 bash tests/android/install.sh dist/TailNova-1.0.0.zip dist/core dist/feeds/android-core-update.json` 离线模拟精简安装，使用实际签名清单和本机编译的同源校验器。
 - Android：真机核对 Root、不同系统版本、Wi-Fi/移动数据、锁屏、进出后台、重启、共享目录及可移动介质。实际内核绕行验证需要显式设置 `TN_NETNS=1` 及私有 `TN_TEST_DIR`，并在隔离网络命名空间执行。
 - Windows/Linux：真机核对系统服务冲突、接收器生命周期、真实策略路由/防火墙、剪贴板、文件、Taildrive。首次发布前验证原生系统安装、升级及卸载，并人工检查中英文、浅深色、窄宽窗、缩放与可访问性。
 

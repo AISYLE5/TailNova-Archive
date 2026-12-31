@@ -99,6 +99,15 @@ class CoreFixtures(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
             self.verify()
 
+    def test_versioned_sidecars(self):
+        (self.root / (ASSET+".json")).write_bytes((self.root/"latest.json").read_bytes())
+        checksum = self.root / (ASSET+".sha256")
+        checksum.write_bytes((self.root/"SHA256SUMS").read_bytes())
+        self.verify(asset_name=ASSET)
+        checksum.write_bytes(f"{'0'*64}  {ASSET}\n".encode("ascii"))
+        with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
+            self.verify(asset_name=ASSET)
+
     def test_checksum_extra_entry(self):
         manifest = self.root / "SHA256SUMS"
         manifest.write_bytes(manifest.read_bytes() * 2)
@@ -169,6 +178,11 @@ class CoreFixtures(unittest.TestCase):
 
 class FeedFixtures(unittest.TestCase):
     def setUp(self):
+        # Synthetic candidates below are deliberately unsigned. Isolate only
+        # this fixture, even when invoked by the production build job.
+        mode = patch.dict(os.environ, {"TAILNOVA_RELEASE_BUILD": "0"})
+        mode.start()
+        self.addCleanup(mode.stop)
         self.temp = tempfile.TemporaryDirectory(prefix="tailnova-feed-fixture-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -177,6 +191,13 @@ class FeedFixtures(unittest.TestCase):
         self.repo = "AISYLE5/TailNova"
         self.current.write_text(json.dumps({"repo": self.repo, "status": "unpublished"}), encoding="utf8")
         self.make_candidate("1.10.0")
+
+    def test_release_rejects_unsigned_candidate(self):
+        before = self.current.read_bytes()
+        with patch.dict(os.environ, {"TAILNOVA_RELEASE_BUILD": "1"}):
+            with self.assertRaisesRegex(ValueError, "Refusing unsigned"):
+                feed.advance(self.candidate, self.current, self.repo)
+        self.assertEqual(before, self.current.read_bytes())
 
     def make_candidate(self, version, commit=COMMIT):
         self.candidate.write_text(json.dumps({"revision":1,"size":1,"sha256":"a"*64,"version": version, "tag": "core",

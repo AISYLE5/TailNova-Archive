@@ -9,8 +9,26 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
+
+
+def openssl():
+    found = shutil.which("openssl")
+    if not found and os.name == "nt" and (git := shutil.which("git")):
+        bundled = Path(git).resolve().parents[1] / "mingw64/bin/openssl.exe"
+        if bundled.is_file():
+            return str(bundled)
+    return found or "openssl"
+
+
+def release_identity():
+    data = json.loads(Path(__file__).with_name("release-identity.json").read_text("utf-8"))
+    for name in ("publicKey", "apkCertificateSHA256"):
+        if not re.fullmatch(r"[a-f0-9]{64}", data[name]):
+            raise ValueError(f"Invalid release identity: {name}")
+    return data
 
 
 def public_key(required=False):
@@ -19,6 +37,8 @@ def public_key(required=False):
         return ""
     if not re.fullmatch("[a-f0-9]{64}",key):
         raise ValueError("Set TAILNOVA_RELEASE_PUBLIC_KEY to the trusted Ed25519 public key (64 lowercase hex characters)")
+    if os.environ.get("TAILNOVA_RELEASE_BUILD") == "1" and key != release_identity()["publicKey"]:
+        raise ValueError("Configured release public key differs from the pinned identity")
     return key
 
 
@@ -42,16 +62,17 @@ def sign(path, platform):
     key = public_key(required=True)
     private = Path(os.environ["TAILNOVA_RELEASE_PRIVATE_KEY_FILE"])
     # Ed25519 SPKI OID and BIT STRING prefix; refuse a mismatched signing key.
-    der = subprocess.check_output(["openssl","pkey","-in",str(private),"-pubout","-outform","DER"])
+    der = subprocess.check_output([openssl(),"pkey","-in",str(private),"-pubout","-outform","DER"])
     if der.hex() != "302a300506032b6570032100" + key:
         raise ValueError("Release signing key does not match the pinned public key")
     feed = json.loads(path.read_text('utf-8'))
     with tempfile.TemporaryDirectory() as td:
         msg = Path(td)/"message"
         msg.write_bytes(signing_bytes(feed,platform))
-        signature = subprocess.check_output(["openssl","pkeyutl","-sign","-rawin","-inkey",str(private),"-in",str(msg)])
+        signature = subprocess.check_output([openssl(),"pkeyutl","-sign","-rawin","-inkey",str(private),"-in",str(msg)])
     if len(signature) != 64: raise ValueError("Unexpected Ed25519 signature length")
     feed['signature'] = base64.b64encode(signature).decode('ascii')
+    verify_signature(feed, platform, key)
     path.write_text(json.dumps(feed,indent=2)+'\n','utf-8')
 
 
@@ -64,7 +85,7 @@ def verify_signature(feed, platform, trusted_key):
     with tempfile.TemporaryDirectory() as td:
         root=Path(td);pub=root/"public.der";msg=root/"message";sig=root/"signature"
         pub.write_bytes(bytes.fromhex("302a300506032b6570032100"+trusted_key));msg.write_bytes(signing_bytes(feed,platform));sig.write_bytes(signature)
-        verify=subprocess.run(["openssl","pkeyutl","-verify","-rawin","-pubin","-keyform","DER","-inkey",str(pub),"-sigfile",str(sig),"-in",str(msg)],capture_output=True)
+        verify=subprocess.run([openssl(),"pkeyutl","-verify","-rawin","-pubin","-keyform","DER","-inkey",str(pub),"-sigfile",str(sig),"-in",str(msg)],capture_output=True)
         if verify.returncode:
             raise ValueError("Release signature does not match the trusted key")
 
