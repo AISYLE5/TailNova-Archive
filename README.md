@@ -18,10 +18,6 @@ Android 端需要已 Root 的 ARM64 设备，系统版本为 Android 8.0 或更�
 | `TailNova-<version>-amd64.deb` | Linux AMD64（x86-64） |
 | `TailNova-<version>-arm64.deb` | Linux ARM64（AArch64） |
 
-## Android
-
-无需占用 VPN 通道即可接入 Tailscale 网络。支持 SSH 和无线 ADB。
-
 ## 文件传输（Taildrop）
 
 文件和图片通过 Taildrop 发送。Windows 和 Linux 还支持发送文件夹。Android 的发送进度和取消操作仅在通知栏提供。文本通过加密隧道直传，锁屏也可接收。

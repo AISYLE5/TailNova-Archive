@@ -1,6 +1,6 @@
-# Windows desktop tests
+# Windows 桌面测试
 
-Run from the repository root with PowerShell 7:
+从仓库根目录在 PowerShell 7 中运行：
 
 ```powershell
 pwsh -NoProfile -File tests/desktop/windows/test.ps1
@@ -8,57 +8,38 @@ pwsh -NoProfile -File tests/desktop/windows/test.ps1 -SkipBuild
 pwsh -NoProfile -File tests/desktop/windows/test.ps1 -FixturesOnly
 ```
 
-The default suite builds native tests for the host architecture, exercises isolated
-installer logic in Windows PowerShell (as used by setup), Go supervisor and updater,
-native UI/menu/transfer tests, and the Go/native bridge including the shared Unicode
-ZIP fixture. `-SkipBuild` uses existing test binaries; `-FixturesOnly` exercises the
-six isolated PowerShell fixtures and the Go supervisor without building the native
-application. Go uses `GO`, PATH, or the repository's cached Go toolchain; the
-supervisor test requires the pinned Tailscale module in the Go cache. Windows AMD64
-runs the supervisor and bridge with Go's race detector.
+默认构建本机架构的原生测试程序，并在 Windows PowerShell 中运行六项隔离安装夹具以及 Go 用户文件服务测试；此外验证更新器、原生界面/菜单、文件与文本传输及 Go/C++ 协议互操作（包括共享 Unicode ZIP 夹具）。
 
-The safe suite uses disposable filesystem trees, GUID-scoped registry fixtures and
-named events, mocked service operations and a private desktop. It never intentionally
-installs or uninstalls TailNova, changes the real PATH/Start layout, operates the live
-SCM/network backend, or signs in to an account. Caller opt-in environment variables
-are temporarily cleared, and the caller environment is restored even on failure.
-Native ZIP and Go fixture failures leave their paths under `build/work/tests`.
+- `-SkipBuild`：使用已有原生测试二进制。
+- `-FixturesOnly`：仅运行六项 PowerShell 夹具及 Go 文件服务测试，不构建原生应用。
+- Go 来自 `GO`、PATH 或仓库缓存的工具链；文件服务测试需要已验证并缓存的锁定 Tailscale 模块。Windows AMD64 的文件服务与 bridge 测试启用 Go race detector。
 
-## Read-only artifact checks
+## 隔离要求
 
-These require existing artifacts, not installation:
+默认测试使用临时文件树、GUID 范围内注册表、命名事件、模拟服务操作和私有桌面；不安装或卸载 TailNova，不更改真实 PATH、开始菜单、SCM、网络或账号。入口暂时清除专用实机测试环境变量，结束时恢复调用者环境。
+
+原生测试构建位于 `build/windows-tests-amd64` 或 `build/windows-tests-arm64`，与发布 GUI 和 CMake 缓存隔离。失败的原生传输及 Go 互操作夹具保留在 `build/work/tests/`。
+
+## 制品静态检查
+
+已有安装包、对应本机 GUI、核心种子及更新器时可执行（版本及架构按实际制品替换）：
 
 ```powershell
-python tests/desktop/windows/package-arch.py amd64 <installer.exe>
+python tests/desktop/windows/package-arch.py amd64 dist/TailNova-1.0.0-amd64.exe
 ```
 
-Package architecture also supports `arm64` and `--release <release-dir>`.
-## Dedicated Windows test machine only
+支持 arm64，另可用 `--release` 指定核心候选目录。该检查不构建、下载或安装，也不查询真实 SCM。
 
-Do not use these as part of the normal developer-host suite. Use a Windows test
-machine with the expected installer toolchain, existing build and core artifacts, and
-an official or bundled service for read-only checks. The E2E fixture rewrites
-installer destinations and mocks service mutation, but it exercises actual NSIS,
-creates temporary user registry entries and shortcuts, and reads live backend
-status. Keep it away from a real user's desktop/account. The explicit
-`--dedicated-test-machine` flag is required before any action.
+## 专用测试机验收
+
+以下 E2E 用例不属于默认测试。仅在专用 Windows VM 或测试机运行；需准备安装器工具链、原生构建与核心制品，以及可只读核查的官方或自带后端服务。用例重定向安装路径及注册表，模拟服务修改，但实际执行 NSIS、临时注册表和快捷方式操作，并读取真实服务状态。
 
 ```powershell
 python tests/desktop/windows/installer-e2e.py --dedicated-test-machine
 ```
 
-The E2E script exercises silent NSIS install, failed repair and rollback,
-running-client shutdown, and uninstall; it verifies that the official service
-and unrelated clients remain untouched. On a disposable Windows VM, manually
-check the installer wizard, optional shortcuts and Finish choices.
+必须显式传入 `--dedicated-test-machine`，不得用 Python -O 禁用断言。验收静默安装、失败修复及回滚、关闭运行中的相关客户端、卸载，并核对官方服务及无关客户端不受影响。
 
-For Shell integration on a dedicated Windows VM, manually verify that Open
-activates the existing window, Pin to Start requires explicit consent, and an
-unindexed shortcut produces no unexpected Explorer window. The normal
-`start-pin-menu-test.exe --signals` fixture remains isolated to named events.
+在可恢复快照的专用环境人工检查安装向导、可选快捷方式、完成页操作、开始菜单固定的授权，以及打开已有窗口的行为。默认 `start-pin-menu-test.exe --signals` 用例只操作隔离的命名事件。
 
-The updater's real installed-service/archive integration is disabled by default.
-Only on a dedicated machine, follow the applicable Go tests' explicit environment
-opt-ins and invoke them directly (not through `test.ps1`).
-
-Native test builds live in `build/windows-tests-amd64` or `build/windows-tests-arm64`, separate from the release GUI and its CMake cache.
+更新器的实际安装服务/归档集成默认关闭；仅在专用环境按对应 Go 测试的显式启用条件单独运行，不通过默认 test.ps1。

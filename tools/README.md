@@ -1,96 +1,115 @@
-# 本地打包
+# 本地打包工具
 
-GitHub Actions 的三端正式构建、签名配置和手动发布见[应用发布工作流](../docs/CORE-UPDATES.md#手动构建和发布应用)。该工作流默认只生成已签名候选包。
+统一入口为 [package.py](package.py)。开发环境见[开发指南](../docs/DEVELOPMENT.md)，正式签名、核心候选与发布流程见[核心更新与发布](../docs/CORE-UPDATES.md)。本地打包不安装制品、不推送 Git，也不发布 Release。
 
 ## 目录
 
-- `package.py`：统一打包入口。
-- `android/package.py` 和 `android/module-files.txt`：构建 APK 和 Android 模块；`android/core/` 存放核心移植脚本、补丁和 Go 桥接代码。
-- `desktop/package.py`：构建 Windows 和 Linux 安装包；同目录的 `core.py`、`updater.py`、`release.py`、`update_core.py` 分别负责核心缓存、更新器、发布资产和版本锁定。
-- `build_support.py`：两端打包共用的路径和命令执行函数。
+| 路径 | 职责 |
+| --- | --- |
+| `package.py`、`build_support.py` | 统一版本、目标、构建辅助和制品输出 |
+| `android/package.py`、`android/module-files.txt` | APK、Android 模块及文件清单 |
+| `android/core/`、`common/core/` | Android 核心移植、候选构建及共享核心注入代码 |
+| `desktop/core.py`、`desktop/updater.py` | 桌面核心、独立更新器及缓存 |
+| `desktop/package.py`、`desktop/release.py`、`desktop/update_core.py` | 桌面安装包、核心候选及构建锁 |
+| `core_sign.py`、`install_manifest.py`、`release.py` | 正式候选准备、签名与验证 |
+| `core_release.py`、`app_publish.py` | 核心资产及应用发布阶段的检查与发布 |
 
 ## 打包入口
 
-在仓库根目录运行：
+从仓库根目录执行 `python tools/package.py all`（Linux 可用 python3）。省略目标等于 all。
 
-```powershell
-python tools/package.py all
-```
-
-| 目标 | 产物 |
+| 目标 | 制品 |
 | --- | --- |
-| `all`（默认） | APK、两种 Android 模块、本机桌面端的 amd64 和 arm64 安装包，以及校验清单 |
-| `android` | APK、精简模块、完整模块和校验清单 |
-| `apk` | 仅签名 APK 和校验清单 |
-| `windows` | Windows x64 / ARM64 桌面端 EXE 和校验清单（仅 Windows 可构建） |
-| `linux` | Linux amd64 和 arm64 两份 DEB 安装包及校验清单（仅 Linux 可构建） |
+| all | APK、完整与精简 Android 模块、本机桌面端两种架构安装包 |
+| android | APK、完整与精简模块 |
+| apk | APK |
+| windows | amd64 和 arm64 EXE，仅 Windows 宿主 |
+| linux | amd64 和 arm64 DEB，仅 Linux 宿主 |
 
-- 应用版本统一读取自 [`android/module/module.prop`](../android/module/module.prop)，使用稳定 `x.y.z` 格式（每段不超过 65535）；桌面 GUI、Windows PE 版本资源与 Linux `--version` 使用同一 CMake 版本来源。成品和 SHA-256 校验清单写到 `dist/`，变化的同名旧产物先备份到 `dist/_history/`，每次打包使用独立暂存目录，全部产物写入成功后清理；失败时保留现场。
-- 仅传目标名；不传等同于 `all`。桌面目标固定构建两种架构，需备齐本机和交叉编译工具链。
-- 脚本不会安装应用、停止进程、提交或推送 Git，也不会发版。
-- 本入口只打包成品，不会重新编译网络核心。修改 Go 桥接或移植补丁后，先按[开发指南](../docs/DEVELOPMENT.md#环境与输入)重新构建核心。
+版本来自 [module.prop](../android/module/module.prop)，格式及平台约束见[版本与接口](../docs/DEVELOPMENT.md#版本与接口)。
+
+目标全部构建成功后写入 `dist/`，校验并更新本版本的平台及聚合 SHA-256 清单。同名旧产物内容发生变化时备份至 `dist/_history/`。每次构建使用独立暂存目录，失败时保留现场。
+
+Android 模块直接使用已验证核心种子，不重编译 Go 核心；桌面安装包在核心或更新器缓存未命中时会重新构建。修改核心源码及移植补丁后，应构建并核验配套种子再打包。
 
 ## 本地构建目录
 
-`build/` 是本机工作区，不随仓库发布：
+`build/` 是本机工作区，不随源码提交。
 
-| 路径（相对于 `build/`） | 用途 |
+| 路径（相对于 build/） | 内容 |
 | --- | --- |
-| `work/packages/` | 每次打包独占的暂存目录；失败时按控制台打印的路径排查 |
-| `work/tests/` | 测试夹具和需要保留的失败现场；依赖 Unix 文件权限的安装测试使用系统临时目录 |
-| `diagnostics/screenshots/{windows,linux}/`、`diagnostics/logs/`、`diagnostics/tools/` | 截图、验证日志和本地诊断小工具 |
-| `native/`、`native-arm64/`、`linux/`、`linux-arm64/` | 发布 CMake 构建目录，包含与绝对路径绑定的缓存；不要直接搬动 |
-| `windows-tests-amd64/`、`windows-tests-arm64/`、`linux-tests/`（交叉测试另加架构后缀） | 独立原生测试构建，测试宏和二进制不会覆盖发布产物 |
-| `android-14/`、`android-34/`、`android-ndk-r27d/`、`toolchain/` | Android 工具和平台文件、NDK、Go 与交叉工具链 |
-| `seed-bin/`、`core-updater/` | 构建所需的核心种子及更新器缓存 |
-
-打包完成的文件在仓库根目录的 `dist/`，不在 `build/`。
+| `work/packages/`、`work/tests/` | 独立打包暂存区、测试夹具及失败现场 |
+| `native/`、`native-arm64/`、`linux/`、`linux-arm64/` | 原生发布 CMake 构建目录（缓存与路径绑定） |
+| `windows-tests-amd64/`、`windows-tests-arm64/`、`linux-tests/` | 原生测试构建，与发布构建隔离 |
+| `android-14/`、`android-34/`、`android-ndk-r27d/`、`toolchain/` | 本地 Android 构建工具、SDK/NDK、Go 及交叉工具链 |
+| `seed-bin/`、`core-updater/` | 核心种子与更新器缓存 |
 
 ## 使用本地核心
 
-Android 核心构建会校验上游模块与 Git 标签的提交。若模块代理缺少仓库或标签信息，脚本会查询上游标签。离线构建可通过 `TAILNOVA_UPSTREAM_COMMIT` 指定已独立核验的完整提交哈希，带注释的标签应取其指向的提交。
+在 Linux/WSL 调用 [build-binaries.sh](android/core/build-binaries.sh) 构建 Android ARM64 核心；默认读取构建锁，可显式指定稳定上游标签和修订。脚本核验 Go 模块及 Git 来源；若模块代理缺失仓库或标签信息，则核对上游标签。离线指定 `TAILNOVA_UPSTREAM_COMMIT` 时，应为独立核验的完整提交哈希（带注释的标签取其指向的提交），且所需模块及依赖已缓存。
 
-未指定版本时，Android 核心构建使用 `desktop/core-lock.json` 中的版本，与桌面端保持一致。可显式传入版本标签构建独立更新。在同一份仓库中运行 `tools/android/core/build-binaries.sh` 成功后，已校验的核心会自动写入默认位置，下次打包无需设置环境变量。若使用其他已核验的核心，先解出 `tailscaled`，再设置 `TS_ANDROID_CORE` 指向单个 ARM64 核心文件；默认使用 `build/seed-bin/tailscaled-arm64`。
+构建成功后种子为 `build/seed-bin/tailscaled-arm64`。使用其他已验证的 ARM64 `tailscaled` 时，设置 `TS_ANDROID_CORE` 后执行打包：
 
 ```powershell
 $env:TS_ANDROID_CORE = (Resolve-Path .\build\local-core\tailscaled).Path
-python tools\package.py android
+python tools/package.py android
 ```
 
 ```sh
 TS_ANDROID_CORE=build/local-core/tailscaled python tools/package.py android
 ```
 
-该变量仅影响完整包。精简包安装时从更新源获取核心，无法用于验证本地核心改动。可用 `python tests/android/check_core.py dist --seed build/seed-bin/tailscaled-arm64` 只读验证本地核心发布候选，添加 `--module dist/TailNova-<version>-full.zip` 可同时验证完整模块内嵌核心。
+上述路径应替换为实际核心文件。该种子用于完整模块；精简模块安装时从公开核心清单获取核心，不能验证本地核心改动。
+
+候选归档及种子验证：
+
+```sh
+python tests/android/check_core.py dist --seed build/seed-bin/tailscaled-arm64
+```
+
+追加 `--module` 及实际完整模块路径可一并验证内置核心。发布构建的版本选择、修订及签名见[Android 核心](../docs/CORE-UPDATES.md#android-核心)。
 
 ## 本机依赖
 
-- Python 3.9+、JDK 17+（`java`、`javac`、`keytool` 在 PATH），以及 Git；Windows 另需 Git for Windows 提供的 `sh`。
-- Android：优先使用 `build/android-14/` 中的构建工具和 `build/android-34/android.jar`；否则从 `ANDROID_SDK_ROOT` 或 `ANDROID_HOME` 查找 Build Tools 34.0.0 和 Platform 34。Linux 未设置时默认使用 `~/Android/Sdk`。
-- APK 开发签名：默认使用已有 `android/app/keystore/tailnova.jks`，缺失时自动生成；也可用 `TAILNOVA_KEYSTORE` 指定一个必须存在的密钥文件，用 `TAILNOVA_KS_PASS` 提供密码（默认 `tailnova`）。发布必须设置 `TAILNOVA_RELEASE_BUILD=1`、固定的 `TAILNOVA_KEYSTORE`、`TAILNOVA_KS_PASS` 和 `TAILNOVA_APK_CERT_SHA256`；保持升级签名一致，不提交密钥。
-- APK 默认用 R8 压缩。设置 `TAILNOVA_R8=0` 可对照 D8 构建。
-- 原生监督进程使用 Android NDK r27d，设置 `ANDROID_NDK_HOME` 或放在 `build/android-ndk-r27d`。脚本按宿主系统选择 `windows-x86_64` 或 `linux-x86_64` 工具链。
-- 模块：在编译 APK 前检查 Android ARM64 核心的 `TailNova-ABI-1 <版本> <修订>`、上游 WebDAV 服务、网络配置接口及当前 Android 核心更新清单地址，并拒绝含有旧版内置文件浏览器或自定义网络健康功能的核心。完整版使用 `build/seed-bin/tailscaled-arm64` 或 `TS_ANDROID_CORE`，不会重新编译守护进程。
-- Windows 桌面端需要 PowerShell 7、CMake 3.25+、Ninja、NSIS 和适配目标架构的 MinGW-w64（ARM64 使用 LLVM-MinGW）。zlib 使用固定 SHA-256 校验，本地候选缓存验证后才复用；下载先保存到同一构建目录的临时文件，校验成功才替换缓存，不依赖外部下载器。详见 [Windows 构建](../desktop/README.md#windows-构建)。
-- Linux 桌面端需要 CMake 3.20+、Ninja、pkg-config、GTK4 4.10+、libadwaita 1.4+、GLib/GIO 和 zlib 的开发包，以及 `dpkg-dev`（含 `dpkg-shlibdeps`）。详见 [Linux 构建](../desktop/README.md#linux-构建)。
+各目标的依赖及版本见[开发指南](../docs/DEVELOPMENT.md#环境与输入)。以下环境变量用于指定本机工具和构建输入：
 
-脚本会随 Git 仓库提供，但上述本机工具、预编译文件、签名密钥和产物不会随克隆带来。测试命令见[开发指南](../docs/DEVELOPMENT.md#运行测试)。
+| 变量 | 用途 |
+| --- | --- |
+| `ANDROID_SDK_ROOT` / `ANDROID_HOME` | SDK 路径（Platform 34、Build Tools 34.0.0）；本地 build 工具存在时优先使用 |
+| `ANDROID_NDK_HOME` | Android NDK r27d |
+| `TAILNOVA_R8` | 默认 R8，设为 0 改用 D8 |
+| `TAILNOVA_KEYSTORE`、`TAILNOVA_KS_PASS` | APK 签名库和密码 |
+| `TAILNOVA_RELEASE_BUILD`、`TAILNOVA_APK_CERT_SHA256` | 正式构建开关及固定 APK 签名证书 SHA-256 |
+| `TAILNOVA_LLVM_MINGW` | Windows ARM64 LLVM-MinGW 根目录 |
+| `TAILNOVA_JOBS`、`GOMAXPROCS` | 原生及 Go 构建并行度 |
+| `TAILNOVA_RELEASE_PUBLIC_KEY`、`TAILNOVA_RELEASE_PRIVATE_KEY_FILE` | 正式内置 Ed25519 公钥及发布者本地签名使用的私钥文件 |
 
+开发 APK 默认使用 `android/app/keystore/tailnova.jks`（缺失时生成）；正式 APK 必须显式指定现有签名库、密码及证书摘要。正式核心及安装包签名见[签名密钥与发布门禁](../docs/CORE-UPDATES.md#签名密钥与发布门禁)。密钥、缓存和生成制品不纳入源码。
+
+Windows zlib 下载和缓存复用均校验固定 SHA-256。Linux 双架构应用打包需要相应交叉编译器及开发包；仅构建本机 GUI 不需要另一架构工具链。
 
 ## 桌面核心与离线种子
 
-发布构建需要 Go（与锁定版本的上游 go.mod 一致），Windows 另需 NSIS 的 makensis。首次构建联网，安装及使用种子重新打包无需联网；登录仍需连接 Tailscale 控制服务器。用 `python tools/desktop/core.py windows amd64` 或 `python3 tools/desktop/core.py linux amd64` 预生成种子，Linux 另支持 arm64。缓存位于 `build/seed-bin/desktop/<lock-id>/<os>-<arch>`，出包前检查架构、锁和各文件 SHA-256。缓存是受信构建输出，请勿接收不可信来源的种子和清单。核心缓存键、实际源码注入和覆盖路径由同一清单生成，构建与回归测试共用 exact overlay 校验。运行 `python tools/clean_build_cache.py` 可预览过期的核心与更新器缓存；确认没有打包任务后加 `--apply` 清理。保留当前版本和每个目标的最近上一版本，不删除不完整缓存、发布文件或 `_history`。
+[core-lock.json](../desktop/core-lock.json) 锁定上游模块版本与模块校验和，以及 Wintun 版本和 ZIP SHA-256。核心构建与回归共用精确 overlay、源码注入及缓存键；种子写入 `build/seed-bin/desktop/<缓存键>/<系统>-<架构>`，出包前核验文件及架构。
 
-`desktop/core-lock.json` 锁定源码模块的校验值及上游 Wintun 固定版本。升级时先用 `python tools/desktop/update_core.py <稳定版本>` 检查新锁，确认后加 `--write`，重新运行两个平台的 `tools/package.py` 并测试。完整安装包携带同版本 CLI 和守护进程，不在用户机器上执行后台在线自更新。系统服务保留节点状态；Debian 包版本同时含应用及核心版本。Windows/Linux 共享的 CLI 与绕行补丁位于 `desktop/common/core-cli-overlay.json` 和 `desktop/common/core-bypass-overlay.json`，平台专属补丁仍放在各平台 `core-overlay.json`。更新桌面锁不会更改 Android feed。
-首次在干净环境运行原生核心回归前执行 `python tools/desktop/warm_core.py` 在线验证并预取固定 Go 模块及依赖。离线验证种子、打包及缓存安全性：`python tests/run.py packaging`。现有全部安装包只读校验：`python tests/run.py artifacts`。Linux DEB 深层静态检查：`python3 tests/packaging/desktop-core-smoke.py dist/TailNova-<version>-amd64.deb`；在专用 Linux VM 中附加 `--vm-daemon` 才运行包内守护进程的空状态私有 socket 测试，无需登录、安装服务或配置真实网卡。详见[测试指南](../tests/README.md)。
+首次构建或运行原生核心回归前可在线验证并预取固定模块及依赖，再生成需要的种子：
 
+```sh
+python tools/desktop/warm_core.py
+python tools/desktop/core.py windows amd64
+python tools/desktop/core.py linux arm64
+```
 
-## 桌面核心独立发布
+按实际所需平台与架构选择目标。完整安装包不在用户机器下载核心；种子和更新器缓存是受信构建输出，不使用来源不明的缓存或清单。锁升级见[核心种子](../docs/DEVELOPMENT.md#核心种子)，锁变更不会自动推进公开更新清单。
 
-见 [核心更新与发布](../docs/CORE-UPDATES.md)。完整安装包仍含离线种子，用户可在界面里检查更新，或使用 `tailnova update`，无需重新安装桌面程序。核心独立 ZIP 与 feed 使用流式文件读写和 SHA-256 校验，拒绝超过更新器上限的资产。
+`python tools/clean_build_cache.py` 仅预览过期桌面核心与更新器缓存；确认无并发构建后才使用 `--apply`。保留当前缓存、每目标最新一个完整的历史缓存和不完整缓存，不清理发布文件、历史备份、签名库及工具链。
 
-Windows ARM64 使用 `python tools/package.py windows`（需 LLVM-MinGW AArch64 工具链）。独立更新包示例为 `python tools/desktop/release.py build windows arm64 2 build/core-v1.106.7-r2`。
+### 验证
 
-正式高权限核心构建须嵌入受信 Ed25519 公钥 `TAILNOVA_RELEASE_PUBLIC_KEY`，本地签名由 `tools/core_sign.py` 使用用户独立保管的私钥文件 `TAILNOVA_RELEASE_PRIVATE_KEY_FILE` 完成。详情见[核心更新](../docs/CORE-UPDATES.md#签名密钥与发布门禁)。
+```sh
+python tests/run.py packaging
+python tests/run.py artifacts
+python tests/run.py release
+```
 
-首次安装的七平台制品集合在所有构建及验证结束后，使用 `python tools/install_manifest.py sign dist <版本>` 生成独立 Ed25519 签名清单；下载者用 `verify` 子命令及独立确认的公钥验证。该工具不会发布 Release。详见 [首次安装签名](../docs/CORE-UPDATES.md#首次安装制品的独立签名)。
+分别验证隔离打包逻辑、已有全部安装包、已签名的正式候选集。独立核心候选的构建、签名、发布条件及清单见[核心更新与发布](../docs/CORE-UPDATES.md)；专用制品与真机验收见[测试指南](../tests/README.md)。
