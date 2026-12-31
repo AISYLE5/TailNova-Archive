@@ -26,6 +26,33 @@ constexpr auto appId = "org.aisyle.TailNova";
 constexpr auto reopenAfterUpgrade="--reopen-after-upgrade";
 void cleanup(App& app);
 
+bool localGraphicalSession(GDBusConnection* bus,const char* name,const char* path,uid_t uid,bool requireActive) {
+    auto* proxy=g_dbus_proxy_new_sync(bus,G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START,nullptr,
+        name,path,"org.freedesktop.login1.Session",nullptr,nullptr);
+    if(!proxy)return false;
+    auto* user=g_dbus_proxy_get_cached_property(proxy,"User");
+    auto* active=g_dbus_proxy_get_cached_property(proxy,"Active");
+    auto* type=g_dbus_proxy_get_cached_property(proxy,"Type");
+    auto* remote=g_dbus_proxy_get_cached_property(proxy,"Remote");
+    auto* seat=g_dbus_proxy_get_cached_property(proxy,"Seat");
+    guint sessionUid=0;const char* object=nullptr;
+    if(user&&g_variant_is_of_type(user,G_VARIANT_TYPE("(uo)")))g_variant_get(user,"(u&o)",&sessionUid,&object);
+    bool graphical=user&&object&&sessionUid==uid
+        &&(!requireActive||(active&&g_variant_is_of_type(active,G_VARIANT_TYPE_BOOLEAN)&&g_variant_get_boolean(active)))
+        &&type&&g_variant_is_of_type(type,G_VARIANT_TYPE_STRING)
+        &&(g_str_equal(g_variant_get_string(type,nullptr),"x11")||g_str_equal(g_variant_get_string(type,nullptr),"wayland"))
+        &&remote&&g_variant_is_of_type(remote,G_VARIANT_TYPE_BOOLEAN)&&!g_variant_get_boolean(remote)
+        &&seat&&g_variant_is_of_type(seat,G_VARIANT_TYPE("(so)"));
+    if(graphical){const char* seatId=nullptr;g_variant_get_child(seat,0,"&s",&seatId);graphical=seatId&&*seatId;}
+    if(user)g_variant_unref(user);
+    if(active)g_variant_unref(active);
+    if(type)g_variant_unref(type);
+    if(remote)g_variant_unref(remote);
+    if(seat)g_variant_unref(seat);
+    g_object_unref(proxy);
+    return graphical;
+}
+
 void updateLock(App& app) {
     // The system bus authenticates logind; unknown, inactive or invalidated
     // properties never grant a background action.
@@ -61,6 +88,32 @@ void initLockWatcher(App& app) {
     if(!reply)if(auto id=g_getenv("XDG_SESSION_ID");id&&*id)
         reply=g_dbus_connection_call_sync(bus,name,manager,iface,"GetSession",g_variant_new("(s)",id),
             G_VARIANT_TYPE("(o)"),G_DBUS_CALL_FLAGS_NO_AUTO_START,400,nullptr,nullptr);
+    if(reply){
+        const char* path=nullptr;g_variant_get(reply,"(&o)",&path);
+        if(!localGraphicalSession(bus,name,path,getuid(),false)){g_variant_unref(reply);reply=nullptr;}
+    }
+    // A user-level systemd service may have no session cgroup or XDG_SESSION_ID.
+    // In that case, use the sole active local graphical session for this UID.
+    // Ambiguous or remote sessions stay locked because their desktop state is
+    // not the state of the local display.
+    if(!reply){
+        auto* sessions=g_dbus_connection_call_sync(bus,name,manager,iface,"ListSessions",nullptr,
+            G_VARIANT_TYPE("(a(susso))"),G_DBUS_CALL_FLAGS_NO_AUTO_START,400,nullptr,nullptr);
+        if(sessions){
+            GVariant* entries=nullptr;g_variant_get(sessions,"(@a(susso))",&entries);g_variant_unref(sessions);
+            GVariantIter iter;g_variant_iter_init(&iter,entries);
+            const char* id=nullptr;guint uid=0;const char* user=nullptr;const char* seat=nullptr;const char* path=nullptr;
+            string candidate;
+            while(g_variant_iter_next(&iter,"(&su&s&s&o)",&id,&uid,&user,&seat,&path)){
+                if(uid!=getuid()||!id||!*id||!user||!*user||!seat||!*seat)continue;
+                if(!localGraphicalSession(bus,name,path,getuid(),true))continue;
+                if(!candidate.empty()){candidate.clear();break;}
+                candidate=path;
+            }
+            g_variant_unref(entries);
+            if(!candidate.empty())reply=g_variant_new("(o)",candidate.c_str());
+        }
+    }
     if(!reply)return;
     const char* path;g_variant_get(reply,"(&o)",&path);
     app.lockSession=g_dbus_proxy_new_sync(bus,G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START,nullptr,
