@@ -12,8 +12,8 @@
 
 	<string name="nav_send">发送</string>
 	<string name="nav_network">网络</string>
-	<string name="network_use">网络连接</string>
-	<string name="network_publish">网络共享</string>
+	<string name="network_subnet_routes">子网路由</string>
+	<string name="network_dns_security">DNS 与安全</string>
 	<string name="network_choose_exit">选择出口节点</string>
 	<string name="network_no_exit">不使用出口节点</string>
 	<string name="network_exit_lan">出口节点局域网访问</string>
@@ -92,7 +92,7 @@
 	<string name="connectivity">连接</string>
 	<string name="tailnet">Tailscale 网络</string>
 	<string name="services">服务</string>
-	<string name="t_accept_routes">接受路由</string>
+	<string name="t_accept_routes">接受子网路由</string>
 	<string name="t_shields_up">阻止入站连接</string>
 	<string name="t_ssh">Tailscale SSH</string>
 	<string name="daemon_stopped_note">请先在“系统”页启动守护进程，再修改这些设置。</string>

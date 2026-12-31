@@ -12,8 +12,8 @@
 
 	<string name="nav_send">Send</string>
 	<string name="nav_network">Network</string>
-	<string name="network_use">Use network</string>
-	<string name="network_publish">Share network</string>
+	<string name="network_subnet_routes">Subnet routes</string>
+	<string name="network_dns_security">DNS &amp; security</string>
 	<string name="network_choose_exit">Choose exit node</string>
 	<string name="network_no_exit">No exit node</string>
 	<string name="network_exit_lan">Allow local network access</string>
@@ -92,7 +92,7 @@
 	<string name="connectivity">Connectivity</string>
 	<string name="tailnet">Tailnet</string>
 	<string name="services">Services</string>
-	<string name="t_accept_routes">Accept routes</string>
+	<string name="t_accept_routes">Accept subnet routes</string>
 	<string name="t_shields_up">Shields up</string>
 	<string name="t_ssh">Tailscale SSH</string>
 	<string name="daemon_stopped_note">Start the daemon from the System tab to change these.</string>

@@ -17,8 +17,8 @@ final class NetworkPage {
 		this.host = host;
 	}
 
-	private void addBypassRules(LinearLayout use) {
-		host.action(use, R.drawable.ic_route, host.getString(R.string.bypass_title),
+	private void addBypassRules(LinearLayout exitNode) {
+		host.action(exitNode, R.drawable.ic_route, host.getString(R.string.bypass_title),
 				host.getString(R.string.bypass_summary), v -> BypassActivity.openList(host));
 	}
 
@@ -26,41 +26,47 @@ final class NetworkPage {
 		host.pNetwork.removeAllViews();
 		if (st == null) {
 			// A timed-out, previously verified module can still use its local bypass lane.
-			if (host.tabAvailable(MainActivity.TAB_NETWORK)) addBypassRules(host.group(host.pNetwork, host.getString(R.string.network_use)));
+			if (host.tabAvailable(MainActivity.TAB_NETWORK)) {
+				addBypassRules(host.group(host.pNetwork, host.getString(R.string.system_exit_node)));
+			}
 			host.note(host.pNetwork, host.getString(host.pageAvailability == PageAvailability.LOADING
 					? R.string.loading : R.string.network_unavailable));
 			return;
 		}
-		LinearLayout use = host.group(host.pNetwork, host.getString(R.string.network_use));
-		View exit = host.action(use, R.drawable.ic_globe, host.getString(R.string.network_choose_exit),
+		LinearLayout exitNode = host.group(host.pNetwork, host.getString(R.string.system_exit_node));
+		View exit = host.action(exitNode, R.drawable.ic_globe, host.getString(R.string.network_choose_exit),
 				exitNodeLabel(st.optJSONObject("network")), v -> chooseExitNode());
 		host.bind(MainActivity.TAB_NETWORK, st, snapshot -> {
 			JSONObject network = snapshot.optJSONObject("network");
 			updateAction(exit, snapshot, exitNodeLabel(network));
 		});
-		host.addToggle(MainActivity.TAB_NETWORK, use, R.drawable.ic_wifi, "exit-node-allow-lan-access", host.getString(R.string.network_exit_lan),
+		host.addToggle(MainActivity.TAB_NETWORK, exitNode, R.drawable.ic_wifi, "exit-node-allow-lan-access", host.getString(R.string.network_exit_lan),
 				host.getString(R.string.network_exit_lan_sub), st);
-		addBypassRules(use);
-		host.addToggle(MainActivity.TAB_NETWORK, use, R.drawable.ic_globe, "accept-dns", host.getString(R.string.network_accept_dns),
-				host.getString(R.string.network_accept_dns_sub), st);
-		host.addToggle(MainActivity.TAB_NETWORK, use, R.drawable.ic_route, "accept-routes", host.getString(R.string.t_accept_routes),
-				host.getString(R.string.t_accept_routes_sub), st);
-		host.addToggle(MainActivity.TAB_NETWORK, use, R.drawable.ic_shield, "shields-up", host.getString(R.string.t_shields_up),
-				host.getString(R.string.t_shields_up_sub), st);
+		addBypassRules(exitNode);
+		host.addToggle(MainActivity.TAB_NETWORK, exitNode, R.drawable.ic_globe, "advertise-exit-node", host.getString(R.string.network_advertise_exit),
+				host.getString(R.string.network_advertise_exit_sub), st);
 
-		LinearLayout publish = host.group(host.pNetwork, host.getString(R.string.network_publish));
-		View subnets = host.action(publish, R.drawable.ic_globe, host.getString(R.string.network_advertise_routes),
+		LinearLayout routing = host.group(host.pNetwork, host.getString(R.string.network_subnet_routes));
+		host.addToggle(MainActivity.TAB_NETWORK, routing, R.drawable.ic_route, "accept-routes", host.getString(R.string.t_accept_routes),
+				host.getString(R.string.t_accept_routes_sub), st);
+		View subnets = host.action(routing, R.drawable.ic_globe, host.getString(R.string.network_advertise_routes),
 				host.getString(R.string.network_no_routes), v -> editSubnetRoutes());
 		host.bind(MainActivity.TAB_NETWORK, st, snapshot -> {
 			JSONObject network = snapshot.optJSONObject("network");
 			String routes = advertisedRoutes(network);
 			updateAction(subnets, snapshot, routes.isEmpty() ? host.getString(R.string.network_no_routes) : routes);
 		});
-		host.addToggle(MainActivity.TAB_NETWORK, publish, R.drawable.ic_globe, "advertise-exit-node", host.getString(R.string.network_advertise_exit),
-				host.getString(R.string.network_advertise_exit_sub), st);
 		TextView notice = host.note(host.pNetwork, "");
 		host.bind(MainActivity.TAB_NETWORK, st, snapshot -> MainActivity.setText(notice, host.getString(MainActivity.daemonUp(snapshot)
 				&& snapshot.optJSONObject("network") != null ? R.string.network_approval : R.string.network_unavailable)));
+
+		LinearLayout security = host.group(host.pNetwork, host.getString(R.string.network_dns_security));
+		host.addToggle(MainActivity.TAB_NETWORK, security, R.drawable.ic_globe, "accept-dns", host.getString(R.string.network_accept_dns),
+				host.getString(R.string.network_accept_dns_sub), st);
+		host.addToggle(MainActivity.TAB_NETWORK, security, R.drawable.ic_shield, "shields-up", host.getString(R.string.t_shields_up),
+				host.getString(R.string.t_shields_up_sub), st);
+		host.addToggle(MainActivity.TAB_NETWORK, security, R.drawable.ic_globe, "run-webclient", host.getString(R.string.t_webclient),
+				host.getString(R.string.t_webclient_sub), st, "webclient");
 	}
 
 	private void updateAction(View row, JSONObject st, String value) {

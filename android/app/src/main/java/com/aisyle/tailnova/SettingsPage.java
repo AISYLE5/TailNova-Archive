@@ -23,8 +23,6 @@ final class SettingsPage {
 		host.addToggle(MainActivity.TAB_SETTINGS, c2, R.drawable.ic_terminal, "run-ssh", host.getString(R.string.t_ssh),
 				host.getString(R.string.t_ssh_sub), st, "ssh");
 		addWirelessAdb(c2, st);
-		host.addToggle(MainActivity.TAB_SETTINGS, c2, R.drawable.ic_globe, "run-webclient", host.getString(R.string.t_webclient),
-				host.getString(R.string.t_webclient_sub), st, "webclient");
 
 		buildTaildropSettings(st);
 		buildTaildriveSettings();
