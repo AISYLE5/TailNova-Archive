@@ -95,8 +95,7 @@ struct DriveSurface {
             g.dc->FillEllipse(D2D1::Ellipse({at,middle},3,3),g.paint(c.good));
             text(ui::share::accessEnabled.get(),{at+9,0,w,h},c.good,Caption);
         }else if(id==TD_EDITOR_HINT){
-            bool valid=IsWindowEnabled(GetDlgItem(window,TD_CONFIRM_EDIT));
-            text(label,{0,0,w,h},valid?mut:c.bad,Caption,true);
+            text(label,{0,0,w,h},c.bad,Caption,true);
         }
         else if(id==TD_INTRO||id==TD_OWN)text(label,{0,0,w,h},fg,Strong);
         else if(id==TD_RULE)g.line(0,.5f,w,.5f,hair);

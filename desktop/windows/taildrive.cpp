@@ -342,7 +342,7 @@ struct State {
     vector<Share> shares;
     struct Draft {int action;wstring old,name,path,identity;string scope,session;Backend backend;std::optional<FolderStamp> folder={};};
     std::optional<Draft> draft;
-    RECT card{},addressSlot{},nameSlot{},editRow{};
+    RECT card{},addressSlot{},nameSlot{};
     int hotRow=-1,hotAction=0;
     int pressAction=0,pressRow=-1;
     wstring pressIdentity;
@@ -442,9 +442,9 @@ void layout(HWND h,State &s) {
     const bool rename=editor&&s.draft->action==TD_RENAME;
     const bool removing=editor&&s.draft->action==TD_REMOVE;
     const bool adding=editor&&!rename&&!removing;
-    const bool invalid=rename&&GetWindowTextLengthW(GetDlgItem(h,TD_EDITOR_HINT))>0;
+    const bool invalid=(adding||rename)&&GetWindowTextLengthW(GetDlgItem(h,TD_EDITOR_HINT))>0;
     show(TD_TITLE,adding);show(TD_MESSAGE,!rename);
-    show(TD_EDITOR_HINT,adding||invalid);
+    show(TD_EDITOR_HINT,invalid);
     for(int id:{TD_RULE,TD_INTRO,TD_CONSOLE,TD_POLICY,TD_RAIL_CAP,TD_KICKER,TD_PRODUCT,IDCANCEL,TD_OWN,TD_RENAME,TD_REMOVE})show(id,false);
     for(int id:{TD_PATH,TD_CONFIRM_EDIT,TD_CANCEL_EDIT})show(id,editor);
     show(TD_LABEL,adding||removing);show(TD_NAME,editor&&!removing);
@@ -523,7 +523,7 @@ void layout(HWND h,State &s) {
         nameField(x,y,body-actions,bh);
         if(inlineSave)buttons(end,y,actions,bh);
         y+=bh+dy(4);
-        hint();
+        if(invalid)hint();
         if(!inlineSave)y+=buttons(end,y,body,bh)+gap;
     }
     if(s.mayShare&&has){
@@ -538,7 +538,7 @@ void layout(HWND h,State &s) {
         int listHeight=MulDiv(count*rowPx+MulDiv(4,dpi,96),1000,unit.bottom);
         y+=dy(4);put(TD_LIST,x,y,body,listHeight);
         if(rename||removing){
-            // Leave a gap in the native list for the existing dialog controls.
+            // The list clips against the editor controls above it in Z order.
             // Locate it by the captured share, even after scrolling or a resize.
             auto it=std::find_if(s.shares.begin(),s.shares.end(),[&](auto& e){return e.line==s.draft->identity;});
             require(it!=s.shares.end());
@@ -555,23 +555,6 @@ void layout(HWND h,State &s) {
             else put(TD_LABEL,left,t+dy(6),fieldWidth,dy(24));
             put(TD_PATH,left,t+dy(rename?36:30),fieldWidth,dy(24));
             buttons(right,t+dy(stack?60:rename?4:16),right-(stack?x+dx(6):left),dy(32));
-            if(changed||!EqualRect(&s.editRow,&item)){
-                s.editRow=item;
-                RECT bounds{};GetWindowRect(list,&bounds);MapWindowPoints(nullptr,h,(POINT*)&bounds,2);
-                OffsetRect(&item,-bounds.left,-bounds.top);
-                int radius=MulDiv(18,dpi,96);
-                auto mask=CreateRoundRectRgn(0,0,bounds.right-bounds.left+1,bounds.bottom-bounds.top+1,radius,radius);
-                item.left=std::max<LONG>(0,MulDiv(left,unit.right,1000)-bounds.left-2);
-                if(stack&&mask){
-                    auto strip=CreateRectRgn(0,item.top+MulDiv(58,dpi,96),item.left,item.bottom);
-                    if(strip){CombineRgn(mask,mask,strip,RGN_DIFF);DeleteObject(strip);}
-                }
-                auto cut=CreateRectRgnIndirect(&item);
-                if(mask&&cut)CombineRgn(mask,mask,cut,RGN_DIFF);
-                if(cut)DeleteObject(cut);
-                if(mask&&!SetWindowRgn(list,mask,FALSE))DeleteObject(mask);
-                changed=true;
-            }
         }
         y+=listHeight+dy(4);
     }else if(s.mayShare&&!editor){
@@ -586,7 +569,7 @@ void layout(HWND h,State &s) {
     int notice=narrow?31:17;
     // Reuse the status line for validation. Opening a row must not
     // change the scroll range or toggle the rail at the viewport edge.
-    if(invalid){
+    if(rename&&invalid){
         int start=y;hint();y=std::max(y,start+notice);notice=0;
     }else if(!rename)put(TD_MESSAGE,x,y+2,body,notice);
     RECT extent{0,0,1,y+notice+7};MapDialogRect(h,&extent);
@@ -729,7 +712,7 @@ void drawFolder(HWND h,State& s,const DRAWITEMSTRUCT& d){
             s.look.surface->fileRow(h,d,s.look.c,L"",L"",0,true);
         }catch(...){s.look.noHardware=true;}
         if(s.draft->action==TD_REMOVE)return;
-        // WM_PRINT can draw a list without its window region.
+        // The list owns the border around the overlaid name field.
         auto slot=s.nameSlot;MapWindowPoints(h,d.hwndItem,(POINT*)&slot,2);
         int saved=SaveDC(d.hDC);
         paintField(h,s,d.hDC,slot,GetFocus()==GetDlgItem(h,TD_NAME));
@@ -780,32 +763,18 @@ void drawFolder(HWND h,State& s,const DRAWITEMSTRUCT& d){
 void closeDraft(HWND h,State& s,bool restoreFocus=true){
     if(!s.draft)return;
     int action=s.draft->action;
-    if(action==TD_RENAME||action==TD_REMOVE){
-        auto list=GetDlgItem(h,TD_LIST);
-        s.editRow={};
-        if(s.look.hc)SetWindowRgn(list,nullptr,FALSE);else shapeField(list);
-    }
     s.draft.reset();layout(h,s);busy(h,bool(s.job));
     if(restoreFocus)SendMessageW(GetAncestor(h,GA_ROOT),TN_DRIVE_REMEASURE,0,0);
     if(restoreFocus&&!s.fixture&&s.pageVisible)PostMessageW(h,TN_DRIVE_CHECK,0,0);
     if(restoreFocus)SetFocus(GetDlgItem(h,action==TD_SHARE?TD_SHARE:TD_LIST));
 }
-const wchar_t* sharePermissionHint(){
-    return tr(L"谁可查看或修改由网络管理员设置，本机无法列出完整名单。",L"Your network administrator sets who can view or edit. This PC cannot show the complete list.");
-}
 bool validateDraft(HWND h,State& s,const wchar_t* name,bool opening=false){
     bool valid=goodName(name);
-    bool rename=s.draft->action==TD_RENAME;
-    wstring hint;
-    if(!valid)hint=tr(L"请输入小写英文名称，可含数字、空格、下划线和括号。",L"Use lowercase letters, digits, spaces, underscores or parentheses.");
-    if(!rename){
-        if(!valid)hint+=L"\n";
-        hint+=sharePermissionHint();
-    }
+    const wchar_t* hint=valid?L"":tr(L"请输入小写英文名称，可含数字、空格、下划线和括号。",L"Use lowercase letters, digits, spaces, underscores or parentheses.");
     auto button=GetDlgItem(h,TD_CONFIRM_EDIT);
     if(bool(IsWindowEnabled(button))!=valid)EnableWindow(button,valid);
     wchar_t current[512]{};GetDlgItemTextW(h,TD_EDITOR_HINT,current,512);
-    if(opening||hint!=current){set(h,TD_EDITOR_HINT,hint.c_str());layout(h,s);}
+    if(opening||wcscmp(hint,current)!=0){set(h,TD_EDITOR_HINT,hint);layout(h,s);}
     return valid;
 }
 void openDraft(HWND h,State& s,State::Draft draft){
@@ -997,7 +966,6 @@ INT_PTR CALLBACK dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         }
         if (m == WM_SETTINGCHANGE || m == WM_THEMECHANGED){
             s->look.apply(h);
-            s->editRow={};
             layout(h,*s);
         }
         if (m != WM_COMMAND)
@@ -1010,7 +978,12 @@ INT_PTR CALLBACK dialog(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             validateDraft(h,*s,name);return TRUE;
         }
         if(commandId==TD_NAME&&(notification==EN_SETFOCUS||notification==EN_KILLFOCUS))
-            InvalidateRect(h,&s->nameSlot,TRUE);
+        {
+            auto target=s->draft&&s->draft->action==TD_RENAME?GetDlgItem(h,TD_LIST):h;
+            auto slot=s->nameSlot;
+            MapWindowPoints(h,target,(POINT*)&slot,2);
+            InvalidateRect(target,&slot,TRUE);
+        }
         if((editControl&&notification==EN_SETFOCUS)||(actionControl&&notification==BN_SETFOCUS)||(commandId==TD_LIST&&notification==LBN_SETFOCUS)){
             SendMessageW(GetAncestor(h,GA_ROOT),TN_DRIVE_REMEASURE,commandId,0);return TRUE;
         }

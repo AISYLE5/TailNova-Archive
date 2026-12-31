@@ -85,8 +85,9 @@ void testTaildriveManager() {
     SendMessageW(h,WM_COMMAND,TD_COPY_WEBDAV,0);
     require(copiedWebdav==ui::share::webdavAddress&&s.draft&&!s.job);
     wchar_t value[130]{};GetDlgItemTextW(h,TD_NAME,value,130);require(wstring(value)==L"bt");
+    require(!childShown(TD_EDITOR_HINT));
     SetDlgItemTextW(h,TD_NAME,L"D:\\OTHER\\BT");
-    SendMessageW(h,WM_COMMAND,TD_CONFIRM_EDIT,0);require(s.draft&&!s.job);
+    SendMessageW(h,WM_COMMAND,TD_CONFIRM_EDIT,0);require(s.draft&&!s.job&&childShown(TD_EDITOR_HINT));
     SendMessageW(GetDlgItem(h,TD_NAME),WM_KEYDOWN,VK_ESCAPE,0);require(!s.draft&&!s.job&&!childShown(TD_NAME));
     SendMessageW(h,WM_COMMAND,TD_SHARE,0);SetDlgItemTextW(h,TD_NAME,L"sample");
     s.session=string(32,'b');SendMessageW(h,WM_COMMAND,TD_CONFIRM_EDIT,0);require(!s.draft&&!s.job);
@@ -139,13 +140,25 @@ void testTaildriveManager() {
     SendMessageW(rows,WM_KEYDOWN,VK_DELETE,0);require(s.draft&&s.draft->action==TD_REMOVE&&!s.job);
     require(EqualRect(&beforeStop,&s.card)&&!visible(TD_EDITOR_HINT)&&visible(TD_CONFIRM_EDIT));
     SendMessageW(h,WM_COMMAND,IDCANCEL,0);require(!s.draft&&!s.job);
-    SendMessageW(rows,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(sx,sy));
-    SendMessageW(rows,WM_LBUTTONUP,0,MAKELPARAM(sx,sy));
-    require(s.draft&&s.draft->action==TD_REMOVE&&!s.job&&!childShown(TD_NAME));
-    SendMessageW(h,WM_COMMAND,TD_CANCEL_EDIT,0);require(!s.draft&&!s.job);
+    for(int row:{0,1}){
+        require(SendMessageW(rows,LB_GETITEMRECT,row,(LPARAM)&item)!=LB_ERR);
+        auto point=MAKELPARAM(sx,item.top+sy);
+        SendMessageW(rows,WM_LBUTTONDOWN,MK_LBUTTON,point);
+        SendMessageW(rows,WM_LBUTTONUP,0,point);
+        require(s.draft&&s.draft->action==TD_REMOVE&&s.draft->identity==s.shares[row].line&&!s.job&&!childShown(TD_NAME));
+        for(int id:{TD_LABEL,TD_PATH,TD_CANCEL_EDIT,TD_CONFIRM_EDIT}){
+            HWND control=GetDlgItem(h,id);
+            RECT box{};GetWindowRect(control,&box);
+            POINT center{(box.left+box.right)/2,(box.top+box.bottom)/2};
+            ScreenToClient(h,&center);
+            require(PtInRect(&s.card,center));
+            require(GetWindowTextLengthW(control)>0&&ChildWindowFromPointEx(h,center,CWP_SKIPINVISIBLE)==control);
+        }
+        SendMessageW(h,WM_COMMAND,TD_CANCEL_EDIT,0);require(!s.draft&&!s.job);
+    }
     SendMessageW(h,WM_COMMAND,TD_REMOVE,0);require(s.draft&&!s.job);
     SendMessageW(h,WM_COMMAND,TD_CONFIRM_EDIT,0);
-    require(s.job&&s.fixtureAction==TD_REMOVE&&s.fixtureOld==s.shares[0].name&&s.fixtureRow==s.shares[0].line);
+    require(s.job&&s.fixtureAction==TD_REMOVE&&s.fixtureOld==s.shares[1].name&&s.fixtureRow==s.shares[1].line);
     require(!s.draft&&!IsWindowEnabled(rows)&&!IsWindowEnabled(GetDlgItem(h,TD_SHARE)));
     auto pending=s.job;SendMessageW(h,WM_COMMAND,TD_REMOVE,0);require(s.job==pending);
     s.job.reset();busy(h,false);SendMessageW(h,TN_DRIVE_FIXTURE_ROWS,FALSE,0);

@@ -526,7 +526,6 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
         auto* actions=folderActions(line,add?GTK_ALIGN_CENTER:GTK_ALIGN_START);
         if(!add)singleLine(label(words,path.c_str(),"tn-folder-path"),PANGO_ELLIPSIZE_MIDDLE);
         if(add)label(form,tr("共享名称：小写英文字母、数字、空格、下划线或括号","Share name: lowercase letters, digits, spaces, underscores or parentheses"),"dim-label");
-        if(add)label(form,tr("哪些设备能查看或修改取决于网络管理员设置的权限；本机无法列出所有获准用户。","The network administrator sets who can view or edit this folder. This device cannot list every permitted recipient."),"dim-label");
         small(actions,tr("取消","Cancel"),"!cancel");
         auto* submit=small(actions,add?tr("开始共享","Start sharing"):tr("保存","Save"),"!entry");gtk_widget_add_css_class(submit,"tn-primary");
         g_signal_connect(entry,"changed",G_CALLBACK(+[](GtkEditable* e,gpointer b){
