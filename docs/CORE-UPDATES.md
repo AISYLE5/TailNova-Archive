@@ -86,7 +86,7 @@ python3 tests/android/check_core.py dist --seed build/seed-bin/tailscaled-arm64
 
 GUI 在确认版本后才请求系统授权，并在授权进程中核对确认的版本与修订，避免自动安装已经改变的候选。CLI 直接安装时需管理员权限。
 
-[桌面核心更新器](../desktop/updater/main.go) 按上游版本、再按数值修订比较防降级；清单及种子必须声明 protocol=1，种子修订由 `tools/desktop/core.py` 的 `CORE_REVISION` 确定。清单采用 schema 1，包含 repo、status、protocol、version、revision、签名以及按平台键索引的大小和 SHA-256。仅从固定 `core` Release 下载与本机匹配的资产；HTTPS 重定向受允许域名限制。
+[桌面核心更新器](../desktop/updater/main.go) 按上游版本、再按数值修订比较防降级；清单及种子必须声明 protocol=1，种子修订读取[各平台修订](../tools/core-revisions.json)的 desktop 字段。清单采用 schema 1，包含 repo、status、protocol、version、revision、签名以及按平台键索引的大小和 SHA-256。仅从固定 `core` Release 下载与本机匹配的资产；HTTPS 重定向受允许域名限制。
 
 更新器在受保护安装目录的私有暂存区校验 ZIP 大小、SHA-256、固定成员列表、成员大小和哈希、版本、修订、PE/ELF 架构，Linux 暂存区校验后明确设置可执行文件 0755、元数据 0644 及公共核心目录 0755。随后执行目录切换：
 
@@ -119,7 +119,7 @@ python tools/desktop/release.py feed 1.106.7 2 dist/core-v1.106.7-r2
 | --- | --- |
 | 定时（每日 16:00 UTC，北京时间次日 00:00） | 一次解析上游最新稳定版本；Android 和桌面分别判断清单是否未发布或候选更新，桌面候选不得低于构建锁 |
 | 正式应用 Release 发布 | 排除 prerelease 和 `core`；仅桌面端按构建锁与 `CORE_REVISION` 判断，标签上下文不直接发布 |
-| 手动 | `platform=both/android/desktop`（默认 both），`version` 可带 v 前缀，留空时 desktop 用构建锁，其余用最新稳定版；`revision` 默认 2，`publish` 默认 false |
+| 手动 | `platform=both/android/desktop`（默认 both），`version` 可带 v 前缀，留空时 desktop 用构建锁，其余用最新稳定版；`revision` 留空时分别读取[平台修订](../tools/core-revisions.json)，`publish` 默认 false |
 
 - Android 作业执行 Go 回归、归档夹具、移植构建与制品检查，上传 `android-core-candidate`。
 - 桌面准备作业解析同一锁和修订，运行打包及 updater 测试；Linux runner 交叉构建四平台核心，Windows ARM64 与 Linux AMD64 执行真实候选归档的更新事务测试，验齐四平台成员和结构后上传 `desktop-core-release-candidate`。工作流不提交修改后的构建锁。
@@ -170,11 +170,13 @@ python tools/desktop/release.py feed 1.106.7 2 dist/core-v1.106.7-r2
 3. 通过独立 `app-publish` 环境门禁后，[app_publish.py](../tools/app_publish.py) 再次校验签名、在线核心及 main 提交，向 `v<版本>` 草稿上传七个安装包、总 SHA-256 文件和签名清单。
 4. 核对九件资产远端大小及摘要后公开正式 Release，再次核验，仅推进 Android 模块与桌面应用两份清单。
 
-已有同名标签或草稿时停止，不覆盖资产。若公开成功但清单提交失败，先核验正式版及对应候选，确认 main 状态后再恢复清单，不重复发布同一版本。
+构建前运行 `python tools/release.py preflight` 检查本地清单。正式发布加 `--publishing`，要求两份核心清单均已发布且与构建锁和各自修订一致。若线上核心领先，先复核上游并同步版本锁与平台修订。发布前仍会在线核对实际资产。
+
+若公开成功但清单推送失败，确认 main 仍指向原提交后，仅重跑原工作流失败的发布作业，复用原签名制品。发布工具会复核标签提交、正式版状态和全部九件资产的名称、大小、摘要，匹配后只推进应用清单。同名草稿、资产不一致或 main 前移时停止，需人工复核。不要重新上传或覆盖已有资产。
 
 ### 首次安装制品的独立签名
 
-本地首次发布须准备七件安装包及聚合 SHA-256 清单、Android 核心候选目录（`latest.json`、`SHA256SUMS`、ABI 1 TGZ）和与构建锁及 `CORE_REVISION` 匹配的四个桌面核心 ZIP。配置正式签名变量后运行（目录按实际位置替换）：
+本地首次发布须准备七件安装包及聚合 SHA-256 清单、Android 核心候选目录（`latest.json`、`SHA256SUMS`、`LICENSE`、ABI 1 TGZ）和与构建锁及 `CORE_REVISION` 匹配的四个桌面核心 ZIP。配置正式签名变量后运行（目录按实际位置替换）：
 
 ```sh
 python tools/release.py prepare ./android-core ./desktop-core

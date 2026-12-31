@@ -132,7 +132,7 @@ def prepare(android_dir, desktop_dir):
     FEEDS.mkdir(exist_ok=True)
     asset = meta["assets"]["arm64"]
     for source, name in [(android_dir/asset, asset), (android_dir/"SHA256SUMS", asset+".sha256"),
-                         (ROOT/"LICENSE", asset+".LICENSE"), (android_dir/"latest.json", asset+".json")]:
+                         (android_dir/"LICENSE", asset+".LICENSE"), (android_dir/"latest.json", asset+".json")]:
         shutil.copyfile(source, CORE/name)
     for target in desktop.TARGETS:
         name = desktop.asset(*target, v, rev)
@@ -160,20 +160,43 @@ def check_feeds(version, code):
     core_sign.verify_signature(a, "android", key)
     asset = a["assets"]["arm64"]
     v = feed.read(ROOT/"desktop/core-lock.json")["version"]
-    if (a["version"] != v
-            or feed.read(CORE/(asset+".json")) != {k:w for k,w in a.items() if k not in ("signature","repo","publishedAtEpoch")}
-            or digest(CORE/(asset+".LICENSE")) != digest(ROOT/"LICENSE")):
+    notices = (CORE/(asset+".LICENSE")).read_bytes()
+    android.check_notices(notices)
+    for suffix in ("", "-full"):
+        with ZipFile(DIST/f"TailNova-{version}{suffix}.zip") as module:
+            if module.read("LICENSE") != notices:
+                raise ValueError("Android notices differ from core")
+    if (a["version"] != v or a["revision"] != feed.read(ROOT/"tools/core-revisions.json")["android"]
+            or feed.read(CORE/(asset+".json")) != {k:w for k,w in a.items() if k not in ("signature","repo","publishedAtEpoch")}):
         raise ValueError("Android core archive or sidecars differ from the signed feed")
     subprocess.run([sys.executable, ROOT/"tests/android/check_core.py", CORE, "--asset", asset,
                     "--module", DIST/f"TailNova-{version}-full.zip"], check=True)
     d = feed.read(FEEDS/"desktop-core-update.json")
-    if not desktop.published_identity(d) or d["version"] != v or d["revision"] < desktop.CORE_REVISION:
+    if not desktop.published_identity(d) or d["version"] != v or d["revision"] != desktop.CORE_REVISION:
         raise ValueError("Desktop core channel is not installable")
     core_sign.verify_signature(d, "desktop", key)
     if (feed.read(CORE/desktop.manifest_asset(v, d["revision"])) != d or
             desktop.archive_metadata(v, d["revision"], CORE) != {k:w for k,w in d.items() if k != "signature"}):
         raise ValueError("Desktop core archives differ from the signed feed")
     print("PASS four local feed candidates and five signed core assets")
+
+
+def preflight(publishing):
+    version = feed.read(ROOT/"desktop/core-lock.json")["version"]
+    revisions = feed.read(ROOT/"tools/core-revisions.json")
+    for platform in ("android", "desktop"):
+        public = feed.read(ROOT/"feeds"/f"{platform}-core-update.json")
+        revision = revisions[platform]
+        if type(revision) is not int or not 1 <= revision <= 999999:
+            raise ValueError(f"Invalid {platform} revision")
+        if public.get("status") == "unpublished":
+            if publishing:
+                raise ValueError(f"Publish {platform} core first")
+            continue
+        state = feed.compare(version, public, revision)
+        if state == "older" or (publishing and state != "same"):
+            raise ValueError(f"{platform} core mismatch: expected {version} r{revision}, "
+                             f"public {public['version']} r{public['revision']}. Review the lock and revision.")
 
 
 def check_online():
@@ -212,12 +235,16 @@ def check_online():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("preflight").add_argument("--publishing", action="store_true")
     make = sub.add_parser("prepare")
     make.add_argument("android_dir", type=Path)
     make.add_argument("desktop_dir", type=Path)
     sub.add_parser("check").add_argument("--online", action="store_true", help="also verify GitHub main and core assets")
     args = parser.parse_args()
     version, code = version_info()
+    if args.command == "preflight":
+        preflight(args.publishing)
+        return
     if args.command == "prepare":
         prepare(args.android_dir, args.desktop_dir)
     else:

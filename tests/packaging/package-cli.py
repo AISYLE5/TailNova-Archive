@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import io
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -62,13 +63,30 @@ class PackageCLI(unittest.TestCase):
                     android.read_module_core()
             valid += b"/main/feeds/android-core-update.json/releases/download/core/"
             seed.write_bytes(valid)
-            self.assertEqual(android.read_module_core(), valid)
+            notices = (android.ROOT/"LICENSE").read_bytes()+b"Tailscale Inc"
+            def stamp(path):
+                version = json.loads((android.ROOT/"desktop/core-lock.json").read_text())["version"]
+                revision = json.loads((android.ROOT/"tools/core-revisions.json").read_text())["android"]
+                record = android.seed.metadata(path.read_bytes(), version, revision, android.seed.inputs())
+                Path(str(path)+".json").write_text(json.dumps(record))
+                Path(str(path)+".LICENSE").write_bytes(notices)
+            with self.assertRaises(FileNotFoundError):
+                android.read_module_core()
+            stamp(seed)
+            self.assertEqual(android.read_module_core(), (valid, notices))
+            with patch.object(android.seed, "inputs", return_value="changed"):
+                with self.assertRaisesRegex(ValueError, "Stale"):
+                    android.read_module_core()
+            seed.write_bytes(valid+b"changed")
+            with self.assertRaisesRegex(ValueError, "Stale"):
+                android.read_module_core()
             override = Path(tmp)/"override"
             with patch.dict(android.os.environ, {"TS_ANDROID_CORE": str(override)}):
                 with self.assertRaises(FileNotFoundError):
                     android.read_module_core()
                 override.write_bytes(valid+b"override")
-                self.assertEqual(android.read_module_core(), valid+b"override")
+                stamp(override)
+                self.assertEqual(android.read_module_core(), (valid+b"override", notices))
 
     def test_application_version_fits_native_resources(self):
         package.validate_app_version("65535.0.0")

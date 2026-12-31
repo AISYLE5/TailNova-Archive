@@ -12,11 +12,21 @@ permissions:
   contents: read
 
 jobs:
+  preflight:
+    if: github.ref == 'refs/heads/main' && github.repository == 'AISYLE5/TailNova'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: python3 tools/release.py preflight ${{ inputs.publish && '--publishing' || '' }}
+
   regression:
+    needs: preflight
     if: github.ref == 'refs/heads/main' && github.repository == 'AISYLE5/TailNova'
     uses: ./.github/workflows/native-ci.yml
 
   desktop:
+    needs: preflight
     if: github.ref == 'refs/heads/main' && github.repository == 'AISYLE5/TailNova'
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
@@ -119,7 +129,7 @@ jobs:
           echo "TAILNOVA_RELEASE_PUBLIC_KEY=$TAILNOVA_RELEASE_PUBLIC_KEY" >> "$GITHUB_ENV"
           echo "TAILNOVA_APK_CERT_SHA256=$(python3 -c 'from tools.core_sign import release_identity; print(release_identity()["apkCertificateSHA256"])')" >> "$GITHUB_ENV"
           version=$(python3 -c 'import json; print(json.load(open("desktop/core-lock.json"))["version"])')
-          bash tools/android/core/build-binaries.sh "v$version" 2
+          bash tools/android/core/build-binaries.sh "v$version"
           mv dist android-core
           mkdir dist
           cp app-input/TailNova-*.exe app-input/TailNova-*.deb dist/

@@ -310,6 +310,7 @@ public class MainActivity extends Activity {
 		super.onResume();
 		resumed = true;
 		SendService.observeChanges(clipboardObserver);
+		sendPage.refreshNotificationHint();
 		clipboard.reconcile();
 		schedulePagePreparation();
 		monitor.start();
@@ -1021,7 +1022,7 @@ public class MainActivity extends Activity {
 			content = pending = null;
 			pendingCount = null;
 			peerAdapter.submit(java.util.Collections.emptyList());
-			sendBtn = missingBtn = null;
+			sendBtn = missingBtn = notificationHint = null;
 		}
 
 		private final PeerAdapter peerAdapter = new PeerAdapter();
@@ -1031,7 +1032,24 @@ public class MainActivity extends Activity {
 		private TextView pendingCount;
 		private int buttonIcon;
 		private boolean footerSignedIn;
-		private TextView sendBtn, missingBtn;
+		private TextView sendBtn, missingBtn, notificationHint;
+
+		private void refreshNotificationHint() {
+			if (notificationHint == null) return;
+			android.app.NotificationManager manager = getSystemService(android.app.NotificationManager.class);
+			android.app.NotificationChannel channel = manager.getNotificationChannel(SendService.CHANNEL);
+			boolean enabled = manager.areNotificationsEnabled();
+			boolean blocked = enabled
+					&& channel != null && channel.getImportance() == android.app.NotificationManager.IMPORTANCE_NONE;
+			notificationHint.setVisibility(blocked || !enabled ? View.VISIBLE : View.GONE);
+			notificationHint.setOnClickListener(v -> {
+				Intent intent = new Intent(blocked ? Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS
+						: Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+				if (blocked) intent.putExtra(Settings.EXTRA_CHANNEL_ID, SendService.CHANNEL);
+				try { startActivity(intent); } catch (RuntimeException unavailable) { openAppSettings(); }
+			});
+		}
+
 		private void build() {
 
 			int card = daemonUp(status) ? (signedIn(status) ? 0 : R.string.not_signed_in)
@@ -1068,6 +1086,9 @@ public class MainActivity extends Activity {
 			LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
 					ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
 			content.addView(sendBtn, slp);
+			notificationHint = Ui.tonal(MainActivity.this, getString(R.string.send_enable_notifications));
+			content.addView(notificationHint, new LinearLayout.LayoutParams(-1, dp(48)));
+			refreshNotificationHint();
 			missingBtn = Ui.tonal(MainActivity.this, "");
 			missingBtn.setOnClickListener(v -> {
 				String expected = account();

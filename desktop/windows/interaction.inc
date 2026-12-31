@@ -72,13 +72,13 @@
                 auto exe=known(FOLDERID_ProgramFiles)+L"\\TailNova\\bin\\tailnova.exe";
                 auto args=wstring(L"--tailnova-gui-app-check ")+ui::appVersion()+(chinese?L" --ui-zh":L" --ui-en");
                 auto p=launch(exe,args,true);appCheckProcess=std::move(p.process);
-                SetTimer(hwnd,44,300,nullptr);repaint();break;
+                repaint();break;
             }
             case coreUpdateId: {
                 if(updateProcess || netEdit || !model.serviceReady || activeBackend()!=Backend::Private)break;
                 auto exe=known(FOLDERID_ProgramFiles)+L"\\TailNova\\bin\\tailnova.exe";
                 auto p=launch(exe,chinese?L"update --ui-zh":L"update --ui-en",true);
-                updateProcess=std::move(p.process);SetTimer(hwnd,43,300,nullptr);repaint();break;
+                updateProcess=std::move(p.process);repaint();break;
             }
             case accountId: {
                 if(netEdit)break;
@@ -102,7 +102,6 @@
                     auto p=launch(exe,L"--tailnova-gui-account login",true);
                     accountThread=false;accountProcess=std::move(p.process);
                 }
-                SetTimer(hwnd,42,300,nullptr);
                 break;
             }
             case recordId: changeKey();break;
@@ -112,7 +111,6 @@
                 if(!folder.empty()&&folder!=recvPath){
                     pendingReceiveDir=folder;
                     receiveDirProcess=worker([folder]{setReceiveDir(utf8(folder));});
-                    SetTimer(hwnd,45,200,nullptr);
                 }
                 break;
             }

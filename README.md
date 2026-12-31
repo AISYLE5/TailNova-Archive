@@ -6,6 +6,8 @@
 
 ## 安装
 
+从 [GitHub Releases](https://github.com/AISYLE5/TailNova/releases/latest) 获取正式安装包，安装前按[签名校验说明](docs/CORE-UPDATES.md#首次安装制品的独立签名)验证。Windows 和 Linux 请先停止正在运行的官方 Tailscale 服务，再按[桌面指南](desktop/README.md)安装。
+
 Android 端需要已 Root 的 ARM64 设备，系统版本为 Android 8.0 或更高。在 Magisk 或 KernelSU 管理器中安装模块，无需占用 VPN 通道即可接入 Tailscale 网络。
 
 | 文件 | 用途 |
@@ -20,7 +22,7 @@ Android 端需要已 Root 的 ARM64 设备，系统版本为 Android 8.0 或更�
 
 ## 文件传输（Taildrop）
 
-文件和图片通过 Taildrop 发送。Windows 和 Linux 还支持发送文件夹。Android 的发送进度和取消操作仅在通知栏提供。文本通过加密隧道直传，锁屏也可接收。
+文件和图片通过 Taildrop 发送。Windows 和 Linux 还支持发送文件夹。Android 的发送进度和取消操作仅在通知栏提供，请允许应用通知并开启「发送进度」频道。文本通过加密隧道直传，锁屏也可接收。
 
 - Android：在 TailNova 中发送内容，或从其他应用分享到 TailNova。
 - Windows / Linux：复制内容后，通过快捷键或托盘菜单发送。

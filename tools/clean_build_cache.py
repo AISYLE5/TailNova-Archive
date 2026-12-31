@@ -1,4 +1,4 @@
-"""List obsolete desktop seed/updater caches, or explicitly remove them.
+"""List obsolete desktop seed/updater caches, or move them.
 
 Keeps the current source-keyed cache and the previous newest complete cache
 for each platform and architecture. Never touches release backups, Android
@@ -7,7 +7,6 @@ signing files, Go/toolchain caches, tests, or active build work.
 import argparse
 import os
 import re
-import shutil
 import stat
 import sys
 from pathlib import Path
@@ -58,7 +57,11 @@ def obsolete(base, current, complete):
             all(child.name in TARGETS and complete(child,child.name) for child in p.iterdir())]
 
 
-def clean(apply=False, root=ROOT):
+def clean(destination=None, root=ROOT):
+    if destination is not None:
+        destination = Path(destination).resolve()
+        if destination == root or root in destination.parents or destination.exists():
+            raise ValueError("Choose a new backup directory outside the checkout")
     build=root/"build"
     if not build.exists():
         return []
@@ -73,26 +76,32 @@ def clean(apply=False, root=ROOT):
                                   (build/"core-updater",updater_current,updater_ok)):
         for path in obsolete(base,current,complete):
             # Re-check the resolved absolute target and ownership immediately
-            # before any recursive removal. No broad path or glob is removed.
+            # before planning a move.
             resolved=path.resolve()
             if resolved.parent!=base.resolve() or resolved!=path.absolute() or not safe_tree(path):
                 raise ValueError(f"Unsafe cache path: {path}")
             amount=sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
             plans.append((path,amount))
-            if apply:
-                shutil.rmtree(path)
+    if destination is not None and plans:
+        destination.mkdir(parents=True, exist_ok=False)
+        for path, _ in plans:
+            target = destination / path.relative_to(root)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if path.resolve() != path.absolute() or not safe_tree(path) or target.exists():
+                raise ValueError(f"Cache changed before move: {path}")
+            path.rename(target)
     for path,amount in plans:
-        print(f"{'removed' if apply else 'would remove'} {path.relative_to(root)} ({amount/(1024*1024):.1f} MiB)")
-    print(f"{'Removed' if apply else 'Eligible'}: {sum(n for _,n in plans)/(1024*1024):.1f} MiB in {len(plans)} cache directories.")
-    if not apply:
-        print("Dry run; use --apply only while no packaging/build is running.")
+        print(f"{'moved' if destination else 'would move'} {path.relative_to(root)} ({amount/(1024*1024):.1f} MiB)")
+    print(f"{'Moved' if destination else 'Eligible'}: {sum(n for _,n in plans)/(1024*1024):.1f} MiB in {len(plans)} cache directories.")
+    if not destination:
+        print("Dry run; use --move-to PATH only while no packaging/build is running.")
     return plans
 
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--apply",action="store_true",help="Remove listed obsolete caches (default: list only)")
+    parser.add_argument("--move-to",type=Path,help="Move listed obsolete caches (default: list only)")
     try:
-        clean(parser.parse_args().apply)
+        clean(parser.parse_args().move_to)
     except (OSError,ValueError,KeyError) as exc:
         parser.exit(1,f"Cache cleanup refused: {exc}\n")

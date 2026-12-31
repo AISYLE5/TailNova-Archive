@@ -17,8 +17,7 @@ on:
         required: false
       revision:
         description: 'Packaging revision within this upstream version'
-        default: '2'
-        required: true
+        required: false
       publish:
         description: 'Publish the verified core release and advance the update feed'
         type: boolean
@@ -31,9 +30,16 @@ jobs:
     outputs:
       version: ${{ steps.src.outputs.version }}
       public_key: ${{ steps.src.outputs.public_key }}
+      android_revision: ${{ steps.src.outputs.android_revision }}
+      desktop_revision: ${{ steps.src.outputs.desktop_revision }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: {persist-credentials: false, sparse-checkout: tools/release-identity.json, sparse-checkout-cone-mode: false}
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            tools/release-identity.json
+            tools/core-revisions.json
       - name: Resolve upstream version once for both platforms
         id: src
         env:
@@ -42,6 +48,15 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          revisions = json.load(open("tools/core-revisions.json"))
+          for platform in ("android", "desktop"):
+              value = revisions[platform]
+              if type(value) != int or not 1 <= value <= 999999:
+                  raise ValueError("Invalid core revision")
+              print(f"{platform}_revision={value}")
+          PY
           PUBLIC_KEY=$(python3 -c 'import json; print(json.load(open("tools/release-identity.json"))["publicKey"])')
           [[ "$PUBLIC_KEY" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid pinned release identity"; exit 1; }
           echo "public_key=$PUBLIC_KEY" >> "$GITHUB_OUTPUT"
@@ -73,7 +88,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           VERSION: ${{ needs.resolve.outputs.version }}
-          REVISION: ${{ inputs.revision || '2' }}
+          REVISION: ${{ inputs.revision || needs.resolve.outputs.android_revision }}
         run: |
           set -euo pipefail
           needed=true
@@ -93,7 +108,7 @@ jobs:
         if: steps.src.outputs.needed == 'true'
         env:
           TAG: v${{ needs.resolve.outputs.version }}
-          REVISION: ${{ inputs.revision || '2' }}
+          REVISION: ${{ inputs.revision || needs.resolve.outputs.android_revision }}
           TAILNOVA_RELEASE_PUBLIC_KEY: ${{ needs.resolve.outputs.public_key }}
           TAILNOVA_RELEASE_BUILD: '1'
         run: |
@@ -102,7 +117,6 @@ jobs:
           python3 tests/android/artifact-fixture.py
           bash tools/android/core/build-binaries.sh "$TAG" "$REVISION"
           python3 tests/android/check_core.py dist --seed build/seed-bin/tailscaled-arm64
-          cp LICENSE dist/
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.src.outputs.needed == 'true'
@@ -165,7 +179,7 @@ jobs:
         id: lock
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
-          REVISION: ${{ inputs.revision || '2' }}
+          REVISION: ${{ inputs.revision || needs.resolve.outputs.desktop_revision }}
         run: |
           set -euo pipefail
           [[ "$REVISION" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "Invalid packaging revision" >&2; exit 1; }

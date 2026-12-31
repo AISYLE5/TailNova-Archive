@@ -7,6 +7,7 @@ import subprocess
 import sys
 import zipfile
 
+from .core import seed
 from .manifest_components import verify_manifest_classes
 from ..build_support import BUILD, IS_WINDOWS, ROOT, require, run, tool, go_tool
 from ..core_sign import public_key, release_identity
@@ -166,7 +167,15 @@ def read_module_core():
     if re.search(rb"TN[0-9]+ health", data) or any(token in data for token in (
         b"tailscale.com/feature/tailnova.inspectHealth", b"tailscale.com/feature/tailnova.(*healthCache).")):
         raise ValueError(f"Android 核心 {source} 仍包含已删除的自定义网络健康功能，请重新构建。")
-    return data
+    seed.verify(source, data, bool(os.getenv("TS_ANDROID_CORE")) and os.getenv("TAILNOVA_RELEASE_BUILD") != "1")
+    notices = require(Path(str(source)+".LICENSE")).read_bytes()
+    check_notices(notices)
+    return data, notices
+
+
+def check_notices(notices):
+    if not notices.startswith((ROOT/"LICENSE").read_bytes()) or b"Tailscale Inc" not in notices:
+        raise ValueError("Missing Android core license notices")
 
 
 def build_modules(work, version, apk, core):
@@ -193,7 +202,8 @@ def build_modules(work, version, apk, core):
     run(go_tool(),"build","-trimpath","-ldflags=-s -w -X main.releasePublicKey="+public_key(),"-o",verifier,"main.go","release.go",cwd=verifier_dir,env=dict(os.environ,GOOS="android",GOARCH="arm64",CGO_ENABLED="0",GOWORK="off",GOFLAGS="",GOTOOLCHAIN="local"))
     files = Path(__file__).with_name("module-files.txt").read_text("utf-8").splitlines()
     sh = git_shell()
-    contents = {"LICENSE": require(ROOT / "LICENSE").read_text("utf-8-sig").encode()}
+    binary, notices = core
+    contents = {"LICENSE": notices}
     for name in files:
         data = require(MODULE / name).read_text("utf-8-sig").encode()
         if data.startswith(b"#!") or name.startswith("tailscale/scripts/"):
@@ -206,7 +216,7 @@ def build_modules(work, version, apk, core):
     modules = []
     for full in (False, True):
         if full:
-            contents["tailscale/bin/tailscaled-arm64"] = core
+            contents["tailscale/bin/tailscaled-arm64"] = binary
         path = work / ("TailNova-" + version + ("-full" if full else "") + ".zip")
         with zipfile.ZipFile(path, "w") as z:
             for name, data in contents.items():

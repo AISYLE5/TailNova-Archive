@@ -17,7 +17,10 @@ valid_tag "$TAG" || { echo "!! invalid stable release tag" >&2; exit 1; }
 echo "==> Building Tailscale $TAG"
 
 SHORT="${TAG#v}"
-REVISION="${2:-1}"
+REVISION="${2:-}"
+if [[ -z "$REVISION" ]]; then
+    REVISION=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["android"])' "$REPO_ROOT/tools/core-revisions.json")
+fi
 [[ "$REVISION" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "Invalid packaging revision" >&2; exit 1; }
 RELEASE_KEY="${TAILNOVA_RELEASE_PUBLIC_KEY:-}"
 [[ -z "$RELEASE_KEY" || "$RELEASE_KEY" =~ ^[0-9a-f]{64}$ ]] || exit 1
@@ -61,8 +64,9 @@ VERSION_SHORT="$SHORT"
 VERSION_LONG="$SHORT-t${VERSION_GIT_HASH:0:9}"
 echo "==> Verified module: ${verified[2]}"
 
+fingerprint=$(python3 "$HERE/seed.py")
 echo "==> Applying Android port"
-"$HERE/port-android.sh" "$WORKDIR/tailscale"
+bash "$HERE/port-android.sh" "$WORKDIR/tailscale"
 
 cd "$WORKDIR/tailscale"
 
@@ -105,6 +109,8 @@ file "$WORKDIR/tailscaled" | grep -Eq 'ELF.*aarch64.*linker64' || {
 	exit 1
 }
 
+cat "$REPO_ROOT/LICENSE" <(printf '\nTailscale core\n\n') LICENSE <(printf '\n') licenses/tailscale.md > "$REPO_ROOT/dist/LICENSE"
+python3 "$HERE/seed.py" "$WORKDIR/tailscaled" "$SHORT" "$REVISION" "$fingerprint" > "$WORKDIR/seed.json"
 asset="$(python3 "$HERE/artifact.py" "$WORKDIR/tailscaled" "$REPO_ROOT/dist" "$SHORT" "$REVISION" "$VERSION_GIT_HASH")"
 
 # Refresh the packager's standard seed only after building and validating the core.
@@ -114,5 +120,7 @@ mkdir -p "$seed_dir"
 seed_tmp="$(mktemp "$seed_dir/.tailscaled-arm64.XXXXXX")"
 trap 'rm -rf "$WORKDIR"; rm -f "$seed_tmp"' EXIT
 install -m 0755 "$WORKDIR/tailscaled" "$seed_tmp"
+install -m 0644 "$WORKDIR/seed.json" "$seed_dir/tailscaled-arm64.json"
+install -m 0644 "$REPO_ROOT/dist/LICENSE" "$seed_dir/tailscaled-arm64.LICENSE"
 mv -f "$seed_tmp" "$seed_dir/tailscaled-arm64"
 echo "Built $asset, SHA256SUMS and latest.json; refreshed $seed_dir/tailscaled-arm64"

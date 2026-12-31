@@ -20,7 +20,7 @@ from tools.core_overlay import overlay_files as exact_overlays
 LOCK = ROOT / "desktop/core-lock.json"
 CACHE = BUILD / "seed-bin/desktop"
 CORE_PROTOCOL = 1
-CORE_REVISION = 2
+CORE_REVISION = json.loads((ROOT / "tools/core-revisions.json").read_text("utf8"))["desktop"]
 
 
 def names(system):

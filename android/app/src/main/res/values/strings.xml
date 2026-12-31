@@ -66,6 +66,7 @@
 	<string name="send_result_counts">Confirmed %1$d/%2$d · Failed %3$d\nUnconfirmed %4$d · Not sent %5$d</string>
 	<string name="send_uncertain_hint">Delivery of an unconfirmed item may already have completed. Check the recipient before resending.</string>
 	<string name="send_speed">%1$s/s</string>
+	<string name="send_enable_notifications">Enable notifications for progress and cancellation</string>
 	<string name="send_notification_channel">Sending</string>
 	<string name="send_notification_desc">Transfer progress, controls and results</string>
 	<string name="send_background_unavailable">Could not start background sending. Try again while TailNova is open.</string>

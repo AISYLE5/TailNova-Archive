@@ -73,7 +73,14 @@ def publish(version, sha):
     require_head(sha)
     refs = api("git/matching-refs/tags/" + tag)
     if any(ref["ref"] == "refs/tags/" + tag for ref in refs):
-        raise ValueError(f"Refusing to replace existing tag {tag}")
+        # A failed feed push can be retried with the original signed artifact.
+        # Never rewrite a tag, release or uploaded asset.
+        if api("git/ref/tags/" + tag)["object"]["sha"] != sha:
+            raise ValueError(f"Refusing to replace existing tag {tag}")
+        remote = api("releases/tags/" + tag)
+        check_assets(remote, tag, sha, expected, False)
+        print(f"Verified existing {tag}. Resume application feeds only.")
+        return
     # Never reuse another run's draft or overwrite a previously uploaded asset.
     pages = api("releases?per_page=100", "--paginate", "--slurp")
     if any(item["tag_name"] == tag for page in pages for item in page):

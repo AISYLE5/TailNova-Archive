@@ -57,6 +57,9 @@ class CoreFixtures(unittest.TestCase):
         os.utime(binary,(100,100));artifact.archive_core(binary,a)
         os.utime(binary,(9999,9999));binary.chmod(0o700);artifact.archive_core(binary,b)
         self.assertEqual(a.read_bytes(),b.read_bytes())
+        artifact.release(binary,self.root,VERSION,1,COMMIT)
+        self.assertNotIn(b"\r", (self.root/"SHA256SUMS").read_bytes())
+        self.verify(seed=binary)
 
     def write_metadata(self):
         (self.root / "latest.json").write_text(json.dumps(self.meta), encoding="utf-8")

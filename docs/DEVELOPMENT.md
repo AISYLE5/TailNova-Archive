@@ -12,6 +12,15 @@
 
 ## 构建
 
+### 脚本权限
+
+Windows 上从文件重新建立 Git 索引时，首次暂存后核对下列脚本的模式。已有提交的正常检出保留仓库记录的权限。
+
+~~~powershell
+git update-index --chmod=+x -- desktop/linux/build.sh desktop/linux/package-prepare desktop/linux/package.sh desktop/linux/postinst desktop/linux/postrm desktop/linux/tailnova tools/android/core/build-binaries.sh tools/android/core/port-android.sh
+git ls-files -s | Select-String '^100755'
+~~~
+
 ### 环境与输入
 
 | 目标 | 必需环境 |
@@ -64,7 +73,7 @@ bash desktop/linux/build.sh --arch amd64
 bash tools/android/core/build-binaries.sh v1.106.7 2
 ```
 
-版本与修订仅作调用示例。未指定版本时读取构建锁；脚本省略修订时默认 1，正式工作流显式使用修订。脚本通过校验后刷新 `build/seed-bin/tailscaled-arm64`。也可用 `TS_ANDROID_CORE` 指定其他已核验的单个 ARM64 `tailscaled`。打包前检查 ELF、ABI、更新通道及必需核心能力，静态检查不能替代实机验收。修改 Go 桥接或移植后应重编译核心并使用完整模块进行验证。
+版本与修订仅作调用示例。未指定版本时读取构建锁；省略修订时读取[各平台修订](../tools/core-revisions.json)。脚本通过校验后刷新 `build/seed-bin/tailscaled-arm64`。也可用 `TS_ANDROID_CORE` 指定已核验的 ARM64 `tailscaled`，需保留同名的 `.json` 与 `.LICENSE` 附件。打包前检查源码输入摘要、核心内容摘要、ELF、ABI、更新通道及必需核心能力，静态检查不能替代实机验收。修改 Go 桥接或移植后应重编译核心并使用完整模块进行验证。
 
 **桌面**：[core.py](../tools/desktop/core.py) 根据 core-lock、目标平台和架构、源码注入和精确 overlay 输入生成缓存键，在 `build/seed-bin/desktop/` 下验证或构建种子；缓存未命中会编译私有 Go 核心。构建校验上游 Go 模块 sum 和 Windows Wintun 固定归档 SHA-256，文件及架构检查通过后写出种子元数据。生产构建与私有核心测试使用同一源码注入及覆盖逻辑。 [updater.py](../tools/desktop/updater.py) 单独维护更新器缓存。
 

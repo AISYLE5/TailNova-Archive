@@ -28,7 +28,8 @@ import java.util.UUID;
 /** A foreground service exists only for an active user-initiated send. */
 public final class SendService extends Service {
 	private static final String START = "com.aisyle.tailnova.SEND_START", CANCEL = "com.aisyle.tailnova.SEND_CANCEL";
-	private static final String CHANNEL = "sending", EXTRA_ID = "job";
+	static final String CHANNEL = "sending";
+	private static final String EXTRA_ID = "job";
 	private static final int NOTIFICATION = 2;
 	private static final Handler MAIN = new Handler(Looper.getMainLooper());
 	private static final SendQueue queue = SendQueue.SHARED;

@@ -59,7 +59,7 @@ python tools/package.py android
 TS_ANDROID_CORE=build/local-core/tailscaled python tools/package.py android
 ```
 
-上述路径应替换为实际核心文件。该种子用于完整模块；精简模块安装时从公开核心清单获取核心，不能验证本地核心改动。
+上述路径应替换为实际核心文件。复制时同时带上构建生成的同名附件，例如 `tailscaled.json` 与 `tailscaled.LICENSE`。前者用于核对构建输入与核心内容，后者包含项目、上游核心及依赖声明。该种子用于完整模块；精简模块安装时从公开核心清单获取核心，不能验证本地核心改动。
 
 候选归档及种子验证：
 
@@ -102,7 +102,7 @@ python tools/desktop/core.py linux arm64
 
 按实际所需平台与架构选择目标。完整安装包不在用户机器下载核心；种子和更新器缓存是受信构建输出，不使用来源不明的缓存或清单。锁升级见[核心种子](../docs/DEVELOPMENT.md#核心种子)，锁变更不会自动推进公开更新清单。
 
-`python tools/clean_build_cache.py` 仅预览过期桌面核心与更新器缓存；确认无并发构建后才使用 `--apply`。保留当前缓存、每目标最新一个完整的历史缓存和不完整缓存，不清理发布文件、历史备份、签名库及工具链。
+`python tools/clean_build_cache.py` 仅预览过期桌面核心与更新器缓存；确认无并发构建后才使用 `--move-to <仓库外同卷新目录>`。保留当前缓存、每目标最新一个完整的历史缓存和不完整缓存，不清理发布文件、历史备份、签名库及工具链。
 
 ### 验证
 

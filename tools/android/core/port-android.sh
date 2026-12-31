@@ -185,7 +185,8 @@ fi
 echo "    $APPLIED transform(s) OK"
 
 echo "==> Core patch"
-if ! git apply --verbose "$HERE/patches/android-core.patch" 2>&1 | sed 's/^/    /'; then
+# A staging directory inside another checkout must not inherit its Git prefix.
+if ! GIT_CEILING_DIRECTORIES="$(cd .. && pwd -P)" git apply --verbose "$HERE/patches/android-core.patch" 2>&1 | sed 's/^/    /'; then
 	echo "!! Core patch failed to apply — resolve conflicts and regenerate:" >&2
 	echo "   tools/android/core/patches/android-core.patch" >&2
 	exit 1

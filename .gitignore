@@ -7,6 +7,10 @@ dist/
 keystore/
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.key
+*.pem
 
 # Prebuilt binaries left by older checkouts
 /tailscale/bin/

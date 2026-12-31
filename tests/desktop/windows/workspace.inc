@@ -235,6 +235,19 @@ void verifyWorkspace() {
     resize(840);
     UI_CHECK(IsWindowVisible(s.sidebarToggle)&&GetFocus()==s.tabs[int(s.page)]);
     seedDevices(s);
+    // A pending worker must not be consumed by an unrelated completion.
+    Handle gate(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+    UI_CHECK(gate);
+    auto original=s.recvPath;
+    s.pendingReceiveDir=original+L"\\fixture";
+    s.receiveDirProcess=worker([event=gate.h]{WaitForSingleObject(event,5000);});
+    SendMessageW(wnd,operationFinished,0,0);
+    UI_CHECK(s.receiveDirProcess&&s.recvPath==original);
+    SetEvent(gate);
+    UI_CHECK(WaitForSingleObject(s.receiveDirProcess,5000)==WAIT_OBJECT_0);
+    SendMessageW(wnd,operationFinished,0,0);
+    UI_CHECK(!s.receiveDirProcess&&s.pendingReceiveDir.empty()&&s.recvPath==original+L"\\fixture");
+    s.recvPath=original;
     checkHomeSending(s, wnd);
     checkNetworkActions(s, wnd);
     checkInlineShares(s);

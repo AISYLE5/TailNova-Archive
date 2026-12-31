@@ -187,6 +187,8 @@ static void checkSharing(tn::Core &core, GtkStack *stack) {
     lookup("fixture");
     assert(tn::gtkFixture::wait([&] { return !entryIn(sharingPage); }));
     click("Add folder");
+    // Directory inspection completes on the main context after the picker returns.
+    assert(!entryIn(sharingPage));
     lookup("Start sharing");
     auto *addEntry = entryIn(sharingPage);
     assert(addEntry);

@@ -16,7 +16,8 @@ class CacheClean(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
+        self.root = Path(tmp.name).resolve() / "checkout"
+        self.backup = self.root.parent / "backup"
         self.seed = self.root / "build/seed-bin/desktop"
         self.updater = self.root / "build/core-updater"
         self.current = f"{3:016x}"
@@ -38,7 +39,7 @@ class CacheClean(unittest.TestCase):
 
     def clean(self, apply=False):
         with contextlib.redirect_stdout(io.StringIO()):
-            return {p for p, _ in cleaner.clean(apply, self.root)}
+            return {p for p, _ in cleaner.clean(self.backup if apply else None, self.root)}
 
     def test_retains_current_previous_incomplete_foreign_and_history(self):
         obsolete = {self.cache(self.seed, 0, "windows-amd64"), self.cache(self.seed, 1, "windows-amd64"), self.cache(self.updater, 1, "linux-arm64")}
@@ -54,9 +55,15 @@ class CacheClean(unittest.TestCase):
         self.assertEqual(self.clean(), obsolete)
         self.assertTrue(all(p.exists() for p in obsolete))
         self.assertEqual(self.clean(True), obsolete)
-        self.assertTrue(all(not p.exists() for p in obsolete))
+        self.assertTrue(all(not p.exists() and (self.backup / p.relative_to(self.root)).is_dir() for p in obsolete))
         self.assertTrue(all(p.exists() for p in keep))
         self.assertEqual(self.clean(), set())
+
+    def test_rejects_existing_or_in_tree_destination(self):
+        self.root.mkdir()
+        for destination in (self.root.parent, self.root, self.root/"backups"):
+            with self.assertRaisesRegex(ValueError, "outside"):
+                cleaner.clean(destination, self.root)
 
     def test_unsafe_build_root_refuses_cleanup(self):
         old = self.cache(self.updater, 1, "windows-amd64")

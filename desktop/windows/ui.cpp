@@ -33,6 +33,7 @@ enum {
     receiveDirId=4,autostartId=5,
     recordId=6,accountId=9,coreUpdateId=10,appUpdateId=11,driveId=12,clipboardId=14,filesId=15,progressId=16,openFolderId=17,networkId=20,modeChooseId=40,modeCheckedId=41,copyStopId=42,copyStartId=43,settingsId=44,firstId=100
 };
+constexpr UINT operationFinished=WM_APP+97;
 constexpr UINT statusFeedMessage=WM_APP+96;
 constexpr UINT_PTR statusDebounceTimer=47;
 struct StatusFeed{
@@ -375,24 +376,26 @@ struct Window:Canvas {
                 }
                 return 0;
             }
-            if(wp==45&&receiveDirProcess&&WaitForSingleObject(receiveDirProcess,0)==WAIT_OBJECT_0){
-                DWORD code=1;GetExitCodeThread(receiveDirProcess,&code);receiveDirProcess.close();KillTimer(hwnd,45);
+            break;
+        case operationFinished:
+            if(receiveDirProcess&&WaitForSingleObject(receiveDirProcess,0)==WAIT_OBJECT_0){
+                DWORD code=1;GetExitCodeThread(receiveDirProcess,&code);receiveDirProcess.close();
                 if(!code)recvPath=std::move(pendingReceiveDir);
                 else modernPrompt(hwnd,tr(L"无法设置接收目录。",L"Cannot set the receive folder."),title,MB_ICONWARNING);
                 pendingReceiveDir.clear();repaint();
             }
-            if (wp==44 && appCheckProcess && WaitForSingleObject(appCheckProcess,0)==WAIT_OBJECT_0) {
+            if (appCheckProcess && WaitForSingleObject(appCheckProcess,0)==WAIT_OBJECT_0) {
                 DWORD code=1;GetExitCodeProcess(appCheckProcess,&code);
-                appCheckProcess.close();KillTimer(hwnd,44);repaint();
+                appCheckProcess.close();repaint();
                 if(code==3)modernPrompt(hwnd,tr(L"无法显示更新提示。请稍后重试。",L"Could not display the update prompt. Try again later."),title,MB_ICONERROR);
             }
-            if (wp==43 && updateProcess && WaitForSingleObject(updateProcess,0)==WAIT_OBJECT_0) {
+            if (updateProcess && WaitForSingleObject(updateProcess,0)==WAIT_OBJECT_0) {
                 DWORD code=1;GetExitCodeProcess(updateProcess,&code);
-                updateProcess.close();KillTimer(hwnd,43);reload();repaint();
+                updateProcess.close();reload();repaint();
                 if(code==3)modernPrompt(hwnd,tr(L"无法显示更新提示。请检查当前状态或稍后重试。",L"Could not display the update prompt. Check the current status or try again later."),title,MB_ICONERROR);
             }
-            if (wp==42 && accountProcess && WaitForSingleObject(accountProcess,0)==WAIT_OBJECT_0) {
-                DWORD code=1;if(accountThread)GetExitCodeThread(accountProcess,&code);else GetExitCodeProcess(accountProcess,&code);accountThread=false; accountProcess.close(); KillTimer(hwnd,42);
+            if (accountProcess && WaitForSingleObject(accountProcess,0)==WAIT_OBJECT_0) {
+                DWORD code=1;if(accountThread)GetExitCodeThread(accountProcess,&code);else GetExitCodeProcess(accountProcess,&code);accountThread=false; accountProcess.close();
                 if (code) modernPrompt(hwnd,tr(L"账号操作未完成。请检查内置服务、网络、默认浏览器和当前用户权限后重试。",
                     L"Account action did not finish. Check the core, connection, default browser and permissions, then try again."),title,MB_OK|MB_ICONWARNING);
                 reload(); repaint();
@@ -515,14 +518,24 @@ void dialog() {
     BringWindowToTop(hwnd); SetForegroundWindow(hwnd);
     if (attached) AttachThreadInput(self,foreground,FALSE);
     while (IsWindow(hwnd)) {
-        if (stopping && MsgWaitForMultipleObjectsEx(1,&stopping,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE)==WAIT_OBJECT_0) {
-            DestroyWindow(hwnd); break;
+        // Wait for the UI queue and only the operations currently in flight.
+        // The UI thread owns the handles, including their completion and close.
+        HANDLE waits[5];
+        DWORD count=0;
+        if(stopping)waits[count++]=stopping;
+        for(HANDLE handle:{state.accountProcess.h,state.updateProcess.h,state.appCheckProcess.h,state.receiveDirProcess.h})
+            if(handle)waits[count++]=handle;
+        DWORD ready=MsgWaitForMultipleObjectsEx(count,waits,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+        if(ready==WAIT_FAILED||(stopping&&ready==WAIT_OBJECT_0)){
+            DestroyWindow(hwnd);break;
+        }
+        if(ready<WAIT_OBJECT_0+count){
+            SendMessageW(hwnd,operationFinished,0,0);
+            continue;
         }
         MSG msg;
-        if (stopping) {
-            if (!PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) continue;
-            if (msg.message==WM_QUIT) break;
-        } else if (GetMessageW(&msg,nullptr,0,0)<=0) break;
+        if(!PeekMessageW(&msg,nullptr,0,0,PM_REMOVE))continue;
+        if(msg.message==WM_QUIT)break;
         desktopInputCue(state.hwnd,msg.message,msg.wParam);
         // Tab moves inside the native navigation rail, then to refresh
         // and the page's own controls.

@@ -6,6 +6,8 @@ Cross-platform file and text transfer and WebDAV sharing powered by Tailscale, s
 
 ## Installation
 
+Download the installer from [GitHub Releases](https://github.com/AISYLE5/TailNova/releases/latest) and [verify its signature](CORE-UPDATES.md#首次安装制品的独立签名). On Windows and Linux, stop the official Tailscale service if it is running. See the [desktop guide](../desktop/README.md) for setup instructions.
+
 Android requires a rooted ARM64 device running Android 8.0 or later. Install the module using Magisk or KernelSU to connect to the Tailscale network without occupying the system VPN slot.
 
 | File | Description |
@@ -20,7 +22,7 @@ Android requires a rooted ARM64 device running Android 8.0 or later. Install the
 
 ## File Transfer (Taildrop)
 
-Files and images are sent via Taildrop. Windows and Linux also support sending folders. On Android, transfer progress and cancellation controls are available only in the notification shade. Text is transferred directly through an encrypted tunnel and can be received even when the device is locked.
+Files and images are sent via Taildrop. Windows and Linux also support sending folders. On Android, transfer progress and cancellation controls are available only in the notification shade. Allow notifications and enable the Sending channel. Text is transferred directly through an encrypted tunnel and can be received even when the device is locked.
 
 - Android: Send content directly from TailNova or share content to TailNova from other apps.
 - Windows / Linux: Copy content and send it using a keyboard shortcut or the system tray menu.

@@ -66,6 +66,7 @@
 	<string name="send_result_counts">已确认 %1$d/%2$d · 失败 %3$d\n未确认 %4$d · 未发送 %5$d</string>
 	<string name="send_uncertain_hint">未确认的内容可能已经送达。请先检查接收端，再决定是否重新发送。</string>
 	<string name="send_speed">%1$s/s</string>
+	<string name="send_enable_notifications">开启通知以查看进度和取消发送</string>
 	<string name="send_notification_channel">发送进度</string>
 	<string name="send_notification_desc">显示发送进度、取消操作和发送结果</string>
 	<string name="send_background_unavailable">无法启动后台发送，请在 TailNova 打开时重试。</string>

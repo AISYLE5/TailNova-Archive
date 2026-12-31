@@ -40,6 +40,7 @@ class AppRelease(unittest.TestCase):
         self.events = []
         self.head = self.sha
         self.refs = []
+        self.tag_sha = self.sha
         self.drafts = []
         stack.enter_context(patch.object(app.subprocess, "run", side_effect=self.command))
         stack.enter_context(patch.object(app, "api", side_effect=self.api))
@@ -62,7 +63,9 @@ class AppRelease(unittest.TestCase):
         if path == "git/ref/heads/main":
             return {"object":{"sha":self.head}}
         if path == "git/ref/tags/"+self.tag:
-            return {"object":{"sha":self.sha}}
+            return {"object":{"sha":self.tag_sha}}
+        if path == "releases/tags/"+self.tag:
+            return self.remote
         if path == "git/matching-refs/tags/"+self.tag:
             return self.refs
         if path == "releases?per_page=100":
@@ -108,6 +111,7 @@ class AppRelease(unittest.TestCase):
             app.main()
         self.head = self.sha
         self.refs = [{"ref":"refs/tags/"+self.tag}]
+        self.tag_sha = "c"*40
         with self.assertRaisesRegex(ValueError, "existing tag"):
             app.main()
         self.refs = []
@@ -115,6 +119,35 @@ class AppRelease(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already exists"):
             app.main()
         self.assertEqual(self.events, ["check"]*3)
+
+    def test_resume_only_matching_publication(self):
+        app.publish(self.version, self.sha)
+        self.refs = [{"ref":"refs/tags/"+self.tag}]
+        self.events.clear()
+        app.main()
+        self.assertEqual(self.events, ["check", "commit", "push"])
+        self.remote["assets"].pop()
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            app.publish(self.version, self.sha)
+
+    def test_preflight(self):
+        with patch.object(release, "ROOT", self.root):
+            (self.root/"desktop").mkdir()
+            (self.root/"tools").mkdir()
+            release.write_json(self.root/"desktop/core-lock.json", {"version":self.version})
+            release.write_json(self.root/"tools/core-revisions.json", {"android":2,"desktop":3})
+            for system in ("android", "desktop"):
+                release.write_json(self.root/f"feeds/{system}-core-update.json", {"status":"unpublished"})
+            release.preflight(False)
+            with self.assertRaisesRegex(ValueError, "first"):
+                release.preflight(True)
+            for system, revision in (("android",2),("desktop",3)):
+                release.write_json(self.root/f"feeds/{system}-core-update.json",
+                                   {"version":self.version, "revision":revision})
+            release.preflight(True)
+            release.write_json(self.root/"feeds/android-core-update.json", {"version":"1.2.4", "revision":1})
+            with self.assertRaisesRegex(ValueError, "mismatch"):
+                release.preflight(False)
 
     def test_failed_upload_never_publishes_or_changes_feeds(self):
         self.remote["assets"].append(dict(name="unexpected"))

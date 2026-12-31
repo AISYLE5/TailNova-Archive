@@ -89,23 +89,24 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
         gtk_widget_set_halign(GTK_WIDGET(actions),GTK_ALIGN_END);gtk_box_append(form,GTK_WIDGET(actions));
         gtk_widget_grab_focus(small(actions,tr("返回","Back"),"ok"));
     }
-    void nativeWork(std::optional<DriveMutation> mutation={}){
+    void nativeWork(std::optional<DriveMutation> mutation={},string chosen={}){
         if(nativeWorking||closed)return;
         nativeWorking=true;pending=false;
-        if(!mutation&&homeFrame)gtk_widget_add_css_class(localList,"tn-refreshing");
-        enableActions(body,false);
+        if(!mutation&&chosen.empty()&&homeFrame)gtk_widget_add_css_class(localList,"tn-refreshing");
+        if(chosen.empty())enableActions(body,false);
         if(!stable())loading(ui::share::checking.get());
         auto keep=shared_from_this();auto scope=current.scope;auto session=current.session;auto stamp=folder;
-        struct Completion {std::shared_ptr<DrivePane> pane;DriveSnapshot result;string error;bool mutation;};
-        auto* done=new Completion{keep,{},{},mutation.has_value()};
+        struct Completion {std::shared_ptr<DrivePane> pane;DriveSnapshot result;string error;bool form;std::optional<FolderStamp> picked;};
+        auto* done=new Completion{keep,{},{},mutation.has_value()||!chosen.empty(),{}};
         auto client=DriveClient();auto alive=closedToken;
 #ifdef TN_DRIVE_FIXTURE
         if(mock)client=fixtureClient(mock,mutation);
 #endif
         try{
-            std::thread([done,scope,session,mutation=std::move(mutation),stamp=std::move(stamp),client=std::move(client),alive=std::move(alive)]{
+            std::thread([done,scope,session,chosen=std::move(chosen),mutation=std::move(mutation),stamp=std::move(stamp),client=std::move(client),alive=std::move(alive)]{
                 try{
-                    if(mutation){
+                    if(!chosen.empty())done->picked=FolderStamp::read(chosen);
+                    else if(mutation){
                         done->result=client.mutate(scope,session,*mutation,[&]{
                             require(!alive->load());
                             if(mutation->action==DriveAction::Add){require(stamp.has_value());stamp->verify();}
@@ -117,13 +118,16 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
                     auto* done=static_cast<Completion*>(data);auto p=done->pane;
                     p->nativeWorking=false;
                     if(!p->closed&&p->localList)gtk_widget_remove_css_class(p->localList,"tn-refreshing");
-                    if(p->closed||(!p->visible()&&!done->mutation))return G_SOURCE_REMOVE;
+                    if(p->closed||(!p->visible()&&!done->form))return G_SOURCE_REMOVE;
                     if(!done->error.empty()){
-                        if(done->mutation)p->nativeError(done->error);
+                        if(done->form)p->nativeError(done->error);
                         else p->problem(done->error.c_str());
                         return G_SOURCE_REMOVE;
                     }
-                    p->showSnapshot(std::move(done->result));
+                    if(done->picked){
+                        p->pending=true;p->folder=std::move(done->picked);p->nativeForm=NativeForm::Add;
+                        p->editForm(true,p->folder->path,{});
+                    }else p->showSnapshot(std::move(done->result));
                     return G_SOURCE_REMOVE;
                 },done,+[](gpointer data){delete static_cast<Completion*>(data);});
             }).detach();
@@ -141,7 +145,7 @@ struct DrivePane:std::enable_shared_from_this<DrivePane> {
                 nativeForm=NativeForm::None;folder.reset();closeForm();formFlow=false;nativeWork();return;
             }
             if(nativeForm==NativeForm::Pick){
-                folder=FolderStamp::read(action);nativeForm=NativeForm::Add;editForm(true,folder->path,{});return;
+                require(!action.empty());nativeWork({},std::move(action));return;
             }
             if(nativeForm==NativeForm::Add||nativeForm==NativeForm::Rename){
                 require(validShareName(action),tr("名称格式无效。","Invalid share name."));

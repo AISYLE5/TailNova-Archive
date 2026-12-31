@@ -29,10 +29,10 @@ def release(binary,directory,version,revision,commit):
     path=directory/name
     archive_core(binary,path)
     sha=digest(path)
-    (directory/"SHA256SUMS").write_text(f"{sha}  {name}\n",encoding="ascii")
+    (directory/"SHA256SUMS").write_bytes(f"{sha}  {name}\n".encode("ascii"))
     data={"version":version,"revision":revision,"size":path.stat().st_size,"sha256":sha,
           "tag":"core","longVersion":f"{version}-t{commit[:9]}","gitCommit":commit,"assets":{"arm64":name}}
-    (directory/"latest.json").write_text(json.dumps(data,indent=2)+"\n",encoding="utf-8")
+    (directory/"latest.json").write_bytes((json.dumps(data,indent=2)+"\n").encode("utf-8"))
     return name
 
 
