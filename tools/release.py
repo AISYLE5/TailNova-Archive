@@ -178,7 +178,7 @@ def check_feeds(version, code):
 
 def check_online():
     """Read-only prerequisite for shipping the slim module after core publication."""
-    if not os.getenv("HTTPS_PROXY") and not os.getenv("https_proxy"):
+    if os.getenv("GITHUB_ACTIONS") != "true" and not (os.getenv("HTTPS_PROXY") or os.getenv("https_proxy")):
         raise ValueError("Configure HTTPS_PROXY for GitHub CLI")
     tag = json.loads(core_release.gh("api", f"repos/{REPO}/releases/tags/core", capture=True).stdout)
     remote = core_release.get_remote(REPO, tag["id"])

@@ -143,6 +143,27 @@ python tools/desktop/release.py feed 1.106.7 2 dist/core-v1.106.7-r2
 - 发布 APK 还需固定的 `TAILNOVA_KEYSTORE`、`TAILNOVA_KS_PASS` 和 `TAILNOVA_APK_CERT_SHA256`。
 - [native-ci.yml](../.github/workflows/native-ci.yml) 处理 push/PR 原生及核心回归；高权限核心发布只能在 main 并通过实际回归门禁后进行。
 
+### 手动构建和发布应用
+
+在 Actions 中选择 [app-release](../.github/workflows/app-release.yml)，从 `main` 运行。应用版本和 Android versionCode 取自 `android/module/module.prop`。工作流只接受手动触发，推送、定时任务和核心发布均不会触发它。
+
+默认 `publish=false`。三端原生回归和桌面构建通过后，工作流使用正式证书签署 APK，并以 Ed25519 签署七件安装包的总清单。Windows 和 Linux 使用总清单验签，不生成 Authenticode 签名或 APT 仓库签名。工作流校验实际安装包、核心候选及签名，离线模拟完整和精简模块安装。可在本次运行的 Artifacts 中下载 `signed-app-<提交 SHA>`，保留 14 天。默认运行没有仓库写权限。
+
+首次使用前在仓库 Settings → Environments 配置以下两个环境。将部署分支限制为 `main`，为正式发布设置审查人。两种运行模式都需要正式签名配置。只通过环境 Secrets 提供私密材料。
+
+| 环境 | Secret | 内容 |
+| --- | --- | --- |
+| `app-release` | `TAILNOVA_KEYSTORE_BASE64` | 正式 APK 签名库的单行 Base64，别名 `tailnova` |
+| `app-release` | `TAILNOVA_KS_PASS` | 签名库与别名共用的密码 |
+| `app-release` | `TAILNOVA_RELEASE_PRIVATE_KEY` | 与正式公钥匹配的 Ed25519 PKCS#8 PEM，包含首尾行并保留换行 |
+| `app-publish` | 无 | 仅显式发布时进入，使用本次作业的 `GITHUB_TOKEN` |
+
+`core-release` 的环境 Secret 不会自动共享给 `app-release`。仓库须允许发布作业获得 `contents: write` 并按分支规则将两份应用清单快进更新到 `main`。工作流不使用个人访问令牌。
+
+正式发布前先通过核心工作流发布与候选包匹配的核心。确认应用版本和 Android versionCode 已递增，再勾选 `publish`。本次运行会重新构建并签名，可在批准 `app-publish` 前下载本次候选进行验收。发布作业在独立环境重新验签，核对线上核心清单及资产，并确认 `main` 仍指向触发提交。它只向 `v<版本>` 草稿上传七件安装包、总校验文件和签名清单。核对九件资产的远端大小和 SHA-256 后才公开为正式版，再次核验后仅提交 Android 模块和桌面应用两份清单。
+
+已有同名标签或草稿时工作流会停止，不会覆盖资产。若上传中断，先核查草稿。若正式版已经公开但清单提交失败，保留已发布版本，核验资产后从该次候选的 `feeds/` 中单独同步两份应用清单。不要重复发布同一版本。
+
 ### 首次安装制品的独立签名
 
 首次发布先在本地汇集七件安装包和校验清单。Android 核心目录需要 `latest.json`、`SHA256SUMS` 和对应的 ABI 1 TGZ，桌面核心目录需要与 `desktop/core-lock.json` 和 `CORE_REVISION` 匹配的四个 ZIP。设置上述正式签名变量后运行以下命令。
